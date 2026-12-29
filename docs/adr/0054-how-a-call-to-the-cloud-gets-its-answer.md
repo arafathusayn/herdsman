@@ -24,7 +24,7 @@ The guard of the server says who asks ([ADR 0053](0053-how-a-server-of-the-cloud
 
 **The audit has one entry for each action and rule of a request.** For a list, the object is `list` and not each row, also when it finds only one. A refusal begins with `refused:`, an order that was allowed and did nothing with `not-done:`, and one that came again with `done-before:`.
 
-**A usage report is decided like a change, and only a refusal is in the audit.** The computer sends it with a token of the identity provider and has no session. The transaction that keeps it checks the person and their rights again, so the end of an access stops also a request that began before. An allowed one gets no entry: a computer sends every few minutes, and what is kept names its person already. Records of work in projects come with a session, and each request has one entry.
+**A usage report is decided like a change, and only a refusal is in the audit.** The computer sends it with a token of the identity provider and has no session. The transaction that keeps it checks the person and their rights again, so the end of an access stops also a request that began before. It asks once more after the writing, because the token can run out in it; then nothing is kept and the answer is a 401. An allowed one gets no entry: a computer sends every few minutes, and what is kept names its person already. Records of work in projects come with a session, and each request has one entry.
 
 **Ids from a caller are checked for their form first.** They go into the audit, which holds no text. What has the wrong form is `invalid`, with the name of the field and without the text, and is not in the audit.
 

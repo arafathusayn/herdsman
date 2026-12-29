@@ -287,7 +287,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 	return nil
 }
 
-func cloudStore(clock people.Clock) sqlite.Options {
+func cloudStore(clock sqlite.Clock) sqlite.Options {
 	return sqlite.Options{
 		Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock,
 		Program: cloudVersion(), Wait: 30 * time.Second,
@@ -324,20 +324,20 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err != nil {
 		return err
 	}
-	rightTime := people.WatchClock(clock)
-	settings, store, err := folder.Open(ctx, key, cloudStore(clock))
+	now := people.StartTime(clock)
+	settings, store, err := folder.Open(ctx, key, cloudStore(now))
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
 	health := server.NewHealth(func(ctx context.Context) error {
 		_, err := store.Status(ctx)
-		return errors.Join(rightTime(), err)
+		return errors.Join(now.Right(), err)
 	}, log)
 	if err := health.Check(ctx); err != nil {
 		return err
 	}
-	work, err := startUsage(ctx, store, clock, rightTime)
+	work, err := startUsage(ctx, store, now, clock.Elapsed(), sys.BootName, log)
 	if err != nil {
 		return err
 	}
@@ -354,16 +354,16 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 
 // startUsage gives the rules for work in projects. It decides whether the dates of the Cloud
 // go on as before, or whether its clock has moved while it was stopped. That comes before
-// anything gets a date.
-func startUsage(ctx context.Context, store *sqlite.Store, clock people.Clock, rightTime func() error) (*cloudusage.Projects, error) {
-	boot, err := sys.BootName()
+// anything gets a date. The time has to be that of the store. On a computer that does not
+// name its boots nobody can tell, so each start is a new beginning.
+func startUsage(ctx context.Context, store *sqlite.Store, now people.Time, elapsed time.Duration, bootName func() (string, error), log *slog.Logger) (*cloudusage.Projects, error) {
+	boot, err := bootName()
 	if err != nil {
-		return nil, err
+		log.Warn("the computer does not name its boots, so work that was dated before this start may have to be dated again", "error", kindOf(err))
+		boot = ""
 	}
-	now := cloudusage.ClockReading{Boot: boot, Wall: clock.Now(), Elapsed: clock.Elapsed()}
-	return cloudusage.StartProjects(ctx, store.Usage(), func() (time.Time, error) {
-		return now.Wall.Add(clock.Elapsed() - now.Elapsed), rightTime()
-	}, now)
+	return cloudusage.StartProjects(ctx, store.Usage(), func() (time.Time, error) { return now.Now(), now.Right() },
+		cloudusage.ClockReading{Boot: boot, Wall: now.Now(), Elapsed: elapsed})
 }
 
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.

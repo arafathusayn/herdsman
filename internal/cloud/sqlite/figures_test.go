@@ -57,7 +57,7 @@ func TestAskingForTheRightsChangesNothing(t *testing.T) {
 	if err := store.Joined(kept, func(figures.View) error { return nil }); !errors.Is(err, ErrOutside) {
 		t.Errorf("after the transaction: %v", err)
 	}
-	if asks != 3 {
+	if asks != 4 { // Whoever may write is asked for again after it.
 		t.Errorf("it was asked %d times", asks)
 	}
 }

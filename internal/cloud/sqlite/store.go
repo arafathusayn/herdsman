@@ -124,6 +124,7 @@ type Store struct {
 	tables       []table
 	schema       sqlitefile.Schema
 	limit, spare int64
+	step         int64 // how many rows of the usage SQLite adds up at once
 
 	// calls are those that Close waits for. closing refuses new ones.
 	admit   sync.Mutex
@@ -233,7 +234,7 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 	}
 	s := &Store{
 		folder: f, held: held, receiptKey: bytes.Clone(o.ReceiptKey), kinds: o.Kinds, actions: o.actions, clock: o.Clock, tables: o.tables, schema: *o.schema,
-		limit: o.Limit, spare: o.Reserve,
+		limit: o.Limit, spare: o.Reserve, step: 10_000,
 	}
 	defer func() {
 		if err != nil {

@@ -630,6 +630,15 @@ func TestAReportIsKeptOnlyByTheRights(t *testing.T) {
 	}
 	noError(t, s.EndAccess(t.Context(), s.ids["member"]))
 	noError(t, s.Remove(t.Context(), s.ids["outsider"]))
+	// The token runs out while the reports are written. The clock of its holder may be a minute off.
+	late := enter("lead")
+	if err := s.figures.Reports(late).WriteReports(t.Context(), func(tx usage.ReportTx) error {
+		s.Clock.Add(62 * time.Minute)
+		return tx.PutReport(usage.Kept{Person: late.Person(), ID: "late", Fact: usage.Active{}, Seen: []time.Time{s.Clock.Now()}})
+	}); !errors.Is(err, people.ErrNotSignedIn) || people.ReasonOf(err) != people.Expired || kept("lead") != 1 {
+		t.Errorf("a token that ran out during the write: %v, and %d are kept", err, kept("lead"))
+	}
+	s.Clock.Add(-62 * time.Minute)
 	changes := len(s.audit())
 	if changes != begun+2 {
 		t.Errorf("%d entries, want one for each of the two changes", changes-begun)
@@ -750,6 +759,23 @@ func TestAnAnswerAboutUsageFits(t *testing.T) {
 	if _, err = list("target", ""); err != nil {
 		t.Errorf("somebody else: %v", err)
 	}
+	// So many that they are not even kept in memory for the answer.
+	for i := range 4 {
+		for j := range more {
+			more[j].ID = fmt.Sprint("most", i, "-", j)
+			l := more[j].Fact.(usage.Limit)
+			l.Name = fmt.Sprint(i, "-", j) + strings.Repeat("y", 6000)
+			more[j].Fact = l
+		}
+		_, err := kept.Keep(t.Context(), s.ids["member"], more)
+		noError(t, err)
+	}
+	for _, who := range []string{"member", "admin"} {
+		page, err := list(who, "")
+		if wantCode(t, "far too many limits", err, cloud.Invalid); field(err) != "period" || len(page.GetPeople()) != 0 {
+			t.Errorf("%s: it names %q, with %d people", who, field(err), len(page.GetPeople()))
+		}
+	}
 }
 
 // The rows of a page and the sums of its projects fit together, for any measure.
@@ -767,7 +793,7 @@ func TestAPageOfWorkFitsWithItsTotals(t *testing.T) {
 	slices.SortFunc(want, cmp.Compare[string])
 	for most := 1; most <= 12; most++ {
 		s.measure = figures.Measure{Most: most, Person: func(usage.PersonUse) int { return 1 }, Uses: func([]usage.Use) int { return 1 },
-			Work: func(figures.Work) int { return 2 }, Total: func(figures.ProjectTotal) int { return 3 }}
+			Work: func(usage.MemberUse) int { return 2 }, Total: func(figures.ProjectTotal) int { return 3 }}
 		s.serve(s.Service, s.store.Directory())
 		got := []string{}
 		for token := ""; ; {

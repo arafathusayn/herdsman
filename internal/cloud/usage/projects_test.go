@@ -105,7 +105,7 @@ func (c *cloud) want(t testing.TB, want usage.Verdict, r usage.Record) {
 
 func (c *cloud) total(t testing.TB, project string) int64 {
 	t.Helper()
-	got, err := c.Ask(ctx, project, usage.Question{May: all, In: week})
+	got, err := usagetest.AskWork(ctx, c.Projects, project, usage.Question{May: all, In: week})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestTheOrderOfRecordsDoesNotMatter(t *testing.T) {
 			for _, s := range order {
 				cloud.send(t, s.from, s.Record)
 			}
-			got, err := cloud.Ask(ctx, "", usage.Question{May: all, In: week})
+			got, err := usagetest.AskWork(ctx, cloud.Projects, "", usage.Question{May: all, In: week})
 			if err != nil || fmt.Sprint(got) != c.want {
 				t.Fatalf("%s: %v, %v, want %s", c.name, got, err, c.want)
 			}
@@ -160,7 +160,7 @@ func TestTheEarliestStartDecidesWhoSeesASeries(t *testing.T) {
 		c := newCloud()
 		c.send(t, mac, order...)
 		for since, want := range map[time.Duration]int{8*hour - 8*hour/2000 - time.Millisecond: 1, 8*hour - 8*hour/2000: 0} {
-			got, err := c.Ask(ctx, "p", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": monday.Add(since)}}, In: week})
+			got, err := usagetest.AskWork(ctx, c.Projects, "p", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": monday.Add(since)}}, In: week})
 			if err != nil || len(got) != want {
 				t.Errorf("an admin since %v: %v, %v", since, got, err)
 			}
@@ -491,7 +491,7 @@ func TestTheCloudsClockIsSetBack(t *testing.T) {
 			c.want(t, usage.Accepted, with(later, inQ))
 
 			bob := usage.Filter{Owner: "bob", Projects: map[string]time.Time{"p": term, "q": term}}
-			got, err := c.Ask(ctx, "", usage.Question{May: bob, In: week})
+			got, err := usagetest.AskWork(ctx, c.Projects, "", usage.Question{May: bob, In: week})
 			if err != nil || fmt.Sprint(got) != "[{q [{ann [{claude company map[total:50] true}] 0}] [{claude company map[total:50] true}]}]" {
 				t.Errorf("bob sees %v, %v", got, err)
 			}
@@ -584,7 +584,7 @@ func TestWorkOfTheMomentOfATermIsNotShown(t *testing.T) {
 	c.now = monday.Add(12 * hour)
 	may := usage.Filter{Projects: map[string]time.Time{"p": c.Date(c.now)}}
 	c.want(t, usage.Accepted, with(work(0, 0, 100), func(r *usage.Record) { r.Sample.Server = c.now }))
-	if got, err := c.Ask(ctx, "", usage.Question{May: may, In: week}); err != nil || len(got) != 0 {
+	if got, err := usagetest.AskWork(ctx, c.Projects, "", usage.Question{May: may, In: week}); err != nil || len(got) != 0 {
 		t.Errorf("%v, %v", got, err)
 	}
 }
@@ -719,7 +719,7 @@ func TestNoJumpOfTheCloudsClockGivesWorkAway(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.Ask(ctx, "", q)
+		got, err := usagetest.AskWork(ctx, c.Projects, "", q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -743,7 +743,7 @@ func TestTwoClocksOfTheCloudInOneSeriesAreSetAside(t *testing.T) {
 	c.want(t, usage.Accepted, work(9*hour, 10*hour, 5))
 	c.jump("d")
 	c.want(t, usage.Accepted, with(work(9*hour, 10*hour, 5), func(r *usage.Record) { r.Sample.Clock = "d" }))
-	got, err := c.Ask(ctx, "p", usage.Question{May: all, In: week})
+	got, err := usagetest.AskWork(ctx, c.Projects, "p", usage.Question{May: all, In: week})
 	if err != nil || fmt.Sprint(got) != "[{p [{ann [] 1}] []}]" {
 		t.Errorf("%v, %v", got, err)
 	}
@@ -782,7 +782,7 @@ func TestTheDayIsTheCloudsDay(t *testing.T) {
 	}
 	for from, want := range []int64{100, 100, 0} {
 		in := usage.Period{From: monday.AddDate(0, 0, from), To: monday.AddDate(0, 0, from+1)}
-		got, err := c.Ask(ctx, "p", usage.Question{May: all, In: in})
+		got, err := usagetest.AskWork(ctx, c.Projects, "p", usage.Question{May: all, In: in})
 		sum := int64(0)
 		if len(got) > 0 {
 			sum = got[0].Tokens[0].Counts[usage.Total]
@@ -957,13 +957,13 @@ func TestWhoSeesWhatOfAProject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := p.Ask(ctx, q.project, usage.Question{May: q.may, In: week, Person: q.person})
+			got, err := usagetest.AskWork(ctx, p, q.project, usage.Question{May: q.may, In: week, Person: q.person})
 			if err != nil || fmt.Sprint(got) != q.want {
 				t.Errorf("%s%s:\n got %v, %v\nwant %s", q.name, name, got, err, q.want)
 			}
 		}
 	}
-	if got, err := c.Ask(ctx, "", usage.Question{May: all, In: usage.Period{From: monday.AddDate(0, 0, 1), To: week.To}}); len(got) != 0 || err != nil {
+	if got, err := usagetest.AskWork(ctx, c.Projects, "", usage.Question{May: all, In: usage.Period{From: monday.AddDate(0, 0, 1), To: week.To}}); len(got) != 0 || err != nil {
 		t.Errorf("on other days: %v, %v", got, err)
 	}
 }

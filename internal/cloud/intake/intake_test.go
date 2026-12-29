@@ -33,6 +33,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage/memory"
+	"github.com/arafathusayn/herdsman/internal/cloud/usage/usagetest"
 	local "github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
@@ -167,9 +168,9 @@ func (c *cloud) post(t *testing.T, token string, body []byte) answer {
 	return answer{resp.StatusCode, strings.TrimSpace(string(out)), resp.Header.Get("Retry-After")}
 }
 
-func (c *cloud) ask(t *testing.T) usage.Everybody {
+func (c *cloud) ask(t *testing.T) usagetest.Everybody {
 	t.Helper()
-	got, err := usage.NewReports(c.usage).Ask(t.Context(), usage.Question{May: usage.Filter{All: true}, In: week})
+	got, err := usagetest.AskPeople(t.Context(), usage.NewReports(c.usage), usage.Question{May: usage.Filter{All: true}, In: week})
 	if err != nil {
 		t.Fatal(err)
 	}

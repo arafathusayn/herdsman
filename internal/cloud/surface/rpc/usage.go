@@ -26,7 +26,7 @@ func Measure() figures.Measure {
 	return figures.Measure{
 		Most:   4<<20 - 64<<10,
 		Person: func(p usage.PersonUse) int { return bytesOf(personUsageOf(p)) },
-		Work:   func(w figures.Work) int { return bytesOf(workOf(w)) },
+		Work:   func(w usage.MemberUse) int { return bytesOf(workOf(w)) },
 		Total:  func(t figures.ProjectTotal) int { return bytesOf(totalOf(t)) },
 		Uses:   func(u []usage.Use) int { return bytesOf(&cloudv1beta1.ListPeopleUsageResponse{Total: usesOf(u)}) },
 	}
@@ -76,7 +76,7 @@ func personUsageOf(p usage.PersonUse) *cloudv1beta1.PersonUsage {
 	}
 }
 
-func workOf(w figures.Work) *cloudv1beta1.ProjectUsage {
+func workOf(w usage.MemberUse) *cloudv1beta1.ProjectUsage {
 	return &cloudv1beta1.ProjectUsage{ProjectId: w.Project, PersonId: w.Person, Uses: usesOf(w.Tokens), SetAside: int32(w.SetAside)}
 }
 

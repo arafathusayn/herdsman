@@ -68,7 +68,7 @@ func TestOnePersonCannotFillTheStore(t *testing.T) {
 		return err
 	}
 	total := func() (n int64) {
-		got, err := reports.Ask(ctx, usage.Question{May: usage.Filter{All: true}, Person: "ann", In: usage.Period{From: usagetest.Monday, To: usagetest.Monday.AddDate(0, 0, 1)}})
+		got, err := usagetest.AskPeople(ctx, reports, usage.Question{May: usage.Filter{All: true}, Person: "ann", In: usage.Period{From: usagetest.Monday, To: usagetest.Monday.AddDate(0, 0, 1)}})
 		if err != nil {
 			t.Fatal(err)
 		}

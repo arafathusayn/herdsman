@@ -24,6 +24,9 @@ const UsageServiceName = "herdsman.cloud.v1beta1.UsageService"
 //
 // An answer has only what the caller may see one by one. Nothing says that there is
 // more.
+//
+// Each page of a list is from one moment, with its totals. New data can come between two
+// pages, so the pages together are no picture of one moment.
 type UsageService interface {
 	// ListPeopleUsage gives the usage of one person, or of everybody that the caller may
 	// see, by their id. It names no project. A person that the caller may not see gives an

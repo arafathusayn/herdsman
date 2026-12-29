@@ -1,9 +1,8 @@
 package usage
 
 import (
+	"cmp"
 	"context"
-	"maps"
-	"slices"
 	"time"
 )
 
@@ -235,6 +234,13 @@ type ProjectStore interface {
 	// EachEntry gives the entries for which Question.LetsEntry is true, in any order,
 	// and no others: the filter belongs in the query. take does not use the store.
 	EachEntry(ctx context.Context, project string, q Question, take func(Entry)) error
+	// NextWork gives the first place after this one of which EachEntry has something for the
+	// question. Every place is after the zero one.
+	NextWork(ctx context.Context, project string, q Question, after Place) (next Place, found bool, err error)
+	// EachWork gives the tokens of the entries of one project that the filter lets through
+	// whoever did the work, and that are not set aside, in parts as ReportStore.EachTokens.
+	// began is the earliest start of the work in a part.
+	EachWork(ctx context.Context, project string, q Question, take func(u Use, began time.Time)) error
 }
 
 // ProjectTx is one change. It sees its own writes.
@@ -374,65 +380,84 @@ func decide(past Past, now time.Time, run string, e Entry, earliest time.Time) (
 	return Accepted, nil
 }
 
-// ProjectUse is what was used in one project.
-type ProjectUse struct {
-	Project string
-	People  []MemberUse
-	// Tokens is the sum of everybody's work that somebody may see for their role in the
-	// project. For its admin that is all of their present term. Their own work from before
-	// it is in People and not here. Members have no sum.
-	Tokens []Use
+// Place is a person in a project. The rows of an answer are in the order of their places: by
+// the id of the project and then of the person.
+type Place struct{ Project, Person string }
+
+// Compare goes by the order of the rows.
+func (p Place) Compare(other Place) int {
+	return cmp.Or(cmp.Compare(p.Project, other.Project), cmp.Compare(p.Person, other.Person))
 }
 
 // MemberUse is what one person used in a project.
 type MemberUse struct {
-	Person string
+	Place
 	Tokens []Use
 	// SetAside counts the series that contradict themselves. They are in no number.
 	SetAside int
 }
 
-// Ask answers a question about one project, or about all when it is empty. What the
-// filter does not let through leaves no trace in the answer, so a project of which
-// nothing passes and one that does not exist look the same.
-func (p *Projects) Ask(ctx context.Context, project string, q Question) ([]ProjectUse, error) {
+// Next gives the first row after a place of the answer about one project, or about all when
+// it is empty. What the filter does not let through leaves no trace in the answer, so a
+// project of which nothing passes and one that does not exist look the same. Of one row
+// only what is in the answer is in memory.
+func (p *Projects) Next(ctx context.Context, project string, q Question, after Place) (one MemberUse, found bool, err error) {
 	if !q.In.good() {
-		return nil, ErrPeriod
+		return MemberUse{}, false, ErrPeriod
 	}
-	entries := map[string]map[string][]Entry{}
-	err := p.store.EachEntry(ctx, project, q, func(e Entry) {
-		// The store has done this already. A store that forgets it shows nothing.
-		if !q.LetsEntry(project, e) {
-			return
+	for {
+		place, found, err := p.store.NextWork(ctx, project, q, after)
+		switch {
+		case err != nil || !found:
+			return MemberUse{}, false, err
+		case place.Compare(after) <= 0:
+			return MemberUse{}, false, errOrder
 		}
-		if entries[e.Project] == nil {
-			entries[e.Project] = map[string][]Entry{}
+		about := q
+		about.Person = place.Person
+		out, any, tokens := MemberUse{Place: place}, false, sums{}
+		if q.about(place.Person) && (project == "" || project == place.Project) {
+			err = p.store.EachEntry(ctx, place.Project, about, func(e Entry) {
+				// The store has done this already. A store that forgets it shows nothing.
+				if !about.LetsEntry(place.Project, e) {
+					return
+				}
+				if any = true; e.SetAside {
+					out.SetAside++
+					return
+				}
+				tokens.add(Use{e.Service, e.Account, e.Counts, e.Whole()})
+			})
 		}
-		entries[e.Project][e.Person] = append(entries[e.Project][e.Person], e)
+		if err = cmp.Or(err, tokens.err()); err != nil {
+			return MemberUse{}, false, err
+		}
+		if any {
+			out.Tokens = tokens.uses()
+			return out, true, nil
+		}
+		after = place
+	}
+}
+
+// Total is the sum of everybody's work in one project that somebody may see for their role
+// in it. For its admin that is all of their present term, so their own work from before it
+// has rows and is not here. It is not there for a project of which they see nothing.
+func (p *Projects) Total(ctx context.Context, project string, q Question) (sum []Use, seen bool, err error) {
+	if !q.In.good() {
+		return nil, false, ErrPeriod
+	}
+	if _, seen, err := p.Next(ctx, project, q, Place{}); err != nil || !seen {
+		return nil, false, err
+	}
+	var all sums
+	err = p.store.EachWork(ctx, project, q, func(u Use, began time.Time) {
+		if q.May.whole(project, began) { // The store has done this already too.
+			all.add(u)
+		}
 	})
-	if err != nil {
-		return nil, err
+	if err = cmp.Or(err, all.err()); err != nil {
+		return nil, false, err
 	}
-	var out []ProjectUse
-	for _, id := range slices.Sorted(maps.Keys(entries)) {
-		one, all := ProjectUse{Project: id}, []used(nil)
-		for _, person := range slices.Sorted(maps.Keys(entries[id])) {
-			member, tokens := MemberUse{Person: person}, []used(nil)
-			for _, e := range entries[id][person] {
-				if e.SetAside {
-					member.SetAside++
-					continue
-				}
-				u := used{e.Service, e.Account, e.Tally}
-				if tokens = append(tokens, u); q.May.whole(id, e.First) {
-					all = append(all, u)
-				}
-			}
-			member.Tokens = sum(tokens)
-			one.People = append(one.People, member)
-		}
-		one.Tokens = sum(all)
-		out = append(out, one)
-	}
-	return out, nil
+	return all.uses(), true, nil
 }

@@ -32,9 +32,10 @@ type View interface {
 // Store keeps the usage in one place with the people, their rights and the audit.
 type Store interface {
 	decision.Store[View]
-	// Asked is the store for one request to write. Each write first calls ask with a context
-	// that carries its transaction, for Joined, and an error ends it. It puts the entries
-	// that ask gives into the audit.
+	// Asked is the store for one request to write. Each write calls ask before it changes
+	// anything and again after that, with a context that carries its transaction, for Joined.
+	// An error ends it, and nothing is kept. It puts the entries that the last ask gives into
+	// the audit.
 	Asked(ask func(context.Context) ([]audit.Entry, error)) Facts
 }
 
@@ -43,7 +44,7 @@ type Store interface {
 type Measure struct {
 	Most   int
 	Person func(usage.PersonUse) int
-	Work   func(Work) int
+	Work   func(usage.MemberUse) int
 	Total  func(ProjectTotal) int
 	Uses   func([]usage.Use) int
 }
@@ -100,36 +101,21 @@ func filterOf(t access.Terms) usage.Filter {
 	return f
 }
 
-// counted asks the usage rules with the filter of an action, once for all actions that have
-// the same one.
-type counted[T any] struct {
-	ask  func(usage.Filter) (T, error)
-	done bool
-	may  usage.Filter
-	got  T
-}
-
-// open gives the answer as this action lets the caller see it, with its filter.
-func (c *counted[T]) open(r request, a access.Action) (none T, may usage.Filter, err error) {
+// opened gives what reads with the filter of an action, as this action lets the caller have
+// it. So nothing is read before the rights let it.
+func opened[T any](r request, a access.Action, with func(usage.Filter) T) (T, error) {
 	filter := r.Filter(a)
-	may = filterOf(filter.Terms())
-	if !c.done || !may.Same(c.may) {
-		if c.got, err = c.ask(may); err != nil {
-			return none, may, err
-		}
-		c.may, c.done = may, true
-	}
-	out, err := access.OpenTotal(r.Guard, a, access.SealTotal(c.got, filter))
-	return out, may, err
+	return access.OpenTotal(r.Guard, a, access.SealTotal(with(filterOf(filter.Terms())), filter))
 }
 
-// total is open for usage.total, without which an answer has no sums. That is no error.
-func (c *counted[T]) total(r request) (out T, may usage.Filter, err error) {
-	out, may, err = c.open(r, access.UsageTotal)
+// openedTotal is opened for usage.total, without which an answer has no sums. That is no
+// error, and found is false.
+func openedTotal[T any](r request, with func(usage.Filter) T) (out T, found bool, err error) {
+	out, err = opened(r, access.UsageTotal, with)
 	if errors.Is(err, decision.ErrDenied) {
-		return out, usage.Filter{}, nil
+		return out, false, nil
 	}
-	return out, may, err
+	return out, err == nil, err
 }
 
 const (
@@ -159,20 +145,39 @@ type Page struct {
 	Mark string
 }
 
-// fit says how many of the rows are on a page. Those that do not fit into the answer are on
-// the next one, so weigh gives the bytes that one more row takes. One that is too large by
-// itself is an error of the question: no page could ever have it.
-func fit(rows, size, room int, weigh func(i int) int) (int, error) {
-	n := 0
-	for ; n < rows && n < size; n++ {
-		if room -= weigh(n); room < 0 {
-			break
+// fill reads the rows of a page, one after the other, and one more to know whether there is
+// another page. Those that do not fit into the answer are on the next one, so weigh gives
+// the bytes that one more row takes. One that is too large by itself is an error of the
+// question: no page could ever have it.
+func fill[R any](size, room int, next func() (R, bool, error), weigh func(R) (int, error)) (rows []R, more bool, err error) {
+	for {
+		row, found, err := next()
+		if err != nil || !found {
+			return rows, false, tooMuch(err)
 		}
+		if len(rows) == size {
+			return rows, true, nil
+		}
+		bytes, err := weigh(row)
+		if err != nil {
+			return nil, false, err
+		}
+		if room -= bytes; room < 0 {
+			if len(rows) == 0 {
+				return nil, false, decision.FieldError{Field: "period"}
+			}
+			return rows, true, nil
+		}
+		rows = append(rows, row)
 	}
-	if n == 0 && rows > 0 {
-		return 0, decision.FieldError{Field: "period"}
+}
+
+// tooMuch says for an answer that is too large what is wrong with the question.
+func tooMuch(err error) error {
+	if errors.Is(err, usage.ErrTooMuch) {
+		return decision.FieldError{Field: "period"}
 	}
-	return n, nil
+	return err
 }
 
 // Send takes records of the caller's own work. It gives a verdict for each, and after an
@@ -222,6 +227,14 @@ func (r reports) WriteReports(ctx context.Context, change func(usage.ReportTx) e
 }
 
 func (reports) EachReport(context.Context, usage.Question, func(usage.Kept)) error {
+	return decision.ErrDenied
+}
+
+func (reports) NextPerson(context.Context, usage.Question, string) (string, bool, error) {
+	return "", false, decision.ErrDenied
+}
+
+func (reports) EachTokens(context.Context, usage.Question, func(usage.Use)) error {
 	return decision.ErrDenied
 }
 

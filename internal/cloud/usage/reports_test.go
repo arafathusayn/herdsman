@@ -53,12 +53,12 @@ func keep(t testing.TB, r *usage.Reports, person string, reports ...usage.Report
 	}
 }
 
-func ask(t testing.TB, r *usage.Reports, q usage.Question) usage.Everybody {
+func ask(t testing.TB, r *usage.Reports, q usage.Question) usagetest.Everybody {
 	t.Helper()
 	if q.In == (usage.Period{}) {
 		q.In = week
 	}
-	got, err := r.Ask(ctx, q)
+	got, err := usagetest.AskPeople(ctx, r, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func ask(t testing.TB, r *usage.Reports, q usage.Question) usage.Everybody {
 }
 
 // text shows an answer with the numbers behind its pointers.
-func text(e usage.Everybody) string {
+func text(e usagetest.Everybody) string {
 	var b strings.Builder
 	for _, p := range e.People {
 		fmt.Fprintf(&b, "%s: %d days, %d aside, %v", p.Person, p.Days, p.SetAside, p.Tokens)
@@ -408,6 +408,18 @@ func (s brokenStore) EachEntry(ctx context.Context, _ string, _ usage.Question, 
 	return s.Store.EachEntry(ctx, "", usage.Question{May: all, In: usage.Period{To: monday.AddDate(100, 0, 0)}}, take)
 }
 
+func (s brokenStore) NextPerson(ctx context.Context, _ usage.Question, after string) (string, bool, error) {
+	return s.Store.NextPerson(ctx, usage.Question{May: all, In: usage.Period{To: monday.AddDate(100, 0, 0)}}, after)
+}
+
+func (s brokenStore) NextWork(ctx context.Context, _ string, _ usage.Question, after usage.Place) (usage.Place, bool, error) {
+	return s.Store.NextWork(ctx, "", usage.Question{May: all, In: usage.Period{To: monday.AddDate(100, 0, 0)}}, after)
+}
+
+func (s brokenStore) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time)) error {
+	return s.Store.EachWork(ctx, project, usage.Question{May: all, In: q.In, Person: q.Person}, take)
+}
+
 // Whatever others did, somebody's answer is the one of a Cloud that has only what they
 // may see: no number, no person and no count tells them about the rest.
 func TestAnAnswerShowsNothingOfWhatItLeavesOut(t *testing.T) {
@@ -456,10 +468,10 @@ func TestAPeriodEndsBeforeItsLastMidnight(t *testing.T) {
 
 func TestAPeriodIsWholeDays(t *testing.T) {
 	for _, in := range []usage.Period{{}, {From: monday, To: monday}, {From: monday, To: monday.AddDate(0, 0, -1)}, {From: monday.Add(1), To: week.To}, {From: monday, To: week.To.Add(time.Hour)}} {
-		if _, err := usage.NewReports(&memory.Store{}).Ask(ctx, usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
+		if _, err := usagetest.AskPeople(ctx, usage.NewReports(&memory.Store{}), usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
 			t.Errorf("reports in %v: %v", in, err)
 		}
-		if _, err := newCloud().Ask(ctx, "", usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
+		if _, err := usagetest.AskWork(ctx, newCloud().Projects, "", usage.Question{May: all, In: in}); !errors.Is(err, usage.ErrPeriod) {
 			t.Errorf("projects in %v: %v", in, err)
 		}
 	}
@@ -485,6 +497,13 @@ func (*fullStore) EachEntry(context.Context, string, usage.Question, func(usage.
 	return errFull
 }
 
+func (*fullStore) NextPerson(context.Context, usage.Question, string) (string, bool, error) {
+	return "", false, errFull
+}
+func (*fullStore) NextWork(context.Context, string, usage.Question, usage.Place) (usage.Place, bool, error) {
+	return usage.Place{}, false, errFull
+}
+
 func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
 	store := &fullStore{Store: &memory.Store{}}
 	start := func() (*usage.Projects, error) {
@@ -501,9 +520,9 @@ func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
 	}
 	r := usage.NewReports(store)
 	_, errKeep := r.Keep(ctx, "ann", []usage.Report{tokens("a", 0, 1, 1, true)})
-	_, errAsk := r.Ask(ctx, usage.Question{May: all, In: week})
+	_, errAsk := usagetest.AskPeople(ctx, r, usage.Question{May: all, In: week})
 	verdicts, errAccept := p.Accept(ctx, usage.Source{Person: "ann", Installation: "mac"}, make([]usage.Record, 1))
-	_, errProject := p.Ask(ctx, "", usage.Question{May: all, In: week})
+	_, errProject := usagetest.AskWork(ctx, p, "", usage.Question{May: all, In: week})
 	for _, err := range []error{errStart, errKeep, errAsk, errAccept, errProject} {
 		if !errors.Is(err, errFull) {
 			t.Errorf("the error is %v", err)
@@ -511,6 +530,49 @@ func TestTheTroubleOfAStoreIsAnError(t *testing.T) {
 	}
 	if verdicts != nil {
 		t.Errorf("verdicts without a write: %v", verdicts)
+	}
+}
+
+// The sums of one answer have a limit too. The same reading again and again needs no room.
+func TestAnAnswerKeepsOnlySoMuch(t *testing.T) {
+	store := &memory.Store{}
+	r := usage.NewReports(store)
+	put := func(person string, n int, fact func(i int) usage.Fact) {
+		if err := store.WriteReports(ctx, func(tx usage.ReportTx) error {
+			for i := range n {
+				if err := tx.PutReport(usage.Kept{Person: person, ID: fmt.Sprint(i), Fact: fact(i), Seen: []time.Time{monday}}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := strings.Repeat("x", 100_000)
+	put("ann", 1000, func(i int) usage.Fact {
+		return usage.Limit{Service: "claude", Account: usage.Company, Name: name + "same"}
+	})
+	one, found, err := r.Next(ctx, usage.Question{May: all, In: week}, "")
+	if err != nil || !found || len(one.Limits) != 1 {
+		t.Errorf("one limit a thousand times: %d, %v", len(one.Limits), err)
+	}
+	if total, err := r.Total(ctx, usage.Question{May: all, In: week}); err != nil || total != nil {
+		t.Errorf("no tokens: %v, %v", total, err)
+	}
+	put("bob", 1000, func(i int) usage.Fact {
+		return usage.Limit{Service: "claude", Account: usage.Company, Name: name + fmt.Sprint(i)}
+	})
+	put("eve", 20_000, func(i int) usage.Fact {
+		return usage.Tokens{Service: fmt.Sprint("service ", i), Account: usage.Company, Tally: usage.Tally{Counts: usage.Counts{usage.Total: 1}}}
+	})
+	for _, before := range []string{"ann", "bob"} {
+		if one, found, err := r.Next(ctx, usage.Question{May: all, In: week}, before); !errors.Is(err, usage.ErrTooMuch) || found || one.Person != "" {
+			t.Errorf("after %s: %s, %v", before, one.Person, err)
+		}
+	}
+	if total, err := r.Total(ctx, usage.Question{May: all, In: week}); !errors.Is(err, usage.ErrTooMuch) || total != nil {
+		t.Errorf("a total of %d services, %v", len(total), err)
 	}
 }
 

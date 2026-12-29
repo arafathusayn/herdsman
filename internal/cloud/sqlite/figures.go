@@ -3,6 +3,7 @@ package sqlite
 import (
 	"cmp"
 	"context"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
 	"github.com/arafathusayn/herdsman/internal/cloud/figures"
@@ -33,12 +34,28 @@ func (u viewUsage) EachReport(ctx context.Context, q usage.Question, take func(u
 	return u.v.eachReport(ctx, q, take)
 }
 
+func (u viewUsage) NextPerson(ctx context.Context, q usage.Question, after string) (string, bool, error) {
+	return u.v.nextPerson(ctx, q, after)
+}
+
+func (u viewUsage) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use)) error {
+	return u.v.eachTokens(ctx, q, take)
+}
+
 func (u viewUsage) EachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
 	return u.v.eachRoom(ctx, may, take)
 }
 
 func (u viewUsage) EachEntry(ctx context.Context, project string, q usage.Question, take func(usage.Entry)) error {
 	return u.v.eachEntry(ctx, project, q, take)
+}
+
+func (u viewUsage) NextWork(ctx context.Context, project string, q usage.Question, after usage.Place) (usage.Place, bool, error) {
+	return u.v.nextWork(ctx, project, q, after)
+}
+
+func (u viewUsage) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time)) error {
+	return u.v.eachWork(ctx, project, q, take)
 }
 
 // Asked implements figures.Store.
@@ -71,11 +88,19 @@ func (a askedUsage) asked(ctx context.Context, change func(*usageTx) error) erro
 		}
 		on := &running{tx: peopleTx{changeTx{Tx{View: tx.View, at: at}}}, reads: true}
 		defer func() { on.over = true }()
-		entries, err := a.ask(context.WithValue(ctx, a.s, on))
-		if err = cmp.Or(err, on.failed); err != nil { // Whoever passes over a no does not get around it.
+		ask := func() ([]audit.Entry, error) {
+			entries, err := a.ask(context.WithValue(ctx, a.s, on))
+			return entries, cmp.Or(err, on.failed) // Whoever passes over a no does not get around it.
+		}
+		if _, err := ask(); err != nil {
 			return err
 		}
 		if err := change(tx); err != nil {
+			return err
+		}
+		// The writing takes time, and a proof can run out in it.
+		entries, err := ask()
+		if err != nil {
 			return err
 		}
 		for _, entry := range entries {

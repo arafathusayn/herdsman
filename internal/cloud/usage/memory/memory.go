@@ -258,6 +258,25 @@ func (s *Store) EachReport(ctx context.Context, q usage.Question, take func(usag
 	return ctx.Err()
 }
 
+// NextPerson implements usage.ReportStore.
+func (s *Store) NextPerson(ctx context.Context, q usage.Question, after string) (person string, found bool, err error) {
+	err = s.EachReport(ctx, q, func(k usage.Kept) {
+		if k.Person > after && (!found || k.Person < person) {
+			person, found = k.Person, true
+		}
+	})
+	return person, found, err
+}
+
+// EachTokens implements usage.ReportStore.
+func (s *Store) EachTokens(ctx context.Context, q usage.Question, take func(usage.Use)) error {
+	return s.EachReport(ctx, q, func(k usage.Kept) {
+		if t, is := k.Fact.(usage.Tokens); is && !k.SetAside {
+			take(usage.Use{Service: t.Service, Account: t.Account, Counts: t.Counts, Complete: t.Whole()})
+		}
+	})
+}
+
 // EachRoom implements usage.ReportStore.
 func (s *Store) EachRoom(ctx context.Context, may usage.Filter, take func(string, int64)) error {
 	s.mu.RLock()
@@ -280,4 +299,25 @@ func (s *Store) EachEntry(ctx context.Context, project string, q usage.Question,
 		}
 	}
 	return ctx.Err()
+}
+
+// NextWork implements usage.ProjectStore.
+func (s *Store) NextWork(ctx context.Context, project string, q usage.Question, after usage.Place) (next usage.Place, found bool, err error) {
+	err = s.EachEntry(ctx, project, q, func(e usage.Entry) {
+		place := usage.Place{Project: e.Project, Person: e.Person}
+		if place.Compare(after) > 0 && (!found || place.Compare(next) < 0) {
+			next, found = place, true
+		}
+	})
+	return next, found, err
+}
+
+// EachWork implements usage.ProjectStore.
+func (s *Store) EachWork(ctx context.Context, project string, q usage.Question, take func(usage.Use, time.Time)) error {
+	q.May.Owner = "" // Their own work is in no sum by itself.
+	return s.EachEntry(ctx, project, q, func(e usage.Entry) {
+		if !e.SetAside {
+			take(usage.Use{Service: e.Service, Account: e.Account, Counts: e.Counts, Complete: e.Whole()}, e.First)
+		}
+	})
 }

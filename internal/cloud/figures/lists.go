@@ -1,10 +1,8 @@
 package figures
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"time"
 
@@ -60,32 +58,39 @@ func (f *Figures) People(ctx context.Context, who people.Subject, about AboutPeo
 		if err != nil {
 			return err
 		}
-		counts := counted[usage.Everybody]{ask: func(may usage.Filter) (usage.Everybody, error) {
-			return usage.NewReports(r.View.Usage()).Ask(ctx, usage.Question{May: may, In: in, Person: about.Person})
-		}}
-		read, _, err := counts.open(r, access.UsageRead)
+		reports, ask := usage.NewReports(r.View.Usage()), usage.Question{In: in, Person: about.Person}
+		next, err := opened(r, access.UsageRead, func(may usage.Filter) func() (usage.PersonUse, bool, error) {
+			ask, after := ask, after
+			ask.May = may
+			return func() (usage.PersonUse, bool, error) {
+				one, found, err := reports.Next(ctx, ask, after)
+				after = one.Person
+				return one, found, err
+			}
+		})
 		if err != nil {
 			return err
 		}
-		sums, may, err := counts.total(r)
+		total, found, err := openedTotal(r, func(may usage.Filter) func() ([]usage.Use, error) {
+			ask := ask
+			ask.May = may
+			return func() ([]usage.Use, error) { return reports.Total(ctx, ask) }
+		})
 		if err != nil {
 			return err
 		}
 		out = PeoplePage{}
-		if may.All {
-			out.Total = sums.Tokens
+		if found {
+			if out.Total, err = total(); err != nil {
+				return tooMuch(err)
+			}
 		}
-		i, there := slices.BinarySearchFunc(read.People, after, func(p usage.PersonUse, id string) int { return cmp.Compare(p.Person, id) })
-		if there {
-			i++
-		}
-		rows := read.People[i:]
-		n, err := fit(len(rows), size, f.Measure.Most-f.Measure.Uses(out.Total), func(i int) int { return f.Measure.Person(rows[i]) })
+		rows, more, err := fill(size, f.Measure.Most-f.Measure.Uses(out.Total), next, func(p usage.PersonUse) (int, error) { return f.Measure.Person(p), nil })
 		if err != nil {
 			return err
 		}
-		if out.People = rows[:n]; n < len(rows) {
-			out.Next, err = f.pages.Mark(r.Guard, access.UsageRead, q, rows[n-1].Person)
+		if out.People = rows; more {
+			out.Next, err = f.pages.Mark(r.Guard, access.UsageRead, q, rows[len(rows)-1].Person)
 		}
 		return err
 	})
@@ -102,12 +107,6 @@ type AboutWork struct {
 	Project, Person string
 }
 
-// Work is what one person used in one project.
-type Work struct {
-	Project string
-	usage.MemberUse
-}
-
 // ProjectTotal is the sum of a project as far as the caller sees it for their role. Since is
 // the start of their present term as its admin, and zero for a sum of everything.
 type ProjectTotal struct {
@@ -119,7 +118,7 @@ type ProjectTotal struct {
 // WorkPage is one page of the answer, by the id of the project and then of the person. It
 // has a total for each project on it that the caller may see as a whole.
 type WorkPage struct {
-	Rows   []Work
+	Rows   []usage.MemberUse
 	Totals []ProjectTotal
 	Next   string
 }
@@ -149,19 +148,31 @@ func (f *Figures) Work(ctx context.Context, who people.Subject, about AboutWork,
 		if err != nil {
 			return err
 		}
-		counts := counted[[]usage.ProjectUse]{ask: func(may usage.Filter) ([]usage.ProjectUse, error) {
-			return f.Rules().On(r.View.Usage()).Ask(ctx, about.Project, usage.Question{May: may, In: in, Person: about.Person})
-		}}
-		read, _, err := counts.open(r, access.UsageRead)
+		work, ask := f.Rules().On(r.View.Usage()), usage.Question{In: in, Person: about.Person}
+		next, err := opened(r, access.UsageRead, func(may usage.Filter) func() (usage.MemberUse, bool, error) {
+			ask, last := ask, placeOf(after)
+			ask.May = may
+			return func() (usage.MemberUse, bool, error) {
+				one, found, err := work.Next(ctx, about.Project, ask, last)
+				last = one.Place
+				return one, found, err
+			}
+		})
 		if err != nil {
 			return err
 		}
-		sums, may, err := counts.total(r)
+		total, found, err := openedTotal(r, func(may usage.Filter) func(string) (*ProjectTotal, error) {
+			ask := ask
+			ask.May = may
+			return func(project string) (*ProjectTotal, error) { return totalOf(ctx, work, project, ask) }
+		})
 		if err != nil {
 			return err
 		}
-		out, err = f.workPage(read, totalsOf(sums, may), after, size)
-		if err != nil || out.Next == "" {
+		if !found {
+			total = func(string) (*ProjectTotal, error) { return nil, nil }
+		}
+		if out, err = f.workPage(size, next, total); err != nil || out.Next == "" {
 			return err
 		}
 		out.Next, err = f.pages.Mark(r.Guard, access.UsageRead, q, out.Next)
@@ -173,52 +184,60 @@ func (f *Figures) Work(ctx context.Context, who people.Subject, about AboutWork,
 	return out, nil
 }
 
-// totalsOf gives the sum of each project that the filter lets through as a whole. The sum
-// of one in which nothing was done since the appointment is there too, and is empty.
-func totalsOf(sums []usage.ProjectUse, may usage.Filter) map[string]ProjectTotal {
-	out := map[string]ProjectTotal{}
-	for _, one := range sums {
-		if since, admin := may.Projects[one.Project]; may.All || admin {
-			if may.All {
-				since = time.Time{}
-			}
-			out[one.Project] = ProjectTotal{Project: one.Project, Tokens: one.Tokens, Since: since}
-		}
+// totalOf gives the sum of a project that the filter lets through as a whole, and nil for
+// another one. The sum of one in which nothing was done since the appointment is there too,
+// and is empty.
+func totalOf(ctx context.Context, work *usage.Projects, project string, ask usage.Question) (*ProjectTotal, error) {
+	since, admin := ask.May.Projects[project]
+	if ask.May.All {
+		since = time.Time{}
+	} else if !admin {
+		return nil, nil
 	}
-	return out
+	tokens, seen, err := work.Total(ctx, project, ask)
+	if err != nil || !seen {
+		return nil, tooMuch(err)
+	}
+	return &ProjectTotal{Project: project, Tokens: tokens, Since: since}, nil
 }
 
-// workPage cuts a page out of the rows. Its Next is the place of the last row, and "" when
-// that is the last of all.
-func (f *Figures) workPage(read []usage.ProjectUse, totals map[string]ProjectTotal, after string, size int) (out WorkPage, err error) {
-	project, person, _ := strings.Cut(after, "/")
-	var rows []Work
-	for _, p := range read {
-		for _, one := range p.People {
-			if cmp.Or(cmp.Compare(p.Project, project), cmp.Compare(one.Person, person)) > 0 {
-				rows = append(rows, Work{p.Project, one})
-			}
+// workPage reads a page of rows with the total of each project on it. Its Next is the place
+// of the last row, and "" when that is the last of all.
+func (f *Figures) workPage(size int, next func() (usage.MemberUse, bool, error), total func(string) (*ProjectTotal, error)) (out WorkPage, err error) {
+	var last string
+	var sums []*ProjectTotal // one for each project so far, also for one that has none
+	rows, more, err := fill(size, f.Measure.Most, next, func(one usage.MemberUse) (int, error) {
+		bytes := f.Measure.Work(one)
+		if one.Project == last {
+			return bytes, nil
 		}
-	}
-	first := func(i int) bool { return i == 0 || rows[i-1].Project != rows[i].Project }
-	n, err := fit(len(rows), size, f.Measure.Most, func(i int) int {
-		bytes := f.Measure.Work(rows[i])
-		if total, seen := totals[rows[i].Project]; seen && first(i) {
-			bytes += f.Measure.Total(total)
+		last = one.Project
+		sum, err := total(one.Project)
+		if sums = append(sums, sum); sum != nil {
+			bytes += f.Measure.Total(*sum)
 		}
-		return bytes
+		return bytes, err
 	})
 	if err != nil {
 		return WorkPage{}, err
 	}
-	out.Rows = rows[:n]
-	for i, row := range out.Rows {
-		if total, seen := totals[row.Project]; seen && first(i) {
-			out.Totals = append(out.Totals, total)
+	out.Rows = rows
+	for i, row := range rows {
+		if i > 0 && row.Project == rows[i-1].Project {
+			continue
 		}
+		if sum := sums[0]; sum != nil { // That of a row that did not fit stays behind.
+			out.Totals = append(out.Totals, *sum)
+		}
+		sums = sums[1:]
 	}
-	if n < len(rows) {
-		out.Next = rows[n-1].Project + "/" + rows[n-1].Person
+	if more {
+		out.Next = rows[len(rows)-1].Project + "/" + rows[len(rows)-1].Person
 	}
 	return out, nil
+}
+
+func placeOf(mark string) usage.Place {
+	project, person, _ := strings.Cut(mark, "/")
+	return usage.Place{Project: project, Person: person}
 }

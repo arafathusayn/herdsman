@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"time"
 )
@@ -177,6 +176,14 @@ type ReportStore interface {
 	// EachReport gives the reports for which Question.LetsReport is true, in any order,
 	// and no others: the filter belongs in the query. take does not use the store.
 	EachReport(ctx context.Context, q Question, take func(Kept)) error
+	// NextPerson gives the first person after this one, by their id, of whom EachReport has
+	// something for the question. Everybody is after "".
+	NextPerson(ctx context.Context, q Question, after string) (person string, found bool, err error)
+	// EachTokens gives the tokens of the reports that EachReport has for the question and
+	// that are not set aside. They come in parts, in any order. Each part is one report or
+	// the sum of some of the same service and account, and is Complete when all of them are
+	// Whole. No number in it is too large, so a store does not add up what would be.
+	EachTokens(ctx context.Context, q Question, take func(Use)) error
 	// EachRoom gives RoomTx.Used for each person of whom anything is kept and whom the
 	// filter lets through, in any order, and for no others. A leave for projects lets
 	// nobody through here. take does not use the store.
@@ -257,59 +264,99 @@ type PersonUse struct {
 	SetAside int
 }
 
-// Everybody is the answer about people, in the order of their names.
-type Everybody struct {
-	People []PersonUse
-	// Tokens is the sum over the people here. It is there only for somebody who may see all.
-	Tokens []Use
+var errOrder = errors.New("usage: the store does not go on")
+
+// Next gives what the first person after this one used, in the order of their ids. Everybody
+// is after "". What the filter does not let through leaves no trace in it. Only one person
+// is in memory at a time, and of them only what is in the answer.
+func (r *Reports) Next(ctx context.Context, q Question, after string) (one PersonUse, found bool, err error) {
+	if !q.In.good() {
+		return PersonUse{}, false, ErrPeriod
+	}
+	for {
+		person, found, err := r.store.NextPerson(ctx, q, after)
+		switch {
+		case err != nil || !found:
+			return PersonUse{}, false, err
+		case person <= after:
+			return PersonUse{}, false, errOrder
+		}
+		about := q
+		about.Person = person
+		var sum personal
+		if q.about(person) {
+			err = r.store.EachReport(ctx, about, func(k Kept) {
+				// The store has done this already. A store that forgets it shows nothing.
+				if about.LetsReport(k) {
+					sum.add(k, q.In)
+				}
+			})
+		}
+		if err != nil {
+			return PersonUse{}, false, err
+		}
+		if sum.any {
+			one, err := sum.use(person)
+			return one, err == nil, err
+		}
+		after = person
+	}
 }
 
-// Ask answers a question about people. What the filter does not let through leaves no
-// trace in the answer.
-func (r *Reports) Ask(ctx context.Context, q Question) (Everybody, error) {
+// Total is the sum over everybody that a question is about. Only somebody who may see all
+// has one.
+func (r *Reports) Total(ctx context.Context, q Question) ([]Use, error) {
 	if !q.In.good() {
-		return Everybody{}, ErrPeriod
+		return nil, ErrPeriod
 	}
-	facts := map[string][]Kept{}
-	err := r.store.EachReport(ctx, q, func(k Kept) {
-		// The store has done this already. A store that forgets it shows nothing.
-		if q.LetsReport(k) {
-			facts[k.Person] = append(facts[k.Person], k)
+	if !q.May.All {
+		return nil, nil
+	}
+	var all sums
+	err := r.store.EachTokens(ctx, q, all.add)
+	if err = cmp.Or(err, all.err()); err != nil {
+		return nil, err
+	}
+	return all.uses(), nil
+}
+
+// personal adds up the reports of one person.
+type personal struct {
+	any      bool
+	days     map[time.Time]bool
+	tokens   sums
+	limits   resets
+	setAside int
+}
+
+func (p *personal) add(k Kept, in Period) {
+	p.any = true
+	if k.SetAside {
+		p.setAside++
+		return
+	}
+	for _, at := range k.Seen {
+		if in.Has(at) {
+			if p.days == nil {
+				p.days = map[time.Time]bool{}
+			}
+			p.days[at.Truncate(day)] = true
 		}
-	})
-	if err != nil {
-		return Everybody{}, err
 	}
-	var out Everybody
-	var all []used
-	for _, person := range slices.Sorted(maps.Keys(facts)) {
-		one := PersonUse{Person: person}
-		days, tokens := map[time.Time]bool{}, []used(nil)
-		var limits []Reading
-		for _, k := range facts[person] {
-			if k.SetAside {
-				one.SetAside++
-				continue
-			}
-			for _, at := range k.Seen {
-				if q.In.Has(at) {
-					days[at.Truncate(day)] = true
-				}
-			}
-			switch f := k.Fact.(type) {
-			case Tokens:
-				tokens = append(tokens, used{f.Service, f.Account, f.Tally})
-			case Limit:
-				limits = append(limits, Reading(f))
-			}
-		}
-		one.Days, one.Tokens, one.Limits = len(days), sum(tokens), readings(limits)
-		out.People, all = append(out.People, one), append(all, tokens...)
+	switch f := k.Fact.(type) {
+	case Tokens:
+		p.tokens.add(Use{f.Service, f.Account, f.Counts, f.Whole()})
+	case Limit:
+		p.limits.add(Reading(f))
 	}
-	if q.May.All {
-		out.Tokens = sum(all)
+}
+
+func (p *personal) use(person string) (PersonUse, error) {
+	limits, err := p.limits.readings()
+	if err = cmp.Or(err, p.tokens.err()); err != nil {
+		return PersonUse{}, err
 	}
-	return out, nil
+	return PersonUse{Person: person, Days: len(p.days), Tokens: p.tokens.uses(), Limits: limits, SetAside: p.setAside}, nil
 }
 
 // Reading is the highest reading of one limit before one reset.
@@ -327,22 +374,67 @@ type Reading struct {
 // which account it is about, so nothing else tells them apart.
 const drift = 2 * time.Minute
 
+// resets keeps the highest reading of each reset of each limit. Which resets are nearly the
+// same is known only when all of them are there.
+type resets struct {
+	room
+	limits []Reading
+	next   int // how much is kept when the same ones are joined again
+}
+
+func (r *resets) add(one Reading) {
+	if r.err() != nil {
+		return
+	}
+	r.limits = append(r.limits, one)
+	// Not fits: the same ones do not count, so the order of the readings does not matter.
+	if r.kept += sizeOf(one); r.kept > r.next {
+		r.join()
+		r.next = max(1<<20, 2*r.kept)
+	}
+}
+
+func sizeOf(r Reading) int { return 200 + len(r.Service) + len(r.Name) }
+
+// join leaves one reading of each reset, in the order of the limits and the resets.
+func (r *resets) join() {
+	r.limits = joined(r.limits, func(first, next Reading) bool { return next.ResetsAt.Equal(first.ResetsAt) })
+	r.kept = 0
+	for _, one := range r.limits {
+		r.kept += sizeOf(one)
+	}
+	if r.err() != nil {
+		r.limits = nil
+	}
+}
+
 // readings joins the readings of one limit whose resets are nearly the same. The
 // distance is to the earliest of them, so that small steps do not add up. Readings
 // without a reset are a period of their own.
-func readings(limits []Reading) (out []Reading) {
+func (r *resets) readings() ([]Reading, error) {
+	if r.err() == nil {
+		r.join()
+	}
+	return joined(r.limits, func(first, next Reading) bool {
+		near := drift
+		if next.Window > 0 {
+			near = min(near, next.Window/2)
+		}
+		return next.ResetsAt.Equal(first.ResetsAt) || !first.ResetsAt.IsZero() && next.ResetsAt.Sub(first.ResetsAt) <= near
+	}), r.err()
+}
+
+// joined sorts readings, and joins each one with those before it for as long as it is the
+// same as the first of them.
+func joined(limits []Reading, same func(first, next Reading) bool) []Reading {
 	slices.SortFunc(limits, func(a, b Reading) int {
 		return cmp.Or(cmp.Compare(a.Service, b.Service), cmp.Compare(a.Account, b.Account),
 			cmp.Compare(a.Name, b.Name), cmp.Compare(a.Window, b.Window), a.ResetsAt.Compare(b.ResetsAt))
 	})
+	out := limits[:0] // It is never longer than what is read already.
 	var first Reading // of the period, with its earliest reset
 	for _, r := range limits {
-		near := drift
-		if r.Window > 0 {
-			near = min(near, r.Window/2)
-		}
-		same := len(out) > 0 && r.Service == first.Service && r.Account == first.Account && r.Name == first.Name && r.Window == first.Window
-		if !same || !r.ResetsAt.Equal(first.ResetsAt) && (first.ResetsAt.IsZero() || r.ResetsAt.Sub(first.ResetsAt) > near) {
+		if len(out) == 0 || r.Service != first.Service || r.Account != first.Account || r.Name != first.Name || r.Window != first.Window || !same(first, r) {
 			out, first = append(out, r), r
 			continue
 		}
@@ -352,5 +444,6 @@ func readings(limits []Reading) (out []Reading) {
 		}
 		p.ResetsAt, p.Applies = r.ResetsAt, p.Applies && r.Applies // They come in the order of the resets.
 	}
-	return out
+	clear(limits[len(out):])
+	return slices.Clip(out)
 }

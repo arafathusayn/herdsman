@@ -246,6 +246,7 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 			t.Errorf("the highest numbers are %v", tops)
 		}
 	})
+	t.Run("answers are those of a judge who keeps everything", func(t *testing.T) { answersAboutPeople(t, fresh) })
 	t.Run("a question gets its reports and no others", func(t *testing.T) {
 		s := fresh.one(t)
 		put(t, s, samples...)
@@ -443,7 +444,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			}
 			s = reopen()
 		}
-		got, err := begin(t, s, "c", nil).Ask(ctx, "p", usage.Question{May: usage.Filter{All: true}, In: days(0, 1)})
+		got, err := AskWork(ctx, begin(t, s, "c", nil), "p", usage.Question{May: usage.Filter{All: true}, In: days(0, 1)})
 		want := "[{p [{ann [{claude personal map[input:80 output:20 total:100] false}] 0}] [{claude personal map[input:80 output:20 total:100] false}]}]"
 		if err != nil || fmt.Sprint(got) != want {
 			t.Errorf("%v, %v, want %s", got, err, want)
@@ -732,7 +733,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 				t.Errorf("%s: the run is %s, %v", c.name, got.Clock, err)
 			}
 			may := usage.Filter{Projects: map[string]time.Time{"p": term}}
-			if got, err := again.Ask(ctx, "", usage.Question{May: may, In: days(0, 1)}); err != nil || len(got) != 0 {
+			if got, err := AskWork(ctx, again, "", usage.Question{May: may, In: days(0, 1)}); err != nil || len(got) != 0 {
 				t.Errorf("%s: work from before the term is shown: %v, %v", c.name, got, err)
 			}
 		}
@@ -854,7 +855,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		if got, err := p.Accept(ctx, base.Source, []usage.Record{record}); err != nil || got[0] != usage.Stale {
 			t.Errorf("the work is %v, %v", got, err)
 		}
-		if got, err := p.Ask(ctx, "", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": term}}, In: days(0, 1)}); err != nil || len(got) != 0 {
+		if got, err := AskWork(ctx, p, "", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": term}}, In: days(0, 1)}); err != nil || len(got) != 0 {
 			t.Errorf("work from before the term is shown: %v, %v", got, err)
 		}
 	})
@@ -935,6 +936,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			t.Errorf("the entry is %s", show(got))
 		}
 	})
+	t.Run("answers are those of a judge who keeps everything", func(t *testing.T) { answersAboutWork(t, fresh) })
 	t.Run("a question gets its entries and no others", func(t *testing.T) {
 		s := fresh.one(t)
 		put(t, s, samples...)

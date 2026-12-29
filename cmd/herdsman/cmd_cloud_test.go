@@ -21,9 +21,14 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/systemclock"
+	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
+	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
 // Every route of the Cloud and its rule. This list is written by hand: a new route has to
@@ -42,7 +47,7 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	}
 	defer store.Close()
 	log := slog.New(slog.DiscardHandler)
-	work, err := startUsage(t.Context(), store, clock, func() error { return nil })
+	work, err := startUsage(t.Context(), store, people.StartTime(clock), clock.Elapsed(), sys.BootName, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +83,78 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	}
 	if got := g.Rules(); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)
+	}
+}
+
+// startedCloud is an installation whose computer has this clock and names its boots like that.
+func startedCloud(t *testing.T, folder string, clock people.Clock, boot func() (string, error)) (*sqlite.Store, *cloudusage.Projects) {
+	t.Helper()
+	now := people.StartTime(clock)
+	o := cloudStore(now)
+	o.ReceiptKey = bytes.Repeat([]byte{7}, 32)
+	if _, err := os.Stat(filepath.Join(folder, "db")); err != nil {
+		if _, err := sqlite.Init(t.Context(), folder, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := sqlite.Open(t.Context(), folder, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := startUsage(t.Context(), store, now, clock.Elapsed(), boot, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, work
+}
+
+// The clock of the machine is corrected by some seconds while the Cloud runs. A change of
+// rights after that has a date from the same time as the work, so work still counts.
+func TestACorrectedClockDoesNotStopTheRecords(t *testing.T) {
+	clock := new(peopletest.Clock)
+	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
+	store, work := startedCloud(t, t.TempDir(), clock, sys.BootName)
+	defer store.Close()
+	clock.Correct(20 * time.Second)
+	clock.Add(time.Second)
+	if err := store.Write(t.Context(), func(tx sqlite.Tx) error { return tx.AddNode(graph.Node{ID: "project_a", Kind: "project"}) }); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(time.Second)
+	if _, err := work.Sample(t.Context()); err != nil {
+		t.Errorf("after a correction: %v", err)
+	}
+	clock.Correct(10 * time.Minute)
+	if _, err := work.Sample(t.Context()); !errors.Is(err, people.ErrClock) {
+		t.Errorf("after a jump: %v", err)
+	}
+}
+
+// A container may not be allowed to ask for the name of the boot. The Cloud starts there
+// too, and never goes on with the run of the clock from before.
+func TestAComputerThatDoesNotNameItsBoots(t *testing.T) {
+	clock, folder := new(peopletest.Clock), t.TempDir()
+	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
+	run := ""
+	for _, boot := range []func() (string, error){
+		sys.BootName,
+		func() (string, error) { return "", errors.New("not allowed") },
+		func() (string, error) { return "a name that is none", errors.New("not a name") },
+	} {
+		store, work := startedCloud(t, folder, clock, boot)
+		clock.Add(time.Second)
+		if err := store.Write(t.Context(), func(tx sqlite.Tx) error { return tx.AddNode(graph.Node{ID: "project_" + run, Kind: "project"}) }); err != nil {
+			t.Fatal(err)
+		}
+		clock.Add(time.Second)
+		sample, err := work.Sample(t.Context())
+		if err != nil || sample.Clock == "" || sample.Clock == run {
+			t.Errorf("the run is %q after %q, %v", sample.Clock, run, err)
+		}
+		run = sample.Clock
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
