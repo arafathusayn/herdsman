@@ -50,8 +50,10 @@ func (c *coreRuntime) ensureView(ctx context.Context, e runtime.Execution, show 
 		return nil
 	}
 	ep := c.executionEndpoint(e)
-	_, err = c.views.Ensure(ctx, e, rc.Settings.TUIViewSocket.Value, ep.Socket, ep.Binary, show)
-	return err
+	if _, err = c.views.Ensure(ctx, e, rc.Settings.TUIViewSocket.Value, ep.Socket, ep.Binary, show); err != nil {
+		return viewError{err, []string{rc.Settings.TUIViewSocket.Value, ep.Socket, ep.Binary}}
+	}
+	return nil
 }
 
 // Optional views have their own loop and failures. Neither their availability

@@ -278,7 +278,7 @@ func (c *coreRuntime) watch(ctx context.Context, endpoint string) *core.Reconcil
 			if ctx.Err() != nil {
 				return
 			}
-			c.d.logf("herdr-core reconciler on %s: %v", endpoint, err)
+			c.d.logf("%s", c.reconcilerProblem(endpoint, err))
 			if frozen, _ := r.Frozen(); frozen {
 				return
 			}

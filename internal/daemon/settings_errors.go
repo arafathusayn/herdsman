@@ -3,7 +3,11 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"net"
+	"slices"
+	"strings"
 
+	"github.com/arafathusayn/herdsman/internal/notice"
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/repoconfig"
 	"github.com/arafathusayn/herdsman/internal/runtime"
@@ -33,11 +37,51 @@ func viewProblem(err error) string {
 	of, ok := errors.AsType[viewSettingsError](err)
 	switch {
 	case !ok:
-		return err.Error()
+		var failed viewError
+		errors.As(err, &failed)
+		return withoutPlaces(err, failed.places...).Error()
 	case runtime.CodeOf(of.error) == "":
 		return settingsProblem(of.error).Error()
 	case of.Error() == runtime.CodeInvalidRuntimeConfig+": "+coreconfig.ErrTUIView.Error():
 		return of.Error() // It is a fixed text.
 	}
 	return "the settings of [runtime] cannot be used; herdsman runtime doctor says why"
+}
+
+// errAway is an error that names a socket or a program of the settings, without the name.
+var errAway = errors.New("a socket or a program that the settings of [runtime] name does not answer; herdsman runtime doctor shows them")
+
+// withoutPlaces is an error that names none of these places, and no address of a connection.
+func withoutPlaces(err error, places ...string) error {
+	_, connection := errors.AsType[*net.OpError](err)
+	if connection || slices.ContainsFunc(places, func(place string) bool { return place != "" && strings.Contains(err.Error(), place) }) {
+		return errAway
+	}
+	return err
+}
+
+// viewError is a view that failed, with the sockets and the program that it needs.
+type viewError struct {
+	error
+	places []string
+}
+
+func (e viewError) Unwrap() error { return e.error }
+
+// wakeProblem is why a queue was not written, for the event.
+func wakeProblem(err error, socket string) error {
+	safe := withoutPlaces(err, socket)
+	if errors.Is(err, notice.ErrQueueNotReady) && !errors.Is(safe, notice.ErrQueueNotReady) {
+		return fmt.Errorf("%w: %w", notice.ErrQueueNotReady, safe)
+	}
+	return safe
+}
+
+// reconcilerProblem is the line of the log about a reconciler that ended. The daemon's own
+// socket is no setting.
+func (c *coreRuntime) reconcilerProblem(endpoint string, err error) string {
+	if endpoint == c.cfg.Socket {
+		return fmt.Sprintf("herdr-core reconciler on %s: %v", endpoint, err)
+	}
+	return fmt.Sprintf("herdr-core reconciler on the socket of [runtime.core]: %v", withoutPlaces(err, endpoint))
 }

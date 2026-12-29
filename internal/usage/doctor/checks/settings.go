@@ -68,10 +68,8 @@ func (o Org) missing() (keys []string) {
 func repair(err error) string {
 	broken, _ := errors.AsType[*SettingsError](err)
 	switch {
-	case broken == nil:
+	case broken == nil, broken.Unnamed:
 		return doctor.Again
-	case broken.Unnamed:
-		return "env | grep -o '^HERDSMAN_USAGE__[^=]*'"
 	case len(broken.Variables) > 0:
 		return doctor.Command(append([]string{"unset"}, broken.Variables...)...)
 	case broken.Path == "":
