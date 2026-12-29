@@ -1,6 +1,6 @@
 # A server for usage reports
 
-herdsman has no server of its own. An organisation that wants [usage reports](commands/usage.md) runs one: an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), a free program that takes the reports and writes them to a file. `herdsman usage report` makes a weekly report from that file.
+An organisation that wants [usage reports](commands/usage.md) runs a server for them. This page is about one of the two ways: an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/), a free program that takes the reports and writes them to a file. `herdsman usage report` makes a weekly report from that file. The other way is [Herdsman Cloud](cloud.md), a beta.
 
 [`examples/usage-collector/collector.yaml`](../examples/usage-collector/collector.yaml) has the settings, tested with version 0.167.0 of the `contrib` distribution. The core distribution lacks the parts that check the sign-in. Start from that file: its order and its rules keep a sender from reporting under the name of somebody else.
 

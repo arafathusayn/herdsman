@@ -287,7 +287,7 @@ func showCloudLink(link *daemonv1beta1.CloudLink, stdout io.Writer) int {
 	case link.GetState() == daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT:
 		fmt.Fprintf(stdout, "At %s: %s\n", address, printable(link.GetUnconfirmed()))
 	default:
-		fmt.Fprintf(stdout, "The Cloud could not be asked: %s\n", printable(link.GetUnconfirmed()))
+		fmt.Fprintf(stdout, "That is what this computer knows, because %s.\n", printable(link.GetUnconfirmed()))
 	}
 	return cloudLinkCode(link)
 }
