@@ -120,6 +120,79 @@ func TestAnAnswerThatDidNotGoOutIsCutInTheLog(t *testing.T) {
 
 // A handler that reads stops with the sign-in. One that changes something goes on, because
 // the store decides whether it may.
+// late lets something happen after the guard has looked behind the handler, when the answer
+// is on its way to the connection.
+type late struct {
+	*httptest.ResponseRecorder
+	happens func()
+}
+
+func (l *late) Header() http.Header {
+	if l.happens != nil {
+		l.happens()
+		l.happens = nil
+	}
+	return l.ResponseRecorder.Header()
+}
+
+func TestTheLastLookIsDirectlyBeforeTheAnswerGoesOut(t *testing.T) {
+	for _, path := range []string{"/read", "/enter"} {
+		for name, happens := range map[string]func(c cloud, person string, leave func()) error{
+			"nothing": func(cloud, string, func()) error { return nil },
+			"the end": func(c cloud, person string, _ func()) error { return c.EndAccess(context.Background(), person) },
+			"a lost right": func(c cloud, person string, _ func()) error {
+				c.Lose(people.Loss{People: []string{person}})
+				return nil
+			},
+			"the caller leaves": func(_ cloud, _ string, leave func()) error { leave(); return nil },
+		} {
+			var c cloud
+			var access string
+			undone := 0
+			c = newCloud(t, route("/read", guard.SignedIn("project.read"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+				_, _ = io.WriteString(w, "secret")
+			}), route("/enter", guard.Open("a test"), func(w http.ResponseWriter, r *http.Request, _ people.Subject) {
+				guard.Made(r.Context(), func(ctx context.Context) {
+					undone++
+					if ctx.Err() != nil {
+						t.Error("the clean-up ends with the call")
+					}
+				})
+				who, err := c.Service.Authenticate(r.Context(), access)
+				if err := errors.Join(err, guard.AnswerFor(r.Context(), who)); err != nil {
+					t.Error(err)
+				}
+				_, _ = io.WriteString(w, "secret")
+			}))
+			var person string
+			access, person = c.signIn(t)
+			ctx, leave := context.WithCancel(t.Context())
+			w := &late{httptest.NewRecorder(), func() {
+				if err := happens(c, person, leave); err != nil {
+					t.Error(err)
+				}
+			}}
+			r := httptest.NewRequest("GET", path, nil).WithContext(ctx)
+			if path == "/read" {
+				r.Header.Set("Authorization", "Bearer "+access)
+			}
+			cut := false
+			func() {
+				defer func() { cut = recover() == http.ErrAbortHandler }()
+				c.ServeHTTP(w, r)
+			}()
+			leave()
+			goesOut := name == "nothing"
+			if cut == goesOut || (w.Body.String() == "secret") != goesOut {
+				t.Errorf("%s and %s: cut %v, %q", path, name, cut, w.Body)
+			}
+			if want := path == "/enter" && !goesOut; (undone == 1) != want || undone > 1 {
+				t.Errorf("%s and %s: undone %d times", path, name, undone)
+			}
+		}
+	}
+}
+
 func TestAHandlerHearsOfTheEnd(t *testing.T) {
 	var c cloud
 	heard := func(w http.ResponseWriter, r *http.Request, who people.Subject) {
