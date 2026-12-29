@@ -641,3 +641,25 @@ func TestConfiguredUsageKnowsAMissingFile(t *testing.T) {
 	want("a link to nothing", alone, false, true)
 	want("a link to nothing and a second file", both, false, true)
 }
+
+// The error goes into the log, the status and the answer to a sign-in.
+func TestConfiguredUsageQuotesNoValue(t *testing.T) {
+	for text, want := range map[string]string{
+		"[schema]\nversion = \"HIDDEN@example.org\"\n": "herdsman config show says which",
+		"[usage]\nenabled = \"HIDDEN@example.org\"\n":  "usage.enabled: expected true or false",
+		"": "usage.enabled: the environment and flags cannot set it",
+	} {
+		home := t.TempDir()
+		environ := []string{"HOME=" + home}
+		dir := config.UserDir(environ)
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "config.toml"), []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if text == "" {
+			environ = append(environ, "HERDSMAN_USAGE__ENABLED=HIDDEN@example.org")
+		}
+		if _, err := configuredUsage("", environ)(); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "HIDDEN") {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+}

@@ -34,7 +34,11 @@ func newAutomationSink(stateDir string, environ []string, client *herdr.Client, 
 	sink.Engine = &automations.Engine{
 		Approvals: store, StateDir: stateDir, Stderr: stderr,
 		Source: func(project string) (automations.Config, policy.Policy, error) {
-			return automations.LoadProject(project, environ)
+			settings, governing, err := automations.LoadProject(project, environ)
+			if err != nil { // It is logged with each event.
+				err = errors.New("the settings of this project cannot be used; herdsman daemon automations list says why")
+			}
+			return settings, governing, err
 		},
 		Builtins: map[string]automations.Builtin{automations.BuiltinRoutePause: RoutePause(client, routeAgents(client, func(project, name string) string {
 			if sink.orchestrator == nil {

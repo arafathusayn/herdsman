@@ -4,6 +4,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -35,8 +36,13 @@ type Provider struct {
 	ClientID string
 	// Required are claims that a person must have with exactly these values.
 	Required map[string]string
-	Now      func() time.Time
-	HTTP     *http.Client // nil for one of its own
+	// Nonce is for a sign-in that has to be bound to something. Empty is a random one.
+	Nonce string
+	// Google takes an ID token in the two spellings that Google has sent: the issuer also
+	// without https://, and email_verified also as a text.
+	Google bool
+	Now    func() time.Time
+	HTTP   *http.Client // nil for one of its own
 }
 
 type discovery struct {
@@ -67,7 +73,7 @@ func (p *Provider) SignIn(ctx context.Context, with identity.Dialog) (identity.T
 	if err != nil {
 		return identity.Tokens{}, errors.New("no port could be opened on this machine for the browser's answer")
 	}
-	state, nonce, verifier := random(), random(), random()
+	state, nonce, verifier := random(), cmp.Or(p.Nonce, random()), random()
 	back := answers{host: ln.Addr().String(), state: state, issuer: d.Issuer, got: make(chan answer, 1)}
 	server := &http.Server{Handler: &back, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 32 << 10}
 	broken := make(chan struct{})

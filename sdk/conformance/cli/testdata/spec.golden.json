@@ -448,16 +448,30 @@
     },
     {
       "name": "cloud",
-      "summary": "Set up and run a server of Herdsman Cloud (beta).",
-      "help": "usage: herdsman cloud init --folder <folder> [options]\n       herdsman cloud serve --folder <folder> [options]\n\nSets up and runs a server of Herdsman Cloud for one organisation. This is a\nbeta: it can change between minor releases, and it has no sign-in, pages or\nother uses yet. Nothing else in herdsman starts it or needs it.\n\n  init   makes an installation in an empty folder\n  serve  runs the server until it is stopped\n\nexit codes:\n  0  done, or stopped\n  1  it did not work; the message says why\n  2  bad usage\n",
+      "summary": "Sign in to a Herdsman Cloud, or run one (beta).",
+      "help": "usage: herdsman cloud init --folder <folder> [options]\n       herdsman cloud serve --folder <folder> [options]\n\nSets up and runs a server of Herdsman Cloud for one organisation. This is a\nbeta: it can change between minor releases, and it has no sign-in, pages or\nother uses yet. Nothing else in herdsman starts it or needs it.\n\n  init   makes an installation in an empty folder\n  serve  runs the server until it is stopped\n\nexit codes:\n  0  done, or stopped\n  1  it did not work; the message says why\n  2  bad usage\n\nusage: herdsman cloud login --address <url> [--client-file <path>]\n       herdsman cloud whoami [--json]\n       herdsman cloud logout\n\nSigns you in to the Herdsman Cloud of your organisation. This is a beta: it can\nchange between minor releases. The daemon keeps the sign-in in the keychain of\nthe system. Until you sign in it opens no connection to a Cloud, and everything\nelse in herdsman works without one.\n\n  login   signs you in with your work account at Google\n  whoami  says who is signed in, where, and until when\n  logout  signs you out\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For whoami: nobody is signed in\n  2  bad usage\n",
       "usage": [
         "herdsman cloud init --folder <folder> [options]",
-        "herdsman cloud serve --folder <folder> [options]"
+        "herdsman cloud serve --folder <folder> [options]",
+        "herdsman cloud login --address <url> [--client-file <path>]",
+        "herdsman cloud whoami [--json]",
+        "herdsman cloud logout"
       ],
       "flags": [
         {
+          "name": "--address",
+          "valueName": "url"
+        },
+        {
+          "name": "--client-file",
+          "valueName": "path"
+        },
+        {
           "name": "--folder",
           "valueName": "folder"
+        },
+        {
+          "name": "--json"
         }
       ],
       "exitCodes": [
@@ -468,6 +482,18 @@
         {
           "code": "1",
           "meaning": "it did not work; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        },
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For whoami: nobody is signed in"
         },
         {
           "code": "2",
@@ -527,6 +553,58 @@
           ]
         },
         {
+          "name": "login",
+          "help": "usage: herdsman cloud login --address <url> [--client-file <path>]\n\nSigns you in to a Herdsman Cloud (beta). Your browser opens at Google, and the\ncommand waits until you have signed in, for five minutes at most. If somebody\nelse is signed in on this computer, or a sign-out is not finished, use herdsman\ncloud logout first.\n\nThe sign-in ends 24 hours after Google last vouched for you. While this computer\nis awake, the daemon asks Google again before that. Otherwise you sign in again.\nA computer is signed in to one Cloud at a time.\n\n  --address <url>\n      the Cloud's address, like https://cloud.example.com\n  --client-file <path>\n      the client's file from Google's console, when Google demands the client's\n      secret. Without it you are asked for the secret, and only then\n\nexit codes:\n  0  signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud login --address <url> [--client-file <path>]"
+          ],
+          "flags": [
+            {
+              "name": "--address",
+              "valueName": "url"
+            },
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "logout",
+          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again. The Cloud ends the\nsession by itself 24 hours after Google last vouched for you. What is needed to\ntell it, and nothing else, stays in the keychain, once that has taken the change,\nuntil the daemon has cleaned up. The sign-in for usage reports is another one\nand stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in. The Cloud may still have to be\n     told; the message says so\n  1  it did not work, or the keychain can still have the whole sign-in. The\n     message says which, and whether the sign-in can come back\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud logout"
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed out here, or nobody was signed in. The Cloud may still have to be told; the message says so"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work, or the keychain can still have the whole sign-in. The message says which, and whether the sign-in can come back"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
           "name": "serve",
           "help": "usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]\n\nRuns the server of an installation (beta) until it gets SIGTERM or an\ninterrupt. It checks the installation before it listens. /healthz says whether\nthe process answers, and /readyz whether it can work. The log goes to stderr\nand holds no tokens, emails or addresses of people.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --listen <ip:port>\n      where to listen (default 127.0.0.1:7881)\n  --behind-proxy\n      allow an address that is not a loopback one. The server speaks plain\n      HTTP, so use this only when a proxy with HTTPS is in front of it and\n      nothing else can reach it\n\nexit codes:\n  0  stopped\n  1  it did not work or it ended by itself; the message says why\n  2  bad usage\n",
           "usage": [
@@ -561,6 +639,32 @@
             {
               "code": "1",
               "meaning": "it did not work or it ended by itself; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "whoami",
+          "help": "usage: herdsman cloud whoami [--json]\n\nAsks the Cloud (beta) who is signed in on this computer, and says until when. If\nthe Cloud cannot be reached, it says what the daemon knows, and why.\n\nexit codes:\n  0  somebody is signed in\n  1  nobody is, the sign-in has ended, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud whoami [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "somebody is signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "nobody is, the sign-in has ended, or the daemon is not running"
             },
             {
               "code": "2",
@@ -4298,7 +4402,7 @@
       "subcommands": [
         {
           "name": "doctor",
-          "help": "usage: herdsman usage doctor [--json]\n\nLooks whether usage reporting works on this machine, and says for each thing that\nis in the way which command to run next. It changes nothing.\n\n  settings   they are there, whole, and hold no secret\n  keychain   it is open, and can keep a sign-in\n  receiver   the daemon runs and has its port\n  provider   the sign-in provider of each organisation answers\n  sign-in    somebody is signed in for each organisation\n  collector  each address answers, and took the last reports\n  tools      a tool of the reported services is there, and each is new enough\n  sandbox    the programs in usage.sandbox_programs exist; the sessions that\n             they start in a container are not counted\n  queue      no report waits for more than a day, and none was refused\n\nEach address gets one empty request, without your sign-in and without a report. Of\nan address only the first part is shown. A line begins with ok, failed or skipped. --json prints one object {\"ok\",\"checks\"}; a check has \"check\",\n\"state\", \"detail\", and \"org\", \"address\" and \"next\" when there is one.\n\nexit codes:\n  0  nothing is in the way\n  1  a check failed\n  2  bad usage\n",
+          "help": "usage: herdsman usage doctor [--json]\n\nLooks whether usage reporting works on this machine, and says for each thing that\nis in the way which command to run next. It changes nothing.\n\n  settings   they are there, whole, and hold no secret\n  keychain   it is open, and can keep a sign-in\n  receiver   the daemon runs and has its port\n  provider   the sign-in provider of each organisation answers\n  sign-in    somebody is signed in for each organisation\n  collector  each address answers, and takes your reports\n  tools      a tool of the reported services is there, and each is new enough\n  sandbox    the programs in usage.sandbox_programs exist; the sessions that\n             they start in a container are not counted\n  queue      no report waits for more than a day, and none was refused\n\nEach address gets one empty request, without your sign-in and without a report. That\nshows only that it answers. Whether it takes your reports, and why not, is what the\ndaemon knows from the last ones that it sent. Of an address only the first part is\nshown.\n\nA line begins with ok, failed or skipped. --json prints one object {\"ok\",\"checks\"};\na check has \"check\", \"state\", \"detail\", and \"org\", \"address\" and \"next\" when there\nis one.\n\nexit codes:\n  0  nothing is in the way\n  1  a check failed\n  2  bad usage\n",
           "usage": [
             "herdsman usage doctor [--json]"
           ],

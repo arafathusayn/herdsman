@@ -266,9 +266,11 @@ func (fx exportEffect) Probe(_ context.Context, st Step) (Verdict, string, error
 	return Matches, "the export is in place", nil
 }
 
-// stateSkip names the top-level folders that are not the account's data: the
+// stateSkip names what is not the account's data: the
 // runtime's sockets and pid files, and snapshots, which are copied by record.
-var stateSkip = map[string]bool{"run": true, exportSnapshotDir: true}
+// The note of the sign-in at a Cloud belongs to this computer: it has the id
+// of the computer, and the session itself is in the keychain here.
+var stateSkip = map[string]bool{"run": true, exportSnapshotDir: true, filepath.Join("daemon", "cloud.json"): true}
 
 // sidecar reports whether a file is one SQLite keeps beside a database. The
 // copy of the database already holds what is in it.

@@ -25,7 +25,7 @@ func joinKey(prefix, key string) string {
 // and pass through unchanged.
 func normalize(in *tree.Node, md protoreflect.MessageDescriptor, prefix string, safety bool, rep *report) (*tree.Node, error) {
 	if in.Kind != tree.Table {
-		return nil, fmt.Errorf("%s: expected a table, found %s", displayKey(prefix), in.Kind)
+		return nil, &mistake{key: displayKey(prefix), reason: "expected a table, found " + in.Kind.String()}
 	}
 	out := tree.NewTable()
 	for _, key := range in.Keys() {

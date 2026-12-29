@@ -75,6 +75,19 @@ func TestExportCopiesAFolderNamedLikeADatabaseLog(t *testing.T) {
 	}
 }
 
+// Two computers with one id would be one for a Cloud.
+func TestExportLeavesTheNoteOfTheCloud(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	write(t, filepath.Join(r.state, "daemon", "cloud.json"), "{}")
+	dest := filepath.Join(t.TempDir(), "export")
+	if _, err := r.rec.Export(context.Background(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "state", "daemon", "cloud.json")); !os.IsNotExist(err) {
+		t.Errorf("the note is in the export: %v", err)
+	}
+}
+
 // An upgrade leaves a copy of the old account database beside the new one.
 func TestExportCopiesADatabaseBackup(t *testing.T) {
 	r := newRig(t, rigOptions{})
