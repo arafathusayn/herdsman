@@ -449,15 +449,20 @@
     {
       "name": "cloud",
       "summary": "Set up and run a server of Herdsman Cloud (beta).",
-      "help": "usage: herdsman cloud init --folder <folder> [options]\n       herdsman cloud serve --folder <folder> [options]\n\nSets up and runs a server of Herdsman Cloud for one organisation. This is a\nbeta: it can change between minor releases, and it has no sign-in, pages or\nother uses yet. Nothing else in herdsman starts it or needs it.\n\n  init   makes an installation in an empty folder\n  serve  runs the server until it is stopped\n\nexit codes:\n  0  done, or stopped\n  1  it did not work; the message says why\n  2  bad usage\n",
+      "help": "usage: herdsman cloud init --folder <folder> [options]\n       herdsman cloud serve --folder <folder> [options]\n       herdsman cloud export --folder <folder> --out <new file> [options]\n\nSets up and runs a server of Herdsman Cloud for one organisation. This is a\nbeta: it can change between minor releases. People can sign in with Google, and\nan admin can see them, end their access and make them admins. Only a program\nthat uses the Go SDK can call it so far. Nothing else in herdsman starts it or\nneeds it.\n\n  init    makes an installation in an empty folder\n  serve   runs the server until it is stopped\n  export  writes the definitions of an installation into a new file\n\nexit codes:\n  0  done, or stopped\n  1  it did not work; the message says why\n  2  bad usage\n",
       "usage": [
         "herdsman cloud init --folder <folder> [options]",
-        "herdsman cloud serve --folder <folder> [options]"
+        "herdsman cloud serve --folder <folder> [options]",
+        "herdsman cloud export --folder <folder> --out <new file> [options]"
       ],
       "flags": [
         {
           "name": "--folder",
           "valueName": "folder"
+        },
+        {
+          "name": "--out",
+          "valueName": "new file"
         }
       ],
       "exitCodes": [
@@ -475,6 +480,45 @@
         }
       ],
       "subcommands": [
+        {
+          "name": "export",
+          "help": "usage: herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>\n\nWrites the definitions of an installation (beta) as JSON: its projects, its\nrepositories and the links between them. They name no people and hold no\nsecrets. They are for a person who has to set up a new installation by hand:\nno command reads them, so this is not a backup.\n\nIt cannot run beside a server, because one process at a time can use an\ninstallation. Stop herdsman cloud serve first, and start it again afterwards.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --out <new file>\n      where to write. It has to lie outside the folder of the installation, and\n      nothing with this name may be there. Only you can read the new file\n\nexit codes:\n  0  the file is written\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>"
+          ],
+          "flags": [
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--out",
+              "valueName": "new file"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the file is written"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
         {
           "name": "init",
           "help": "usage: herdsman cloud init --folder <folder> --receipt-key-file <path> [options]\n\nMakes an installation of Herdsman Cloud (beta) in a folder that is empty or not\nthere yet. At a terminal it asks for what is missing. If it was stopped, run it\nagain. It starts nothing and installs no service.\n\n  --folder <folder>\n      folder of the installation. One that is there already has to belong to\n      you and be closed to everybody else. If others use it, and on a volume,\n      name a new folder in it. Only people you trust may be able to replace a\n      folder above it, or what a link in its path points to\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --address <url>\n      public address of the Cloud, like https://cloud.example.com\n  --client-id <id>\n      your own OAuth client at Google, of the type for desktop apps. Do not give\n      its secret: it is not needed here\n  --domain <domain>\n      primary domain of your Google Workspace. Only its accounts can sign in\n  --first-admin <email>\n      who becomes an admin at their first sign-in\n\nThere is no backup yet. When the disk with the folder is lost, everything on it\nis lost. Keep the receipt key: without it the installation cannot be opened.\n\nexit codes:\n  0  the installation is made\n  1  it did not work; the message says why\n  2  bad usage\n",

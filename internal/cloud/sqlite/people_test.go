@@ -123,7 +123,7 @@ func (c *signIns) Do(ctx context.Context, o people.Order, e people.Ending) (peop
 }
 
 func (c *signIns) note(ctx context.Context, line string) error {
-	return c.s.Joined().Change(ctx, false, func(tx change.Tx) error {
+	return c.s.Joined().Look(ctx, func(tx change.Tx) error {
 		return tx.(peopleTx).run("INSERT INTO line(text) VALUES (?)", line)
 	})
 }
@@ -489,6 +489,14 @@ func TestTheReceiptsAreEnoughToDoItAgain(t *testing.T) {
 	w.Clock.Correct(time.Hour)
 	w.OK(w.EndAccess(t.Context(), ids["bob"]))
 	w.Clock.Correct(-time.Hour)
+	role, err := peoplechange.NewAdmins(site, site.port)
+	w.OK(err)
+	for name, do := range map[string]func(context.Context, people.Order, string) (people.Done, error){"ann": role.Grant, "bob": role.Revoke} {
+		_, err := role.Grant(t.Context(), w.Order(), ids[name])
+		w.OK(err)
+		_, err = do(t.Context(), w.Order(), ids[name])
+		w.OK(err)
+	}
 
 	var rs []receipt.Receipt
 	must(t, site.s.Read(t.Context(), func(v View) (err error) { rs, err = v.receipts("WHERE number > 1 ORDER BY number"); return err }))
@@ -601,7 +609,7 @@ func TestAStoreWithoutTheChangesOfPeople(t *testing.T) {
 		t.Errorf("no receipt yet: %v", err)
 	}
 	must(t, s.Close())
-	if _, err := peoplechange.New(change.Changes{}, home); err == nil {
+	if _, err := peoplechange.New(change.Joined{}, home); err == nil {
 		t.Error("a port without a store")
 	}
 
@@ -711,14 +719,14 @@ func TestTwoAdminsWhoRemoveEachOther(t *testing.T) {
 		errs, all := make([]error, 2), sync.WaitGroup{}
 		for i := range errs {
 			order := w.Order()
-			order.Allowed = func(context.Context) error {
+			order.Allowed = func(context.Context) (string, error) {
 				if inside.Add(1) == 1 {
 					// The other one has asked too, and waits for the end of this one.
 					<-asked
 					<-asked
 					time.Sleep(5 * time.Millisecond)
 				}
-				return nil
+				return "test", nil
 			}
 			all.Go(func() {
 				asked <- struct{}{}
@@ -870,7 +878,7 @@ func TestARepeatedOrderEndsNothingNew(t *testing.T) {
 	}
 	no := errors.New("not allowed")
 	order = w.Order()
-	order.Allowed = func(context.Context) error { return no }
+	order.Allowed = func(context.Context) (string, error) { return "", no }
 	if _, err := w.Service.EndAccess(t.Context(), order, id); !errors.Is(err, no) {
 		t.Error(err)
 	}
@@ -898,7 +906,7 @@ func TestAFullDiskStillEndsAccess(t *testing.T) {
 		t.Errorf("a sign-in: %v", err)
 	}
 	order, asked := w.Order(), 0
-	order.Allowed = func(context.Context) error { asked++; return nil }
+	order.Allowed = func(context.Context) (string, error) { asked++; return "test", nil }
 	_, err = w.Service.Remove(t.Context(), order, id)
 	w.OK(err)
 	if asked != 2 || len(site.notes()) != 1 {
@@ -921,7 +929,7 @@ func TestAJoinedChangeIsPartOfItsTransaction(t *testing.T) {
 	node := func(id string) func(change.Tx) error {
 		return func(tx change.Tx) error { return tx.(peopleTx).AddNode(graph.Node{ID: id, Kind: "project"}) }
 	}
-	join := site.s.Joined()
+	join := joined{site.s}
 	if err := join.Change(t.Context(), false, node("p1")); !errors.Is(err, ErrOutside) {
 		t.Errorf("outside: %v", err)
 	}

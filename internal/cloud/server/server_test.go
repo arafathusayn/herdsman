@@ -241,11 +241,9 @@ func TestTheEndLetsARequestFinish(t *testing.T) {
 func TestTheEndCutsARequestThatStays(t *testing.T) {
 	for name, stay := range map[string]guard.Handler{
 		"waits for its context": func(_ http.ResponseWriter, r *http.Request, _ people.Subject) { <-r.Context().Done() },
-		// Nobody reads the answer, so only the end of the connection ends the writing.
+		// Nobody reads the answer, so only the end of the connection ends the sending.
 		"writes": func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
-			for _, err := w.Write(nil); err == nil; {
-				_, err = w.Write(make([]byte, 64<<10))
-			}
+			_, _ = w.Write(make([]byte, 4<<20))
 		},
 	} {
 		cutAfterGrace(t, name, stay)

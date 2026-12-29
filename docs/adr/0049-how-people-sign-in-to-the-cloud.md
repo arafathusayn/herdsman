@@ -12,7 +12,7 @@ A Cloud belongs to one organisation, and its people have Google Workspace accoun
 
 **A sign-in is an exchange.** The Cloud gives a challenge for 5 minutes. The computer signs in at Google with a nonce made of the Cloud's address and that challenge, and sends the ID token once. The Cloud makes the nonce from the address in its own settings. A token that was fetched for another address does not fit. The challenge is used up in the transaction that makes the session. It carries its own time and a code of the running process, so only used ones are stored.
 
-**The Cloud's own tokens are random texts.** The store has their SHA-256. An access token lives 5 minutes. A renewal token works once, and a second use ends all tokens of that sign-in, in the transaction that sees it.
+**The Cloud's own tokens are random texts.** The store has their SHA-256. An access token lives 5 minutes. A renewal token works once, and a second use ends all tokens of that sign-in, in the transaction that sees it. When there is no room for that write, a second one ends them from the space that is kept free.
 
 **Everything ends at the mark**, 24 hours after Google last vouched for the person. A new ID token of the same person and client moves it, together with a live renewal token. It has to be newer than the last one and at most 5 minutes old.
 
@@ -30,7 +30,7 @@ A Cloud belongs to one organisation, and its people have Google Workspace accoun
 
 **The store is opened with the changes of people.** They are the only ones that end or remove somebody, so no program can remove a person and leave their sign-ins alive. The store does not open when it holds the receipt of a change that the program does not have.
 
-**The store has one place for each thing.** The email is in one column. Whether somebody was removed stands in the list of blocked identities, and the row of the person reads it there. An end and a sign-out may use the room that is kept free for restrictions. An ordinary write has no way to let somebody in, to end their access or to block them; only the port of people has.
+**The store has one place for each thing.** The email is in one column. Whether somebody was removed stands in the list of blocked identities, and the row of the person reads it there. An end and a sign-out may use the room that is kept free for restrictions. An ordinary write has no way to let somebody in, to end their access or to block them; only the port of people has. Everybody else gets the changes with no more than two calls: to make one with its receipt, and to ask whether an action is known.
 
 **A transaction is over with its first error.** SQLite can roll back by itself after an error of the disk, and a statement behind that would stay. So each further statement in the store of the Cloud gets the first error and does not run. Below that, for every database of Herdsman, SQLite is asked before each statement and before the end whether the transaction is still open.
 

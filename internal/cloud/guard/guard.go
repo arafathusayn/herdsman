@@ -22,8 +22,8 @@ import (
 // maxBody is the most that a request may bring to a route that names no limit of its own.
 const maxBody = 1 << 20
 
-// Handler answers a request that the rule let through. The subject is nobody on an open
-// route. The credential is not in the request any more.
+// Handler answers a request that the rule let through. Its answer goes out when it is done,
+// and only while the sign-in still counts. The subject is nobody on an open route. The credential is not in the request any more.
 type Handler func(w http.ResponseWriter, r *http.Request, who people.Subject)
 
 // Route is one method and one exact path.
@@ -31,9 +31,16 @@ type Route struct {
 	Method, Path string
 	Rule         Rule
 	Handler      Handler
+	// Refuse writes the refusals of this route, for a surface that has a form of its own.
+	// The headers of a refusal are there already. Without it, a refusal is a line of text.
+	Refuse Refuse
 	// MaxBody is the most bytes that a request may bring. 0 is for the usual limit.
 	MaxBody int64
 }
+
+// Refuse writes one of two answers: http.StatusUnauthorized to somebody who has to sign in
+// again, or http.StatusServiceUnavailable for a trouble that can pass.
+type Refuse func(w http.ResponseWriter, status int)
 
 func (r Route) name() string { return r.Method + " " + r.Path }
 
@@ -43,6 +50,7 @@ func (r Route) maxBody() int64 { return cmp.Or(r.MaxBody, maxBody) }
 type Guard struct {
 	routes map[string]Route
 	who    SignIns
+	rights Rights
 	log    *slog.Logger
 }
 
@@ -59,7 +67,7 @@ func New(o Options, routes ...Route) (*Guard, error) {
 	if o.Log == nil {
 		return nil, errors.New("guard: a log is needed")
 	}
-	g := &Guard{routes: map[string]Route{}, who: o.SignIns, log: o.Log}
+	g := &Guard{routes: map[string]Route{}, who: o.SignIns, rights: o.Rights, log: o.Log}
 	for _, r := range routes {
 		if err := errors.Join(r.check(), r.Rule.check(o)); err != nil {
 			return nil, fmt.Errorf("guard: route %q: %w", r.name(), err)
@@ -136,6 +144,11 @@ func (r Rule) String() string {
 	default:
 		return "none"
 	}
+}
+
+// changes says whether a call only makes a change. One that also reads counts as reading.
+func (r Rule) changes(rights Rights) bool {
+	return len(r.actions) > 0 && !slices.ContainsFunc(r.actions, func(a string) bool { return !rights.Changes(a) })
 }
 
 func (r Rule) check(o Options) error {

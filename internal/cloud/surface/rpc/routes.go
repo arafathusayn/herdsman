@@ -1,0 +1,150 @@
+package rpc
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	binding "github.com/arafathusayn/herdsman/sdk/rpc"
+	"google.golang.org/protobuf/proto"
+)
+
+// SignIns gives and ends sessions. *people.Service does.
+type SignIns interface {
+	Challenge() (string, error)
+	Exchange(ctx context.Context, challenge, token, computer string) (people.Tokens, error)
+	Renew(ctx context.Context, renewal string) (people.Tokens, error)
+	Extend(ctx context.Context, renewal, token string) (people.Tokens, error)
+	SignOut(ctx context.Context, token string) error
+	Authenticate(ctx context.Context, access string) (people.Subject, error)
+}
+
+// People answers about people. *directory.Directory does.
+type People interface {
+	WhoAmI(ctx context.Context, who people.Subject) (directory.Me, error)
+	List(ctx context.Context, who people.Subject, size int, after string) (directory.Page, error)
+	EndAccess(ctx context.Context, who people.Subject, operation, person string) error
+	Remove(ctx context.Context, who people.Subject, operation, person string) error
+	TakeBack(ctx context.Context, who people.Subject, operation, person string) error
+	Purge(ctx context.Context, who people.Subject, operation, person string) error
+	Grant(ctx context.Context, who people.Subject, operation, person string) error
+	Revoke(ctx context.Context, who people.Subject, operation, person string) error
+}
+
+// About is what the Cloud says to somebody who has not signed in. Nothing in it is about
+// people or projects.
+type About struct {
+	Installation, Address, Version string
+	Issuer, ClientID, Domain       string
+}
+
+// Options is what the calls need. All of it is needed.
+type Options struct {
+	About   About
+	SignIns SignIns
+	People  People
+	// Full is the error of a store that has no room for new content.
+	Full error
+	// Trouble gets an error that no caller can do anything about.
+	Trouble func(error)
+}
+
+// Routes gives a route for each call that is served, with the rule that Actions has for
+// it. The rest of the contract is answered like everything else that is not there.
+func Routes(o Options) []guard.Route {
+	return slices.Concat(sessions(o), directoryCalls(o))
+}
+
+// open says why a call without an action needs none.
+var open = map[string]string{
+	"DiscoveryService": "a computer asks which Cloud this is before anybody signs in",
+	"SessionService":   "what the call takes is the proof itself",
+}
+
+// rule gives the rule of a call. For one that Actions does not have it is the zero rule,
+// with which no guard is made.
+func rule(service, method string) guard.Rule {
+	short := service[strings.LastIndexByte(service, '.')+1:]
+	actions, listed := Actions[short+"/"+method]
+	switch {
+	case !listed:
+		return guard.Rule{}
+	case len(actions) == 0:
+		return guard.Open(open[short])
+	}
+	return guard.SignedIn(actions...)
+}
+
+// serve binds one function to its call. The subject is nobody in a call before a sign-in.
+func serve[Req, Res any, PReq interface {
+	*Req
+	proto.Message
+}, PRes interface {
+	*Res
+	proto.Message
+}](o Options, service, method string, fn func(context.Context, people.Subject, PReq) (PRes, error)) guard.Route {
+	return guard.Route{
+		Method: http.MethodPost, Path: binding.Path(service, method), Rule: rule(service, method), Refuse: refuse,
+		Handler: func(w http.ResponseWriter, r *http.Request, who people.Subject) {
+			binding.Unary(service, method, func(ctx context.Context, req PReq) (PRes, error) {
+				res, err := fn(ctx, who, req)
+				if err != nil {
+					return nil, o.failure(err)
+				}
+				return res, nil
+			}).Handler.ServeHTTP(w, r)
+		},
+	}
+}
+
+func directoryCalls(o Options) []guard.Route {
+	const service = cloudv1beta1.PeopleServiceName
+	// Nothing outside the server has the changes yet, so none of them is safe.
+	change := func() *cloudv1beta1.Change { return &cloudv1beta1.Change{Safe: false} }
+	return []guard.Route{
+		serve(o, service, "ListPeople", func(ctx context.Context, who people.Subject, req *cloudv1beta1.ListPeopleRequest) (*cloudv1beta1.ListPeopleResponse, error) {
+			page, err := o.People.List(ctx, who, int(req.GetPageSize()), req.GetPageToken())
+			if err != nil {
+				return nil, err
+			}
+			res := &cloudv1beta1.ListPeopleResponse{NextPageToken: page.Next}
+			for _, p := range page.People {
+				res.People = append(res.People, personOf(p.Person, p.PlatformAdmin))
+			}
+			return res, nil
+		}),
+		serve(o, service, "GrantPlatformAdmin", func(ctx context.Context, who people.Subject, req *cloudv1beta1.GrantPlatformAdminRequest) (*cloudv1beta1.GrantPlatformAdminResponse, error) {
+			return &cloudv1beta1.GrantPlatformAdminResponse{Change: change()}, o.People.Grant(ctx, who, req.GetOperationId(), req.GetPersonId())
+		}),
+		serve(o, service, "RevokePlatformAdmin", func(ctx context.Context, who people.Subject, req *cloudv1beta1.RevokePlatformAdminRequest) (*cloudv1beta1.RevokePlatformAdminResponse, error) {
+			return &cloudv1beta1.RevokePlatformAdminResponse{Change: change()}, o.People.Revoke(ctx, who, req.GetOperationId(), req.GetPersonId())
+		}),
+		serve(o, service, "EndAccess", func(ctx context.Context, who people.Subject, req *cloudv1beta1.EndAccessRequest) (*cloudv1beta1.EndAccessResponse, error) {
+			return &cloudv1beta1.EndAccessResponse{Change: change()}, o.People.EndAccess(ctx, who, req.GetOperationId(), req.GetPersonId())
+		}),
+		serve(o, service, "RemovePerson", func(ctx context.Context, who people.Subject, req *cloudv1beta1.RemovePersonRequest) (*cloudv1beta1.RemovePersonResponse, error) {
+			return &cloudv1beta1.RemovePersonResponse{Change: change()}, o.People.Remove(ctx, who, req.GetOperationId(), req.GetPersonId())
+		}),
+		serve(o, service, "PurgePerson", func(ctx context.Context, who people.Subject, req *cloudv1beta1.PurgePersonRequest) (*cloudv1beta1.PurgePersonResponse, error) {
+			return &cloudv1beta1.PurgePersonResponse{Change: change()}, o.People.Purge(ctx, who, req.GetOperationId(), req.GetPersonId())
+		}),
+		serve(o, service, "TakeBackPerson", func(ctx context.Context, who people.Subject, req *cloudv1beta1.TakeBackPersonRequest) (*cloudv1beta1.TakeBackPersonResponse, error) {
+			return &cloudv1beta1.TakeBackPersonResponse{Change: change()}, o.People.TakeBack(ctx, who, req.GetOperationId(), req.GetPersonId())
+		}),
+	}
+}
+
+// personOf writes a person as the contract has it. admin is nil for a caller who may not
+// know it.
+func personOf(p people.Person, admin *bool) *cloudv1beta1.Person {
+	state := cloudv1beta1.PersonState_PERSON_STATE_REMOVED
+	if p.State == people.Active {
+		state = cloudv1beta1.PersonState_PERSON_STATE_ACTIVE
+	}
+	return &cloudv1beta1.Person{Id: p.ID, Email: p.Email, State: state, PlatformAdmin: admin}
+}

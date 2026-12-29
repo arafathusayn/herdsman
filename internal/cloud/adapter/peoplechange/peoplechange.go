@@ -1,4 +1,4 @@
-// Package peoplechange gives every end of somebody's access, and the first admin, a
+// Package peoplechange gives every end of somebody's access, and the role of an admin, a
 // receipt and an entry in the audit. They are in one transaction with the sign-ins, the
 // links and what others write for it.
 package peoplechange
@@ -27,7 +27,7 @@ const (
 // makeFirst is the action of the first admin. A name never changes.
 const makeFirst = "person.first_admin"
 
-// ErrLastAdmin reports the removal of the only Platform Admin.
+// ErrLastAdmin reports that the only Platform Admin was to go or to lose the role.
 var ErrLastAdmin = errors.New("the last Platform Admin has to stay")
 
 // rows is what a transaction has beside change.Tx.
@@ -53,6 +53,8 @@ func Actions() []change.Action {
 		{Name: string(people.DoTakeBack), Object: "person", Apply: endSignIns},
 		{Name: string(people.DoPurge), Object: "person", Restricts: true, Apply: purge},
 		{Name: makeFirst, Object: "person", Apply: first},
+		{Name: grant, Object: "person", Apply: makeAdmin},
+		{Name: revoke, Object: "person", Restricts: true, Apply: endAdmin},
 	}
 }
 
@@ -97,51 +99,53 @@ func identity(c *receipt.Change) people.Identity {
 	return people.Identity{Issuer: c.IDs["issuer"], Subject: c.IDs["subject"]}
 }
 
-// first adds what is not there. At a sign-in that is the right alone; in an older copy it
-// can be the person too.
+// first is the grant of the first admin. At a sign-in it adds the right alone.
 func first(t change.Things, c *receipt.Change) error {
 	tx, err := rowsOf(t)
 	if err != nil {
 		return err
 	}
-	person, at := c.IDs["person"], time.UnixMilli(c.At).UTC()
-	_, known, err := tx.Person(person)
-	if err != nil {
+	if err := addMissing(tx, c); err != nil {
 		return err
-	}
-	if !known {
-		if err := tx.SavePerson(people.Person{ID: person, Identity: identity(c), State: people.Active, Added: at}); err != nil {
-			return err
-		}
 	}
 	inst, err := tx.Installation()
 	if err != nil {
 		return err
 	}
 	if inst.FirstAdmin == "" {
-		if err := tx.SetFirstAdmin(person); err != nil {
+		if err := tx.SetFirstAdmin(c.IDs["person"]); err != nil {
 			return err
 		}
 	}
-	if err := tx.AddMissingNode(graph.Node{ID: c.IDs[organisation], Kind: organisation}); err != nil {
+	return makeAdmin(t, c)
+}
+
+// addMissing adds the person and the organisation of a role when they are not there, as in
+// an older copy.
+func addMissing(tx rows, c *receipt.Change) error {
+	person := c.IDs["person"]
+	_, known, err := tx.Person(person)
+	if err != nil {
 		return err
 	}
-	return t.AddLink(c.IDs["link"], graph.Pair{Kind: platformAdmin, From: person, To: c.IDs[organisation]})
+	if !known {
+		if err := tx.SavePerson(people.Person{ID: person, Identity: identity(c), State: people.Active, Added: time.UnixMilli(c.At).UTC()}); err != nil {
+			return err
+		}
+	}
+	return tx.AddMissingNode(graph.Node{ID: c.IDs[organisation], Kind: organisation})
 }
 
 // Port implements people.Changes and people.Admins.
 type Port struct {
-	joined       change.Changes
+	joined       change.Joined
 	organisation string
 }
 
 // New makes a Port. joined takes part in the transaction of the context that it gets, and
 // organisation is the id of the one that the Cloud is for. It refuses a store that was
 // opened without Actions.
-func New(joined change.Changes, organisation string) (*Port, error) {
-	if joined.Store == nil {
-		return nil, errors.New("peoplechange: the store is missing")
-	}
+func New(joined change.Joined, organisation string) (*Port, error) {
 	for _, a := range Actions() {
 		if err := joined.Has(a.Name); err != nil {
 			return nil, err
@@ -156,11 +160,16 @@ func (p *Port) Do(ctx context.Context, o people.Order, e people.Ending) (people.
 	if e.Undated {
 		ids["undated"] = "yes"
 	}
-	op, err := operation.New(o.Actor, o.Computer, o.ID, []byte(string(e.Action)+"\n"+e.Person))
+	return p.order(ctx, o, string(e.Action), e.Person, ids)
+}
+
+// order makes one change for an order. The same order does nothing a second time.
+func (p *Port) order(ctx context.Context, o people.Order, action, person string, ids map[string]string) (people.Done, error) {
+	op, err := operation.New(o.Actor, o.Computer, o.ID, []byte(action+"\n"+person))
 	if err != nil {
 		return people.Done{}, err
 	}
-	done, err := p.joined.Do(ctx, op, receipt.Change{Action: string(e.Action), Actor: o.Actor, Rule: o.Rule, IDs: ids})
+	done, err := p.joined.Do(ctx, op, receipt.Change{Action: action, Actor: o.Actor, Rule: o.Rule, IDs: ids})
 	if errors.Is(err, operation.ErrReused) {
 		err = fmt.Errorf("%w: %w", people.ErrOtherOrder, err)
 	}
@@ -173,16 +182,13 @@ func (p *Port) MakeFirst(ctx context.Context, who people.Person, _ time.Time) er
 	if err != nil {
 		return err
 	}
-	_, err = p.joined.Do(ctx, op, receipt.Change{
-		Action: makeFirst, Actor: who.ID, Rule: "first_admin_email",
-		IDs: map[string]string{"person": who.ID, "issuer": who.Issuer, "subject": who.Subject, organisation: p.organisation, "link": id.New("link")},
-	})
+	_, err = p.joined.Do(ctx, op, receipt.Change{Action: makeFirst, Actor: who.ID, Rule: "first_admin_email", IDs: p.role(who)})
 	return err
 }
 
 // MayGo implements people.Admins. Somebody who was removed does not count as an admin.
 func (p *Port) MayGo(ctx context.Context, person string) error {
-	return p.joined.Change(ctx, false, func(t change.Tx) error {
+	return p.joined.Look(ctx, func(t change.Tx) error {
 		tx, err := rowsOf(t)
 		if err != nil {
 			return err

@@ -1,0 +1,71 @@
+package rpc
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/decision"
+	"github.com/arafathusayn/herdsman/internal/cloud/directory"
+	"github.com/arafathusayn/herdsman/internal/cloud/guard"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	binding "github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+// later is the hint for a trouble that can pass.
+func later() *cloudv1beta1.Hint {
+	return &cloudv1beta1.Hint{RetryAfterMs: guard.RetryAfter.Milliseconds()}
+}
+
+func wrongField(name string) error {
+	return cloud.Failure(cloud.Invalid, name+" is missing or has the wrong form", &cloudv1beta1.Hint{Field: name})
+}
+
+// refuse writes what the guard decided in the form of the contract.
+func refuse(w http.ResponseWriter, status int) {
+	if status == http.StatusUnauthorized {
+		binding.WriteError(w, cloud.Failure(cloud.NotSignedIn, "sign in again", nil))
+		return
+	}
+	binding.WriteError(w, unavailable())
+}
+
+func unavailable() error {
+	return cloud.Failure(cloud.Unavailable, "not available now, try again later", later())
+}
+
+// failure says no in the words of the contract. An error that is not listed goes to
+// Trouble, and the caller hears only that it can work later: its text could hold anything.
+func (o Options) failure(err error) error {
+	var field directory.FieldError
+	switch {
+	case errors.Is(err, decision.ErrDenied), errors.Is(err, people.ErrNoPerson):
+		return cloud.Failure(cloud.Denied, "", nil)
+	case errors.As(err, &field):
+		return wrongField(field.Field)
+	case errors.Is(err, people.ErrComputer):
+		return wrongField("computer_id")
+	case errors.Is(err, people.ErrProofRefused):
+		return cloud.Failure(cloud.ProofRefused, "the identity provider's token or the challenge was not taken", nil)
+	case errors.Is(err, errUnfinished):
+		return cloud.Failure(cloud.NotSignedIn, "the sign-in could not be finished, start it again", nil)
+	case errors.Is(err, people.ErrNotSignedIn):
+		return cloud.Failure(cloud.NotSignedIn, "sign in again", nil)
+	case errors.Is(err, people.ErrNotRemoved):
+		return cloud.Failure(cloud.NotRemoved, "the person has to be removed first", nil)
+	case errors.Is(err, people.ErrOtherOrder):
+		return cloud.Failure(cloud.OperationReused, "this operation_id came with another request", nil)
+	case errors.Is(err, directory.ErrLastAdmin):
+		return cloud.Failure(cloud.LastPlatformAdmin, "the last Platform Admin has to stay", nil)
+	case errors.Is(err, directory.ErrListChanged):
+		return cloud.Failure(cloud.ListChanged, "the list has changed, start again from the first page", nil)
+	case errors.Is(err, o.Full):
+		return cloud.Failure(cloud.Full, "there is no room for new content", later())
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err // The binding has a code for each.
+	}
+	o.Trouble(err)
+	return unavailable()
+}

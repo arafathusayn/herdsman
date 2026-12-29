@@ -11,5 +11,5 @@ func TestTheCloudsStoreIsAnAdapter(t *testing.T) {
 	}
 	domains := []string{"internal/cloud/id", "internal/cloud/graph", "internal/cloud/audit", "internal/cloud/operation", "internal/cloud/receipt"}
 	importsOnly(t, "cloud/change", domains...)
-	importsOnly(t, "cloud/sqlite", append(domains, "internal/cloud/change", "internal/cloud/people", "internal/cloud/usage", "internal/sqlitefile")...)
+	importsOnly(t, "cloud/sqlite", append(domains, "internal/cloud/access", "internal/cloud/change", "internal/cloud/decision", "internal/cloud/directory", "internal/cloud/ontology", "internal/cloud/people", "internal/cloud/usage", "internal/sqlitefile")...)
 }
