@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/sdk/cloud"
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 )
 
 const (
@@ -317,7 +318,9 @@ type Started struct {
 }
 
 // Begin starts a sign-in, which takes the place of one that is under way. With a client
-// id it is refused unless the Cloud names that client.
+// id it is refused unless the Cloud names that client, and a secret that the provider
+// demands comes from the caller alone. Without one the secret of the Cloud is used, and the
+// caller is asked only when the Cloud gives none.
 func (l *Link) Begin(ctx context.Context, address, clientID string) (Started, error) {
 	ctx, cancel := context.WithTimeout(ctx, callLimit)
 	defer cancel()
@@ -346,7 +349,7 @@ func (l *Link) begin(ctx context.Context, address, clientID string) (*attempt, e
 	if err != nil {
 		return nil, err
 	}
-	settings, challenge, err := lg.client.BeginSignIn(ctx)
+	settings, challenge, clouds, err := howToSignIn(ctx, lg.client, clientID == "")
 	if err != nil {
 		return nil, said(err)
 	}
@@ -357,8 +360,20 @@ func (l *Link) begin(ctx context.Context, address, clientID string) (*attempt, e
 		return nil, errors.New("this Cloud does not say which organisation it is for, or not with a plain domain")
 	case clientID != "" && clientID != settings.GetClientId():
 		return nil, errors.New("the client file is of another client than the one that this Cloud names")
+	case !canBeSecret(clouds):
+		return nil, errors.New("this Cloud gives something that cannot be a client's secret; the Cloud's admin has to look at the client's file on the server")
 	}
-	return l.start(lg, Provider{Issuer: settings.GetIssuer(), ClientID: settings.GetClientId(), Domain: settings.GetDomain()}, challenge, asked)
+	return l.start(lg, Provider{Issuer: settings.GetIssuer(), ClientID: settings.GetClientId(), Domain: settings.GetDomain()}, challenge, clouds, asked)
+}
+
+// howToSignIn asks the Cloud, and for the client's secret only when it can be used.
+func howToSignIn(ctx context.Context, client *cloud.Client, withSecret bool) (settings *cloudv1beta1.SignInSettings, challenge, secret string, err error) {
+	if !withSecret {
+		settings, challenge, err = client.BeginSignIn(ctx)
+		return settings, challenge, "", err
+	}
+	settings, begun, err := client.BeginSignInWithSecret(ctx)
+	return settings, begun.GetChallenge(), begun.GetClientSecret(), err
 }
 
 // free says why a sign-in at this address cannot go on, or nil. Only the same person can

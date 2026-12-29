@@ -29,6 +29,7 @@ import (
 type site struct {
 	*pretendGoogle
 	email, nonce string // of the person who signs in next
+	secret       string // of the client; it is demanded when it is not empty
 }
 
 func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +40,15 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/keys":
 		http.ServeFile(w, r, filepath.Join(s.folder, "keys.json"))
 	case "/token":
+		if given := r.PostFormValue("client_secret"); s.secret != "" && given != s.secret {
+			w.WriteHeader(http.StatusBadRequest)
+			no := map[string]any{"error": "invalid_client", "error_description": "The provided client secret is invalid."}
+			if given == "" {
+				no = map[string]any{"error": "invalid_request", "error_description": "client_secret is missing."}
+			}
+			_, _ = w.Write(s.json(no))
+			return
+		}
 		_, _ = w.Write(s.json(map[string]any{"id_token": s.token("1-a.apps.googleusercontent.com", s.email, s.nonce, s.key), "refresh_token": "refresh-1"}))
 	default:
 		http.NotFound(w, r)

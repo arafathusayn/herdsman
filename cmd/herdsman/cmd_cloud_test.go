@@ -57,7 +57,7 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 	}
 	rules := func(browsers people.Site, ai cloudTools) map[string]string {
 		t.Helper()
-		g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), browsers, ai, work, server.NewHealth(nil, log), log)
+		g, _, err := cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), installation.TerminalClient{}, browsers, ai, work, server.NewHealth(nil, log), log)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +238,7 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Correct(75 * time.Second)
-	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), nil, cloudTools{}, work, server.NewHealth(nil, log), log)
+	g, _, err := cloudGuard(t.Context(), settings, store, now, googleid.NewKeys(nil, now.Now), installation.TerminalClient{}, nil, cloudTools{}, work, server.NewHealth(nil, log), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +330,7 @@ func TestAnInstallationWithoutAnOrganisation(t *testing.T) {
 	defer store.Close()
 	settings := installation.Settings{Address: "https://cloud.example.org", ClientID: "1-a.apps.googleusercontent.com", Domain: "example.org"}
 	log := slog.New(slog.DiscardHandler)
-	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), nil, cloudTools{}, nil, server.NewHealth(nil, log), log)
+	_, _, err = cloudGuard(t.Context(), settings, store, people.StartTime(clock), googleid.NewKeys(nil, clock.Now), installation.TerminalClient{}, nil, cloudTools{}, nil, server.NewHealth(nil, log), log)
 	if err == nil || !strings.Contains(err.Error(), "make a new installation in another folder with herdsman cloud init") {
 		t.Error(err)
 	}
@@ -371,6 +371,9 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"open with what":   {[]string{"open", "--folder", folder}, "one of --receipt-key-file"},
 		"no receipt key":   {[]string{"restore", "--folder", folder, "--from", "x", "--backup-key-file", key}, "one of --receipt-key-file"},
 		"the wrong key":    {append([]string{"backup", "--out", "x", "--backup-key", "hunter2"}, whole...), "unknown or incomplete options"},
+		"no web client":    {append([]string{"serve", "--web-client-file", ""}, whole...), "--web-client-file needs a path"},
+		"no client's file": {append([]string{"serve", "--terminal-client-file", ""}, whole...), "--terminal-client-file needs a path"},
+		"the secret":       {append([]string{"serve", "--terminal-client-secret", "hunter2"}, whole...), "unknown or incomplete options"},
 		"no key":           {[]string{"serve", "--folder", folder}, "one of --receipt-key-file and --receipt-key-fd"},
 		"standard input":   {[]string{"serve", "--folder", folder, "--receipt-key-fd", "0"}, "a number from 3 on"},
 		"standard error":   {[]string{"init", "--folder", folder, "--receipt-key-fd", "2"}, "a number from 3 on"},

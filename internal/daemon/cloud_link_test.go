@@ -118,7 +118,7 @@ func (h *cloudHarness) private(answers ...proto.Message) {
 	}); err != nil {
 		h.t.Fatal(err)
 	}
-	for _, secret := range append(h.cloud.Secrets(), "refresh-1", "s3cret") {
+	for _, secret := range append(h.cloud.Secrets(), "refresh-1", "s3cret", "wr0ng") {
 		if strings.Contains(all.String(), secret) {
 			h.t.Errorf("%s is somewhere outside the keychain", secret)
 		}
@@ -229,6 +229,90 @@ func TestTheDaemonKeepsAPersonSignedInToACloud(t *testing.T) {
 	h.google.Be("eve@other.example", "other.example")
 	if _, err := h.login(); err == nil {
 		t.Error("eve is signed in")
+	}
+}
+
+// finish signs in with this client id, or none, and brings this secret when it is asked for
+// one. With "" nobody may ask.
+func (h *cloudHarness) finish(clientID, secret string) error {
+	h.t.Helper()
+	began, err := h.link.BeginLogin(h.t.Context(), &daemonv1beta1.BeginLoginRequest{Address: h.cloud.Address, ClientId: clientID})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.google.Agree(began.GetSignInAddress()); err != nil {
+		h.t.Fatal(err)
+	}
+	req := &daemonv1beta1.FinishLoginRequest{Attempt: began.GetAttempt()}
+	got, err := h.link.FinishLogin(h.t.Context(), req)
+	if asks := err == nil && got.GetNeedsClientSecret(); asks != (secret != "") {
+		h.t.Errorf("it asks for the secret: %v, %v", asks, err)
+	} else if asks {
+		req.ClientSecret = secret
+		got, err = h.link.FinishLogin(h.t.Context(), req)
+	}
+	h.private(began, got)
+	if err != nil && (strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "wr0ng")) {
+		h.t.Errorf("the error has a secret: %v", err)
+	}
+	return err
+}
+
+// The address is enough to sign in when the Cloud gives the client's secret. That and what a
+// caller brings are never mixed, and only a person's own Cloud can be blamed for its own.
+func TestTheDaemonUsesTheSecretOfTheCloud(t *testing.T) {
+	h := newCloudHarness(t)
+	h.google.Demand("s3cret")
+	seen := 0
+	step := func(what, clouds, clientID, secret, says string, sent ...string) {
+		t.Helper()
+		h.cloud.ClientSecret = clouds
+		err := h.finish(clientID, secret)
+		if (err == nil) != (says == "") || err != nil && !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v, want %q", what, err, says)
+		}
+		if err != nil && strings.Contains(err.Error(), "admin") != strings.Contains(says, "admin") {
+			t.Errorf("%s blames the wrong one: %v", what, err)
+		}
+		all := h.google.Secrets()
+		if got := all[seen:]; !slices.Equal(got, sent) {
+			t.Errorf("%s: the provider got %q, want %q", what, got, sent)
+		}
+		seen = len(all)
+		h.who(cloudIn, "ann@example.org") // One that fails leaves the one of before.
+	}
+	const admins, own = "the Cloud's admin has to look at the client's file", "did not take the client or its secret"
+	step("the address alone", "s3cret", "", "", "", "", "s3cret")
+	step("a wrong one of the Cloud", "wr0ng", "", "", admins, "", "wr0ng")
+	step("a file beside a wrong one of the Cloud", "wr0ng", "herdsman", "s3cret", "", "", "s3cret")
+	step("a wrong file beside a good one of the Cloud", "s3cret", "herdsman", "wr0ng", own, "", "wr0ng")
+	step("a Cloud that gives none", "", "", "s3cret", "", "", "s3cret")
+	h.google.Demand("")
+	step("nobody demands it", "s3cret", "", "", "", "")
+	h.google.Demand("s3cret")
+	h.google.End()
+	step("a code that is too old", "s3cret", "", "", "invalid_grant", "", "s3cret")
+}
+
+// The renewals need the secret, so it is in the keychain, where the next daemon finds it.
+func TestARenewalAfterARestartHasTheSecretOfTheCloud(t *testing.T) {
+	h := newCloudHarness(t)
+	h.google.Demand("s3cret")
+	h.cloud.ClientSecret = "s3cret"
+	if err := h.finish("", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.cloud.ClientSecret = "" // The next daemon has no other place for it.
+	h.restart()
+	h.ahead.Store(int64(13 * time.Hour))
+	for end := time.Now().Add(20 * time.Second); !slices.Contains(h.cloud.Calls(), "Extend"); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("nobody asked for another day: %q", h.cloud.Calls())
+		}
+	}
+	h.who(cloudIn, "ann@example.org")
+	if got := h.google.Secrets(); !slices.Equal(got, []string{"", "s3cret", "s3cret"}) {
+		t.Errorf("the provider got %q", got)
 	}
 }
 

@@ -189,6 +189,18 @@ func (r refusal) wantsSecret() bool {
 	return (r.Code == "invalid_client" || r.Code == "invalid_request") && missingSecret.MatchString(r.Description)
 }
 
+// ErrClientRefused says that the provider refused the client, by its id or its secret, and
+// not the person or their code.
+var ErrClientRefused = errors.New("the provider refused the client")
+
+// failure is the refusal for the caller, with none of the provider's own words.
+func (r refusal) failure(status int) error {
+	if r.Code == "invalid_client" || r.Code == "unauthorized_client" {
+		return fmt.Errorf("%w with %d %s", ErrClientRefused, status, r.Code)
+	}
+	return fmt.Errorf("the provider refused with %d %s", status, codeWord(r.Code))
+}
+
 // ask gets tokens for a sign-in or for a grant, and checks them. Only a sign-in
 // has somebody to ask for a secret.
 func (p *Provider) ask(ctx context.Context, d discovery, with identity.Dialog, g identity.Grant, form url.Values) (identity.Tokens, error) {
@@ -228,7 +240,7 @@ func (p *Provider) ask(ctx context.Context, d discovery, with identity.Dialog, g
 		if no.Code == "invalid_grant" && refresh {
 			return identity.Tokens{}, identity.ErrEnded
 		}
-		return identity.Tokens{}, fmt.Errorf("the provider refused with %d %s", status, codeWord(no.Code))
+		return identity.Tokens{}, no.failure(status)
 	}
 	var got struct {
 		ID      string `json:"id_token"`

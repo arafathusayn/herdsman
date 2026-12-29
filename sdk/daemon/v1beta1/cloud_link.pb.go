@@ -79,6 +79,11 @@ type BeginLoginRequest struct {
 	// The Cloud's address, such as https://cloud.example.com.
 	Address string `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
 	// When set, the sign-in is refused unless the Cloud names this client.
+	//
+	// It also says who brings the client's secret when the provider demands one, for the whole
+	// sign-in. When set, that is the caller, who is asked with needs_client_secret, also when
+	// the Cloud could give one. When empty, the daemon uses the secret that the Cloud gives,
+	// and asks the caller only when the Cloud gives none. After a refusal it tries no other.
 	ClientId      string `protobuf:"bytes,2,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -248,7 +253,8 @@ func (x *FinishLoginRequest) GetClientSecret() string {
 // FinishLoginResponse has one of the two.
 type FinishLoginResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The provider demands the client's secret. Call again with it.
+	// The provider demands the client's secret, and it is for the caller to bring it. Call
+	// again with it.
 	NeedsClientSecret bool `protobuf:"varint,1,opt,name=needs_client_secret,json=needsClientSecret,proto3" json:"needs_client_secret,omitempty"`
 	// Who is signed in now.
 	Link          *CloudLink `protobuf:"bytes,2,opt,name=link,proto3" json:"link,omitempty"`

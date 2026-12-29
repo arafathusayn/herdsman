@@ -32,7 +32,8 @@ message DescribeResponse {
 message SignInSettings {
   string issuer = 1;
   // The client for programs on a computer. If the provider demands a secret with it,
-  // the person gets that from an admin; it is never in an answer.
+  // SessionService.BeginSignIn gives that to whoever asks, when the server has it.
+  // Otherwise the person gets it from an admin. It is never in this answer.
   string client_id = 2;
   // The organisation's domain at the provider.
   string domain = 3;

@@ -72,9 +72,12 @@ func (PersonState) EnumDescriptor() ([]byte, []int) {
 }
 
 type BeginSignInRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Asks for client_secret too, by naming the client that it has to belong to: the
+	// client_id of SignInSettings. Leave it empty when you do not need the secret.
+	DesktopClientId string `protobuf:"bytes,1,opt,name=desktop_client_id,json=desktopClientId,proto3" json:"desktop_client_id,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *BeginSignInRequest) Reset() {
@@ -107,9 +110,25 @@ func (*BeginSignInRequest) Descriptor() ([]byte, []int) {
 	return file_herdsman_cloud_v1beta1_session_proto_rawDescGZIP(), []int{0}
 }
 
+func (x *BeginSignInRequest) GetDesktopClientId() string {
+	if x != nil {
+		return x.DesktopClientId
+	}
+	return ""
+}
+
 type BeginSignInResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Challenge     string                 `protobuf:"bytes,1,opt,name=challenge,proto3" json:"challenge,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Challenge string                 `protobuf:"bytes,1,opt,name=challenge,proto3" json:"challenge,omitempty"`
+	// The secret of the client that desktop_client_id names, for a provider that demands one
+	// also from a program on a computer. It is empty when nobody asked for it, when the
+	// request names another client, and when the server was not given it.
+	//
+	// EVERYBODY WHO CAN REACH THE SERVER CAN GET IT, without a sign-in. It is only ever the
+	// secret of the Desktop client, and never that of the client for browsers. It proves
+	// nothing about whoever has it. A fake program can use it to show people the
+	// organisation's own page of the provider, so a server gives it only when its owner says so.
+	ClientSecret  string `protobuf:"bytes,2,opt,name=client_secret,json=clientSecret,proto3" json:"client_secret,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -147,6 +166,13 @@ func (*BeginSignInResponse) Descriptor() ([]byte, []int) {
 func (x *BeginSignInResponse) GetChallenge() string {
 	if x != nil {
 		return x.Challenge
+	}
+	return ""
+}
+
+func (x *BeginSignInResponse) GetClientSecret() string {
+	if x != nil {
+		return x.ClientSecret
 	}
 	return ""
 }
@@ -786,10 +812,12 @@ var File_herdsman_cloud_v1beta1_session_proto protoreflect.FileDescriptor
 
 const file_herdsman_cloud_v1beta1_session_proto_rawDesc = "" +
 	"\n" +
-	"$herdsman/cloud/v1beta1/session.proto\x12\x16herdsman.cloud.v1beta1\"\x14\n" +
-	"\x12BeginSignInRequest\"8\n" +
+	"$herdsman/cloud/v1beta1/session.proto\x12\x16herdsman.cloud.v1beta1\"@\n" +
+	"\x12BeginSignInRequest\x12*\n" +
+	"\x11desktop_client_id\x18\x01 \x01(\tR\x0fdesktopClientId\"b\n" +
 	"\x13BeginSignInResponse\x12!\n" +
-	"\tchallenge\x18\x01 \x01(\tB\x03\x80\x01\x01R\tchallenge\"u\n" +
+	"\tchallenge\x18\x01 \x01(\tB\x03\x80\x01\x01R\tchallenge\x12(\n" +
+	"\rclient_secret\x18\x02 \x01(\tB\x03\x80\x01\x01R\fclientSecret\"u\n" +
 	"\x0fExchangeRequest\x12!\n" +
 	"\tchallenge\x18\x01 \x01(\tB\x03\x80\x01\x01R\tchallenge\x12\x1e\n" +
 	"\bid_token\x18\x02 \x01(\tB\x03\x80\x01\x01R\aidToken\x12\x1f\n" +

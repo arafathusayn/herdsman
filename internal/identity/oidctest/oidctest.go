@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ type Provider struct {
 	domain  string
 	ended   bool
 	revoked bool
+	secrets []string
 }
 
 // Start starts a provider whose person has this email, in example.org.
@@ -59,9 +61,13 @@ func Start(t testing.TB, email string, now func() time.Time) *Provider {
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
+		given := r.PostFormValue("client_secret")
+		p.secrets = append(p.secrets, given)
 		switch {
-		case p.secret != "" && r.PostFormValue("client_secret") != p.secret:
+		case p.secret != "" && given == "":
 			send(w, 400, map[string]any{"error": "invalid_request", "error_description": "client_secret is missing."})
+		case p.secret != "" && given != p.secret:
+			send(w, 401, map[string]any{"error": "invalid_client", "error_description": "The provided client secret is invalid."})
 		case p.ended:
 			send(w, 400, map[string]any{"error": "invalid_grant"})
 		default:
@@ -91,6 +97,14 @@ func (p *Provider) token() string {
 
 // Demand makes the provider ask for a client secret.
 func (p *Provider) Demand(secret string) { p.mu.Lock(); p.secret = secret; p.mu.Unlock() }
+
+// Secrets are the client secrets of all requests for tokens so far, in order. A request
+// without one has "".
+func (p *Provider) Secrets() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.secrets)
+}
 
 // Be makes the next person somebody else.
 func (p *Provider) Be(email, domain string) {

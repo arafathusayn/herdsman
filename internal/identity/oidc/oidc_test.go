@@ -79,8 +79,11 @@ func newProvider(t *testing.T) *provider {
 		if p.during != nil {
 			p.during()
 		}
-		if p.secret != "" && r.PostForm.Get("client_secret") != p.secret {
+		if given := r.PostForm.Get("client_secret"); p.secret != "" && given == "" {
 			answer(w, 400, map[string]any{"error": "invalid_request", "error_description": "client_secret is missing."})
+			return
+		} else if p.secret != "" && given != p.secret {
+			answer(w, 401, map[string]any{"error": "invalid_client", "error_description": "The provided client secret is invalid. " + planted})
 			return
 		}
 		if p.refuse != "" {
@@ -331,6 +334,29 @@ func TestASecretOnlyWhenItIsDemanded(t *testing.T) {
 	c.Secret = nil
 	if _, err := c.SignIn(t.Context(), p.browser); err == nil {
 		t.Error("it signed in without the secret")
+	}
+}
+
+// Whoever set the client up has to hear of it, and nobody else has to.
+func TestARefusedClientIsToldFromTheRest(t *testing.T) {
+	p := newProvider(t)
+	for code, want := range map[string]bool{"invalid_client": true, "unauthorized_client": true, "invalid_grant": false, "invalid_request": false, "server_error": false, planted: false} {
+		p.refuse = code
+		_, err := p.client().SignIn(t.Context(), p.browser)
+		if err == nil || errors.Is(err, oidc.ErrClientRefused) != want || strings.Contains(err.Error(), planted) {
+			t.Errorf("%s: %v", code, err)
+		}
+	}
+	p.refuse, p.secret, p.calls = "", "s3", 0
+	c := p.client()
+	asked := 0
+	c.Secret = func(context.Context) (string, error) { asked++; return "wrong" + planted, nil }
+	if _, err := c.SignIn(t.Context(), p.browser); !errors.Is(err, oidc.ErrClientRefused) || strings.Contains(err.Error(), planted) || asked != 1 || p.calls != 2 {
+		t.Errorf("a wrong secret: %v, asked %d times, %d requests", err, asked, p.calls)
+	}
+	p.Close()
+	if _, err := c.SignIn(t.Context(), p.browser); err == nil || errors.Is(err, oidc.ErrClientRefused) {
+		t.Errorf("a provider that is not there: %v", err)
 	}
 }
 
