@@ -903,6 +903,20 @@ func (a *afterCommit) after(err error) error {
 	return err
 }
 
+// Whatever becomes of the time of day, the time of a server goes on by what has elapsed.
+func TestTheTimeOfAServerGoesOnEvenly(t *testing.T) {
+	clock := new(peopletest.Clock)
+	now := people.StartTime(clock)
+	want := now.Now()
+	for _, by := range []time.Duration{people.Tolerance, -2 * people.Tolerance, -people.Tolerance, 3 * people.Tolerance} {
+		clock.Correct(by)
+		clock.Add(time.Second)
+		if want = want.Add(time.Second); !now.Now().Equal(want) {
+			t.Errorf("after a correction by %v it is %v, want %v", by, now.Now(), want)
+		}
+	}
+}
+
 func TestAClockThatJumps(t *testing.T) {
 	t.Run("a little: the time goes on", func(t *testing.T) {
 		w, _ := world(t)
