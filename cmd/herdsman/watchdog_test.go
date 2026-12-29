@@ -309,3 +309,9 @@ func TestTrackOutputClosersOutOfOrderUntrack(t *testing.T) {
 		t.Error("c2 remained tracked after u2() following out-of-order u1()")
 	}
 }
+
+func TestSignalGateClosesTwice(t *testing.T) {
+	g := newSignalGate(nil, nil)
+	g.close()
+	g.close()
+}

@@ -128,6 +128,7 @@ func startWatchdog(w watched) (*watchRun, int) {
 type signalGate struct {
 	got    chan os.Signal
 	done   chan struct{}
+	end    sync.Once
 	second func()
 }
 
@@ -168,7 +169,7 @@ func (g *signalGate) drain() {
 func (g *signalGate) close() {
 	if g != nil {
 		signal.Stop(g.got)
-		close(g.done)
+		g.end.Do(func() { close(g.done) })
 	}
 }
 
