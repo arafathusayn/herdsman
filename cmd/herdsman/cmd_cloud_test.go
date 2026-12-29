@@ -309,7 +309,7 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 		if err := r.Process.Signal(signal); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.Wait(); err != nil {
+		if err := waitSignalled(t, r.Cmd); err != nil {
 			t.Errorf("%v: %v\n%s", signal, err, r.log)
 		}
 		for _, not := range []string{"find-me", secret, "ada@", "127.0.0.1"} {
