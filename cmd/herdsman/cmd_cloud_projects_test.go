@@ -286,6 +286,7 @@ func TestANameThatIsAnotherOnesID(t *testing.T) {
 	k.give(1, twice, "projects", "rename", "project-2", "New")
 	k.give(1, []string{"2 repositories of the project fit this", "id:repository-api for ", "id:git.example.org/team/api for "}, "repositories", "remove", "git.example.org/team/api", "--project", "The API")
 	k.did()
+	k.give(0, []string{"in the project Web's (project-2)"}, "members", "--project", "id:project-2")
 	k.give(0, nil, "members", "add", bobID, "--project", "id:project-3")
 	k.did("AddMember project-3 " + bobID)
 	k.give(0, nil, "repositories", "remove", "id:git.example.org/team/api", "--project", "id:project-1")
@@ -297,6 +298,10 @@ func TestANameThatIsAnotherOnesID(t *testing.T) {
 // A new name is the one that came back, not the one that was asked for.
 func TestARenameThatIsGivenAgain(t *testing.T) {
 	k := newProjectsDesk(t)
+	k.projects.Faster = "Theirs"
+	k.give(0, []string{"The project The API (project-1) is called Theirs now."}, "projects", "rename", "The API", "Mine")
+	k.projects.Faster = ""
+	k.give(0, nil, "projects", "rename", "Theirs", "The API")
 	k.give(0, []string{"is called Next now."}, "projects", "rename", "The API", "Next", "--json=false")
 	line := []string{"projects", "rename", "id:project-1", "Later", "--operation", "op_mine"}
 	k.give(0, nil, line...)

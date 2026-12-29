@@ -367,6 +367,9 @@ func TestAnOrderIsGivenAgainByWhoeverBeganIt(t *testing.T) {
 	heard := len(k.people.Heard)
 
 	k.want(0, nil, "logout")
+	if k.do(1, []string{"nobody is signed in to a Cloud"}, line...); strings.Contains(k.errs, "another person") {
+		t.Errorf("nobody is called another person: %s", k.errs)
+	}
 	k.google.Be("bob@example.org", "example.org")
 	k.want(0, nil, "login", "--address", k.cloud.Address)
 	k.do(1, []string{"this order was begun by another person", "nothing was sent"}, line...)

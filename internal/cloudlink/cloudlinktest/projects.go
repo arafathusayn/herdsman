@@ -19,6 +19,8 @@ type Projects struct {
 	// Members and Repositories are by the id of the project.
 	Members      map[string][]*cloudv1beta1.Member
 	Repositories map[string][]*cloudv1beta1.Repository
+	// Faster is the name that somebody else gives a project right after each new name, or "".
+	Faster string
 	// Mine is what ListMyRepositories gives.
 	Mine []*cloudv1beta1.ProjectRepository
 }
@@ -70,6 +72,9 @@ func (p *Projects) RenameProject(_ context.Context, req *cloudv1beta1.RenameProj
 			return exists()
 		}
 		p.All[i].Name = req.GetName()
+		if p.Faster != "" {
+			p.All[i].Name = p.Faster
+		}
 		return nil
 	})
 	return &cloudv1beta1.RenameProjectResponse{Project: p.All[i]}, err
