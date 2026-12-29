@@ -217,8 +217,10 @@ type Past interface {
 	// written before the next run began. It is zero for the run that goes on, and also for
 	// one in which no date was written, so only Run says which one goes on.
 	//
-	// Not found is an answer for good: there never was such a run, or it ended more than 38
-	// days ago and the store removed it. No work of it can count any more. A store that
+	// Not found is an answer for good: there never was such a run, or the store removed it,
+	// because it ended more than 38 days ago or because no date was written in it. No work of
+	// it can count any more: without a date it ended at the latest one from before it began,
+	// and each of its samples is from that date or after it. A store that
 	// cannot tell at the moment gives an error, and the computer sends the same records
 	// again.
 	Clock(run string) (end time.Time, found bool, err error)
