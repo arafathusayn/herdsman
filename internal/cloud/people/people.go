@@ -129,7 +129,7 @@ const (
 	PersonRemoved Reason = "the person was removed"
 	AccessEnded   Reason = "the access was ended"
 	EndUndated    Reason = "the access was ended while the clock was wrong; the next proof can count"
-	OlderEpoch    Reason = "it is from before a restore"
+	OlderEpoch    Reason = "it is from before this installation or its last restore"
 	LaterClock    Reason = "it was made at a later time than it is now"
 	BadProof      Reason = "the provider's token is not right"
 	OtherDomain   Reason = "the account is not one of this organisation"
