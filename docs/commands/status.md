@@ -19,15 +19,15 @@ reports it: identity, process, readiness, program status, visibility
 items, notices by state, and the controls its backend allows, each on
 its own line. <route> is a route name, a route folder, or @.
 
-The snapshot prints active watchdog flags under == watchdog; --route does not.
-Flags are read from HERDSMAN_WATCHDOG_DIR, else HERDSMAN_STATE_DIR, else
-HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended; with
-daemon run --private-home <dir>, give status and wait the same
-HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR.
+With HERDSMAN_WATCHDOG=warn or exit (beta, off by default) the snapshot ends
+with the flags that watched commands keep, under == watchdog, and --json has
+them in watchdog. --route has none. They are read below HERDSMAN_WATCHDOG_DIR,
+else HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME or ~/.herdsman-private. Give a
+daemon run --private-home and this command the same folder.
 
 exit codes:
   0  the snapshot was printed
   1  --route: no such route, or the daemon refused or is not running
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid
-     LIMIT_MIN
+     LIMIT_MIN or HERDSMAN_WATCHDOG
 ```

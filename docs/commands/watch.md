@@ -15,7 +15,16 @@ request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
 after ... line and still updates the baseline; only comments and reviews
 are cut, never a change of the state, the head or a check.
 
-Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+HERDSMAN_WATCHDOG=exit also ends the command with exit code 76. Any other value
+than warn, exit and off is a setting error, exit 2. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -38,7 +47,16 @@ request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
 after ... line and still updates the baseline; only comments and reviews
 are cut, never a change of the state, the head or a check.
 
-Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+HERDSMAN_WATCHDOG=exit also ends the command with exit code 76. Any other value
+than warn, exit and off is a setting error, exit 2. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -61,7 +79,16 @@ request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
 after ... line and still updates the baseline; only comments and reviews
 are cut, never a change of the state, the head or a check.
 
-Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+HERDSMAN_WATCHDOG=exit also ends the command with exit code 76. Any other value
+than warn, exit and off is a setting error, exit 2. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
@@ -84,7 +111,16 @@ request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
 after ... line and still updates the baseline; only comments and reviews
 are cut, never a change of the state, the head or a check.
 
-Watchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+HERDSMAN_WATCHDOG=exit also ends the command with exit code 76. Any other value
+than warn, exit and off is a setting error, exit 2. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
 
 exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
