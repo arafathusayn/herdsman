@@ -461,6 +461,7 @@ So this admin has to repeat what you know of:
   - Whoever was purged later is back with their email and usage: remove them, then herdsman cloud people purge
   - Roles that were taken away later are there again: herdsman cloud people dismiss-admin, herdsman cloud members dismiss-admin, herdsman cloud members remove
   - Repositories that were taken out later are there again: herdsman cloud repositories remove
+  - AI tools that were removed later are registered again: herdsman cloud ai-tools remove
 Then stop the server, run herdsman cloud open, and start it again. Only then everybody else can sign in, and usage reports are taken.
 Whatever was added later is lost, and so is the usage that only the old server had.
 Everybody has to sign in again. Never start a server on the old folder again.

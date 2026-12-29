@@ -436,6 +436,40 @@ func TestARestoreTakesSecretsOutToo(t *testing.T) {
 	must(t, r.Write(t.Context(), func(tx Tx) error { return tx.AddNode(graph.Node{ID: "newer", Kind: "project"}) }))
 }
 
+// The room on the disk is counted for two files. A backup of an older version is brought up to
+// date first, which makes a third one; that has to be gone before the new file is written.
+func TestARestoreOfAnOlderBackupNeedsNoMoreRoom(t *testing.T) {
+	old := options(t)
+	old.schema, old.tables = withFiles(t, ""), register
+	path := t.TempDir()
+	_, err := Init(t.Context(), path, old)
+	must(t, err)
+	made := copyOf(t, path, old)
+
+	dir := private(t)
+	from, to := filepath.Join(dir, "all.db"), filepath.Join(dir, "cloud.db")
+	must(t, os.WriteFile(from, made, 0o600))
+	// This stops it where it would begin to write the new file.
+	must(t, os.WriteFile(to, nil, 0o600))
+	o, err := options(t).withDefaults()
+	must(t, err)
+	if err := withoutSecrets(t.Context(), from, to, o); !errors.Is(err, fs.ErrExist) {
+		t.Fatal("it did not stop at the new file:", err)
+	}
+	c, err := sqlitefile.Open(from, sqlitefile.Reader, *o.schema)
+	if err != nil {
+		t.Fatal("the backup was not brought up to date before:", err)
+	}
+	must(t, c.Close())
+	files, err := os.ReadDir(dir)
+	must(t, err)
+	for _, f := range files {
+		if sqlitefile.IsBackup(f.Name()) {
+			t.Error(f.Name(), "is still there and takes room")
+		}
+	}
+}
+
 // Only the main file is taken, so all has to be in it, and a copy that somebody has open is
 // refused.
 func TestAFinishedCopyIsInOneFile(t *testing.T) {
