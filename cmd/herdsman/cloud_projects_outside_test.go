@@ -44,7 +44,7 @@ func TestAdminsLookAfterAProjectWithTheRealCommands(t *testing.T) {
 		t.Fatalf("%v %+v", err, made)
 	}
 	id := made.Project.ID
-	c.run(0, []string{"The project The API (" + id + ") is made"}, "projects", "create", "The API", "--operation", made.OperationID)
+	c.run(0, []string{"recorded the new project The API (" + id + ")"}, "projects", "create", "The API", "--operation", made.OperationID)
 	c.run(1, []string{"another project has this name"}, "projects", "create", "The API")
 	c.run(1, []string{"at most 200 bytes"}, "projects", "create", " x")
 	c.run(0, []string{"not in it"}, "projects")
@@ -54,7 +54,7 @@ func TestAdminsLookAfterAProjectWithTheRealCommands(t *testing.T) {
 	at := func(args ...string) []string { return append(args, in...) }
 	c.run(0, []string{"as a member"}, at("members", "add", "bob@example.org")...)
 	c.run(1, []string{"in the project already"}, at("members", "add", bob)...)
-	c.run(0, []string{"is an admin of the project"}, at("members", "make-admin", "bob@example.org")...)
+	c.run(0, []string{"was made an admin of the project"}, at("members", "make-admin", "bob@example.org")...)
 	c.run(1, []string{"an admin of the project already"}, at("members", "make-admin", "bob@example.org")...)
 	c.run(1, []string{"Take that away first"}, at("members", "remove", "bob@example.org")...)
 
@@ -73,16 +73,16 @@ func TestAdminsLookAfterAProjectWithTheRealCommands(t *testing.T) {
 	c.run(1, []string{"has this repository already"}, at("repositories", "add", "git@git.example.org:team/web")...)
 	c.run(0, []string{"git.example.org/team/web  The API"}, "repositories")
 	c.run(1, []string{"or you may not do this"}, "projects", "rename", "The API", "API")
-	c.run(0, []string{"is not in the project The API"}, at("members", "remove", "eve@example.org", "--operation", "op_gone")...)
-	c.run(0, []string{"is not in the project The API"}, at("members", "remove", eve, "--operation", "op_gone")...)
-	c.run(0, []string{"Usage from before stays"}, at("repositories", "remove", "ssh://git@git.example.org/team/web")...)
+	c.run(0, []string{"was taken out of the project The API"}, at("members", "remove", "eve@example.org", "--operation", "op_gone")...)
+	c.run(0, []string{"was taken out of the project The API"}, at("members", "remove", "id:"+eve, "--operation", "op_gone")...)
+	c.run(0, []string{"git.example.org/team/web", "was taken out of the project"}, at("repositories", "remove", "ssh://git@git.example.org/team/web")...)
 	c.run(0, []string{"shows you no repository"}, at("repositories")...)
 
 	g.pass(2 * time.Minute)
 	c.signIn(address, "ada@example.org")
-	c.run(0, []string{"is called API now"}, "projects", "rename", "The API", "API")
+	c.run(0, []string{"recorded the order to rename the project The API", "came back: API"}, "projects", "rename", "The API", "API")
 	in[1] = "API"
-	c.run(0, []string{"They stay a member."}, at("members", "dismiss-admin", "bob@example.org")...)
+	c.run(0, []string{"was dismissed as an admin of the project API"}, at("members", "dismiss-admin", "bob@example.org")...)
 	c.run(1, []string{"is not an admin of the project"}, at("members", "dismiss-admin", "bob@example.org")...)
 	c.run(0, []string{"bob@example.org  member"}, at("members")...)
 	_ = run.Process.Kill()
