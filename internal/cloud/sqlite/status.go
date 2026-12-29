@@ -8,7 +8,7 @@ import (
 )
 
 // recovery is what can be done when the disk with the data is lost.
-const recovery = "There is no backup. When this disk is lost, everything on it is lost, and the installation has to be set up again by hand."
+const recovery = "Nothing makes a backup by itself. When this disk is lost, only a file of herdsman cloud backup that lies elsewhere brings the installation back."
 
 // Status describes the installation.
 type Status struct {

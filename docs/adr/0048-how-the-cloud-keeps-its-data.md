@@ -8,7 +8,7 @@ Herdsman Cloud decides who may see what. A restriction has to hold when the disk
 
 ## Decision
 
-**One file, one process.** The data is one SQLite file in `db/cloud.db` of a data folder. The process holds a lock on the folder from before the file is opened, so also through a migration, until its last transaction has ended. A folder is used only when it carries the id of the same installation as the file, which is compared before a migration and before any clean-up. Only init builds a database: a file without a version is refused as it is. The Cloud never makes a new file in place of a lost one.
+**One file, one process.** The data is one SQLite file in `db/cloud.db` of a data folder. The process that writes holds a lock on the folder from before the file is opened, so also through a migration, until its last transaction has ended. A folder is used only when it carries the id of the same installation as the file, which is compared before a migration and before any clean-up. Only init builds a database: a file without a version is refused as it is. The Cloud never makes a new file in place of a lost one.
 
 **Domains own their ports.** `internal/cloud/sqlite` implements them. A domain brings a numbered schema file, an entry for each table, and its queries.
 
@@ -26,7 +26,7 @@ A receipt also has the request that asked for the change: who sent it, from whic
 
 **What the receipts give back.** No receipt has a name or an address. So a project that is newer than the copy comes back with its id, its people, its Project Admins and the links to its repositories, and its id stands where its name was. A Platform Admin finds it in the list and names it again. A repository that is newer comes back with its id and its links, and without its address. Until it has one, nobody gets it in the list of their own repositories. Whoever may add repositories to the project adds the address again. That gives the same repository its address, for all its projects, and makes no other link.
 
-**No archive yet.** The receipts stay in the same file. They are numbered without a gap from the first one on, so that an archive outside can be added later and begin at number 1. The epoch is there for a later restore: it changes then, and what was issued before does not count any more. Nothing else is prepared.
+**No archive yet.** The receipts stay in the same file. They are numbered without a gap from the first one on, so that an archive outside can be added later and begin at number 1. A restore changes the epoch, and what was issued before does not count any more.
 
 **Dates never go back.** The installation keeps the latest date that it has written, and each transaction that changes something moves it on. The transaction has one date for all that it writes. That is the time of the clock, or one millisecond after the latest stored date when the clock is not after it. A domain cannot bring another one. So dates tell the order of changes, one link ends before the next one begins, and no change is refused because of a clock. What was used follows other rules, because an acceptance, a report and a run of the clock are no changes of rights: see [ADR 0050](0050-what-counts-as-usage-in-the-cloud.md). A clock that was far ahead leaves dates that are ahead until the time has caught up. Times that come from elsewhere, and whether something has expired, are the matter of their domains.
 
@@ -40,7 +40,7 @@ A receipt cannot be changed. So this stays in the receipts after a purge: the id
 
 Two processes cannot share the work, and a second one waits or gives up.
 
-**There is no backup and no restore yet.** When the disk with the data is lost, all of it is lost, and the installation is set up again by hand. The status says so. Whoever keeps the definitions elsewhere has less to do.
+**Nothing makes a backup by itself.** When the disk with the data is lost, only a file of `herdsman cloud backup` that lies elsewhere brings it back: see [ADR 0064](0064-how-a-cloud-is-backed-up.md). The status says so.
 
 A purge writes each page that it empties. When the disk is full, a purge that needs more than the reserve is refused, and a removal still works.
 

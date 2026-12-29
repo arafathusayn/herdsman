@@ -3,6 +3,7 @@ package installation
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,7 @@ func TestAnExportWritesOverNothing(t *testing.T) {
 		if err := f.Export(t.Context(), key, options, out); !errors.Is(err, ErrExists) {
 			t.Errorf("%s: %v", out, err)
 		}
-		if err := writeNew(out, nil); !errors.Is(err, ErrExists) {
+		if err := writeNew(out, func(io.Writer) error { return nil }); !errors.Is(err, ErrExists) {
 			t.Errorf("%s came meanwhile: %v", out, err)
 		}
 	}

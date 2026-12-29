@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,10 +16,10 @@ import (
 )
 
 var (
-	// ErrExists reports an export to something that is there already.
-	ErrExists = errors.New("something with this name is there already, and an export writes over nothing")
+	// ErrExists reports a new file or folder in the place of something that is there already.
+	ErrExists = errors.New("something with this name is there already, and nothing is written over it")
 	// ErrOutInside reports an export into the installation that it is a copy of.
-	ErrOutInside = errors.New("the definitions have to lie outside the folder of the installation")
+	ErrOutInside = errors.New("the new file has to lie outside the folder of the installation")
 	// ErrServed reports an installation that a server or another command uses now.
 	ErrServed = errors.New("a server or another command uses this installation; stop it first")
 )
@@ -33,11 +34,8 @@ func (f Folder) Export(ctx context.Context, key Key, o sqlite.Options, out strin
 	if err != nil {
 		return err
 	}
-	if out, err = outside(out, string(place)); err != nil {
+	if out, err = newOutside(out, string(place)); err != nil {
 		return err
-	}
-	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
-		return errors.Join(fmt.Errorf("%w: %s", ErrExists, out), err)
 	}
 	_, store, err := f.Open(ctx, key, o)
 	if errors.Is(err, sqlite.ErrInUse) {
@@ -50,7 +48,19 @@ func (f Folder) Export(ctx context.Context, key Key, o sqlite.Options, out strin
 	if err := errors.Join(store.Definitions(ctx, &text), store.Close()); err != nil {
 		return err
 	}
-	return writeNew(out, text.Bytes())
+	return writeNew(out, func(w io.Writer) error { _, err := text.WriteTo(w); return err })
+}
+
+// newOutside refuses a name that is taken, before there is any work for it.
+func newOutside(path, folder string) (string, error) {
+	path, err := outside(path, folder)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return "", errors.Join(fmt.Errorf("%w: %s", ErrExists, path), err)
+	}
+	return path, nil
 }
 
 // outside gives the one name of a new file, whose folder is there and not in this one.
@@ -68,19 +78,22 @@ func outside(path, folder string) (string, error) {
 	return filepath.Join(parent, path[cut:]), err
 }
 
-// writeNew makes a private file and never touches one that is there. When it fails later,
-// it takes away the part that it wrote.
-func writeNew(path string, text []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("%w: %s", ErrExists, path)
-	}
+// writeNew makes a private file and never touches one that is there. It writes beside it, and
+// the file gets its name in one step when it is whole. So whatever has the name is never
+// removed here: after an error it can be the file of somebody else.
+func writeNew(path string, fill func(io.Writer) error) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".herdsman-cloud-*.part") // It has mode 600.
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(text)
-	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
-		return errors.Join(err, os.Remove(path))
+	err = errors.Join(fill(file), file.Sync(), file.Close())
+	if err == nil {
+		if err = os.Link(file.Name(), path); errors.Is(err, os.ErrExist) {
+			err = fmt.Errorf("%w: %s", ErrExists, path)
+		}
 	}
-	return nil
+	if err := errors.Join(err, os.Remove(file.Name())); err != nil {
+		return err
+	}
+	return syncFolder(filepath.Dir(path))
 }

@@ -28,7 +28,8 @@ func TestTheCloudsServerHasItsOwnLayers(t *testing.T) {
 	importsOnly(t, "cloud/surface/web", "internal/cloud/directory", "internal/cloud/guard", people)
 	importsOnly(t, "cloud/intake", "internal/cloud/access", "internal/cloud/adapter/otlplogs", "internal/cloud/guard", people, "internal/cloud/usage")
 	importsOnly(t, "cloud/server", "internal/cloud/guard", people)
-	importsOnly(t, "cloud/installation", "internal/cloud/origin", "internal/cloud/privatefile", "internal/cloud/receipt", "internal/cloud/sqlite")
+	importsOnly(t, "cloud/sealed")
+	importsOnly(t, "cloud/installation", "internal/cloud/origin", "internal/cloud/privatefile", "internal/cloud/receipt", "internal/cloud/sealed", "internal/cloud/sqlite", "internal/sys")
 }
 
 // cloudServer are the packages that only a server of the Cloud needs.

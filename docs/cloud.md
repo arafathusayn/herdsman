@@ -265,6 +265,54 @@ The server refuses reports for the first minute after `init`, and for a minute a
 
 No command shows the usage at the Cloud. A program can ask for it with the [Go SDK](sdk.md). For a weekly report from a file, use an [OpenTelemetry Collector](usage-collector.md).
 
+## Back it up
+
+If you lose the disk, only a backup brings the Cloud back. Make a key for backups once. It is another one than the receipt key:
+
+```sh
+(umask 077 && set -C && openssl rand -base64 32 > cloud-key/backup.key)
+```
+
+Then make a backup, also while the server runs. Do it on the computer of the server, as the same user:
+
+```sh
+herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
+  --out cloud-2026-12-29-1200.backup
+```
+
+- **What is in it.** People, roles, projects, usage and settings, as of one moment. No sign-in is in it. The file is encrypted.
+- **Make it often.** herdsman does not do that: let the system run the command, for example every hour, with a new name each time. What came after the last backup is lost with the disk.
+- **Take it away.** A backup on the same disk is lost with the disk. Copy it to another computer, and look there whether new ones arrive.
+- **Keep both keys** where your organisation keeps its passwords, and not beside the backups. Without the backup key nobody can read a backup. Without the receipt key nobody can use it.
+- **Delete old ones,** for example after 30 days, when a newer one was tried. Whoever is purged at the Cloud is still in the older backups.
+- **The disks need room.** While the command works, the data lies without encryption in a private folder for temporary files (`TMPDIR`). That disk needs room for twice the data and 128 MiB more. The disk of the new file needs room for the data and 128 MiB more. When both are one disk, the first amount is enough. The command removes the folder at the end.
+- **Try each one, and keep the last good one until then.** Only a restore shows that a backup and both keys are good: see [Try a backup](#try-a-backup).
+
+### Put a backup back
+
+1. **Stop the old server for good,** if there still is one. Two servers of one Cloud would each take reports and orders, and nothing joins them again.
+2. **Choose the admin who will repeat what is missing.** It has to be somebody who is an admin of the whole Cloud now, and who was one when the backup was made.
+3. Make the new folder. Its disk needs room for twice the backup and 128 MiB more:
+
+   ```sh
+   herdsman cloud restore --from cloud-2026-12-29-1200.backup --folder cloud-new \
+     --admin ada@example.com --backup-key-file cloud-key/backup.key --receipt-key-file cloud-key/receipt.key
+   ```
+
+4. Start the server on it with `herdsman cloud serve` and the options that it had before. **The Cloud is closed now:** only this admin can sign in, at a terminal or with a browser. Everybody else is refused, and the computers keep their usage reports and send them later. A computer keeps at most 10,000 for each address, so do not leave the Cloud closed for days.
+5. **Repeat what was changed after the backup.** The command prints from when on. **Whoever was removed later is back** and can sign in. Whoever was purged later is back with their email and usage. Roles are as they were. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people` and each project.
+6. Stop the server, open the Cloud, and start the server again. Then everybody can sign in, and has to do so again:
+
+   ```sh
+   herdsman cloud open --folder cloud-new --receipt-key-file cloud-key/receipt.key
+   ```
+
+Never start a server on the old folder after that.
+
+#### Try a backup
+
+Do only step 3, with another new folder. When the command says that the installation is there, the backup and both keys are good. Start no server on that folder, and delete it.
+
 ## When something goes wrong
 
 | What you see | What to do |
@@ -274,7 +322,7 @@ No command shows the usage at the Cloud. A program can ask for it with the [Go S
 | `somebody else is signed in to … on this computer` | `herdsman cloud logout`, then sign in. |
 | `there is no connection to the Cloud`, or `the Cloud could not be asked, or something else answered in its place` | Look whether the address is right, the server runs and the proxy reaches it. |
 | `there is no safe connection to the Cloud: its certificate is not good` | The proxy needs a certificate for this name that your computer trusts. |
-| `the Cloud did not take the provider's proof` | An admin may have removed you, or ended your access less than a minute ago: try once more after two minutes. If that is not it, look at the clocks of both computers. |
+| `the Cloud did not take the provider's proof` | After a restore, the Cloud is closed until an admin opens it: ask whoever runs it. An admin may have removed you, or ended your access less than a minute ago: try once more after two minutes. If that is not it, look at the clocks of both computers. |
 | `it does not exist at the Cloud, or you may not do this` | The Cloud does not say which of the two. Ask an admin. |
 | `the Cloud does not have this call, because its herdsman is older, or something else answered in its place` | Look at the proxy: it has to pass on every path. |
 | `this Cloud cannot do that; its herdsman may be older` | Update herdsman on the server. |
@@ -287,13 +335,21 @@ For whoever runs the server:
 | --- | --- |
 | `the receipt key: the file has to be a regular file and no link, belong to this user or to root, and be closed to everybody else` | `chmod 600` the file, and give its real path. |
 | `this folder has an installation of Herdsman Cloud already` | Nothing was changed. Start it with `serve`. |
+| `the sealed data was changed or cut off, or the key is another one` | Try the backup key that belongs to this file. If it is the right one, the file is damaged: take another backup. |
+| `the receipt key is not the one of this installation, or the receipts in the backup were changed` | Use the receipt key of the installation that the backup comes from. |
+| `nobody with this email is an admin of the whole Cloud there` | Give `--admin` the email of somebody who was an admin when the backup was made. |
+| `IT IS CLOSED after a restore` | See [Put a backup back](#put-a-backup-back), from step 4 on. |
+| `no room in` a folder | The message says how many bytes are missing. For a backup, `TMPDIR` can name a folder on another disk. |
+| `the copy of the data is damaged`, from a backup | Keep the last good backup. The data of the installation itself has a fault. |
+| `the copy took too long and was given up` | The disk is slow or busy. Try again when less is going on. |
 | `the Cloud speaks plain HTTP, so it listens on a loopback address` | See [Put HTTPS in front of it](#5-put-https-in-front-of-it). |
 | `another process uses this data folder`, or `a server or another command uses this installation; stop it first` | One server runs already. Stop it first. |
 
 ## Limits
 
-- **There is no backup.** No command makes a copy that can be put back. If you lose the disk or the receipt key, you lose the Cloud: people, projects and usage. You then set up a new one by hand.
-- **What you can save.** `herdsman cloud export` writes the projects, the repositories and which belong together into a file. No command reads it back, and it has no people and no usage in it. Stop the server first:
+- **A restore does not know what came after the backup.** You have to repeat removals by hand; see [Put a backup back](#put-a-backup-back).
+- **Nothing makes a backup by itself**, and nothing deletes old ones.
+- **A list for people.** `herdsman cloud export` writes the projects, the repositories and which belong together into a file that you can read. No command reads it back, and it has no people and no usage in it. Stop the server first:
 
   ```sh
   herdsman cloud export --folder cloud --receipt-key-file cloud-key/receipt.key --out definitions.json

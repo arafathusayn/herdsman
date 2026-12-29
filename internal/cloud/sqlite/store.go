@@ -79,6 +79,12 @@ type Options struct {
 }
 
 func (o Options) withDefaults() (Options, error) {
+	o, err := o.withoutKey()
+	return o, errors.Join(err, receipt.CheckKey(o.ReceiptKey))
+}
+
+// withoutKey is for what writes no receipt.
+func (o Options) withoutKey() (Options, error) {
 	if o.Limit == 0 {
 		o.Limit = 20 << 30
 	}
@@ -104,7 +110,7 @@ func (o Options) withDefaults() (Options, error) {
 	s := *o.schema
 	s.Kind, s.Program, s.Remedy, s.CacheKiB = "cloud", o.Program, "start Herdsman Cloud", 32<<10
 	o.schema = &s
-	return o, receipt.CheckKey(o.ReceiptKey)
+	return o, nil
 }
 
 // Store is an open installation.

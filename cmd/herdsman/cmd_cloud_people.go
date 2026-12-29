@@ -43,7 +43,7 @@ for its admins.
                  that was purged
   purge          deletes the usage, the keys, the email and the texts of a
                  person who was removed. Nobody can bring them back. Older
-                 backups have them until those expire
+                 backups have them until somebody deletes those
   make-admin     makes the person an admin of the whole Cloud
   dismiss-admin  takes that away. They keep their sign-ins, and the last admin
                  has to stay

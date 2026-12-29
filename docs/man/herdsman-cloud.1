@@ -5,6 +5,9 @@ herdsman-cloud \- Sign in to a Herdsman Cloud, or run one (beta).
 .nf
 usage: herdsman cloud init --folder <folder> [options]
        herdsman cloud serve --folder <folder> [options]
+       herdsman cloud backup --folder <folder> --out <new file> [options]
+       herdsman cloud restore --from <file> --folder <new folder> --admin <email> [options]
+       herdsman cloud open --folder <folder> [options]
        herdsman cloud export --folder <folder> --out <new file> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
@@ -13,9 +16,11 @@ an admin can look after them with herdsman cloud people. It has projects, with
 their people and repositories, and takes usage reports. To see usage there is no
 command so far, only the Go SDK. Nothing else in herdsman starts it or needs it.
 
-  init    makes an installation in an empty folder
-  serve   runs the server until it is stopped
-  export  writes the definitions of an installation into a new file
+  init     makes an installation in an empty folder
+  serve    runs the server until it is stopped
+  backup   writes an encrypted copy of an installation into a new file
+  restore  makes an installation from such a copy, in a new folder
+  export   writes the definitions of an installation into a new file
 
 exit codes:
   0  done, or stopped
@@ -102,7 +107,7 @@ for its admins.
                  that was purged
   purge          deletes the usage, the keys, the email and the texts of a
                  person who was removed. Nobody can bring them back. Older
-                 backups have them until those expire
+                 backups have them until somebody deletes those
   make-admin     makes the person an admin of the whole Cloud
   dismiss-admin  takes that away. They keep their sign-ins, and the last admin
                  has to stay
@@ -204,13 +209,49 @@ exit codes:
   1  it did not work; the message says why
   2  bad usage
 
+cloud backup:
+usage: herdsman cloud backup --folder <folder> --backup-key-file <path> --out <new file>
+
+Writes a copy of an installation (beta) into one new file, encrypted. It has the
+people, their roles, the projects, the usage and the settings. No sign-in and no
+other secret is in it. The server can run meanwhile: the copy has the state of
+one moment. Run it on the computer of the server, as the same user.
+
+While it works, the copy lies without encryption in a private folder for
+temporary files (TMPDIR). It is removed at the end, also after an error. If the
+program was killed, the next backup removes it. The disk of that folder needs
+room for twice the data and 128 MiB more, and the disk of the new file for the
+data and 128 MiB more. When it is one disk, the first amount is enough.
+
+A backup is tried only by a restore. Keep the last good one until
+herdsman cloud restore has worked with the new one.
+
+A backup keeps what it has: whoever is purged later is still in it. Delete old
+backups, for example after 30 days. herdsman does not do that.
+
+  --folder <folder>
+      folder of the installation
+  --backup-key-file <path>
+      private file (chmod 600) with the key for backups. It has to lie outside
+      the folder of the installation. openssl rand -base64 32 makes a key. Do
+      not use the receipt key. Without this key nobody can read the backup
+  --out <new file>
+      where to write. It has to lie outside the folder of the installation, and
+      nothing with this name may be there. Only you can read the new file
+
+exit codes:
+  0  the backup is written
+  1  it did not work; the message says why
+  2  bad usage
+
 cloud export:
 usage: herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>
 
 Writes the definitions of an installation (beta) as JSON: its projects, its
 repositories and the links between them. They name no people and hold no
 secrets. They are for a person who has to set up a new installation by hand:
-no command reads them, so this is not a backup.
+no command reads them, so this is not a backup. For that there is
+herdsman cloud backup.
 
 It cannot run beside a server, because one process at a time can use an
 installation. Stop herdsman cloud serve first, and start it again afterwards.
@@ -260,8 +301,10 @@ again. It starts nothing and installs no service.
   --first-admin <email>
       who becomes an admin at their first sign-in
 
-There is no backup yet. When the disk with the folder is lost, everything on it
-is lost. Keep the receipt key: without it the installation cannot be opened.
+Nothing makes a backup by itself. When the disk with the folder is lost, only a
+file of herdsman cloud backup that lies elsewhere brings the installation back.
+Keep the receipt key: without it neither the installation nor a backup of it can
+be opened.
 
 exit codes:
   0  the installation is made
@@ -349,6 +392,30 @@ exit codes:
   1  it did not work; the message says why
   2  bad usage
 
+cloud open:
+usage: herdsman cloud open --folder <folder> --receipt-key-file <path>
+
+Opens an installation (beta) that herdsman cloud restore has made, so that
+everybody can sign in again. Do this when each removal, purge and change of a
+role that came after the backup is repeated. Nothing can check that for you.
+
+It cannot run beside a server. Stop herdsman cloud serve first, and start it
+again afterwards. An installation that is open stays as it is.
+
+  --folder <folder>
+      folder of the installation
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+
+exit codes:
+  0  the installation is open
+  1  it did not work; the message says why
+  2  bad usage
+
 cloud people:
 usage: herdsman cloud people [--json]
        herdsman cloud people end-access <email|id> [--operation <order>] [--json]
@@ -372,7 +439,7 @@ for its admins.
                  that was purged
   purge          deletes the usage, the keys, the email and the texts of a
                  person who was removed. Nobody can bring them back. Older
-                 backups have them until those expire
+                 backups have them until somebody deletes those
   make-admin     makes the person an admin of the whole Cloud
   dismiss-admin  takes that away. They keep their sign-ins, and the last admin
                  has to stay
@@ -476,6 +543,47 @@ exit codes:
   1  it did not work; the message says why
   2  bad usage
 
+cloud restore:
+usage: herdsman cloud restore --from <file> --folder <new folder> --admin <email> --backup-key-file <path> --receipt-key-file <path>
+
+Makes an installation (beta) from a file of herdsman cloud backup, in a folder
+that is not there yet. It starts nothing.
+
+Everybody has to sign in again: nothing that was given to people before counts
+any more. The installation is as it was when the backup was made. Whoever was
+removed or purged later IS BACK, and roles are as they were. herdsman cannot
+tell whether there was such a change, so you have to know, and repeat it. The
+command prints from when on.
+
+So the new installation is CLOSED: only the admin that you name can sign in.
+They repeat what is missing, and then herdsman cloud open lets everybody in.
+
+Stop the old server first, for good. Two servers of one installation would each
+take reports and orders, and nothing joins them again.
+
+  --from <file>
+      the backup
+  --folder <new folder>
+      where to make the installation. The folder above it has to be there. Its
+      disk needs room for twice the backup and 128 MiB more. If the program is
+      killed, a folder .herdsman-cloud-restore-* stays beside it: remove it
+  --admin <email>
+      who can sign in while it is closed. It has to be somebody who was an
+      admin of the whole Cloud when the backup was made, and still may be one
+  --backup-key-file <path>
+      private file (chmod 600) with the key that the backup was made with
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+
+exit codes:
+  0  the installation is there, and nothing runs yet
+  1  it did not work; the message says why
+  2  bad usage
+
 cloud serve:
 usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]
 
@@ -488,6 +596,10 @@ A usage report can get a 401 in the first minute after herdsman cloud init,
 after a restore or after an end of access: the token of the computer has to be
 surely newer than that. Herdsman keeps the report and sends it again with a
 newer token, at the latest after about an hour.
+
+After herdsman cloud restore the installation is closed. The server says so when
+it starts. Only the admin that was named there can sign in then, and usage
+reports get a 503, so that the computers keep them. herdsman cloud open ends it.
 
   --folder <folder>
       folder of the installation

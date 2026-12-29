@@ -41,7 +41,7 @@ func (f Folder) Make(ctx context.Context, s Settings, key Key, o sqlite.Options)
 	if err != nil {
 		return st, err
 	}
-	if o.ReceiptKey, err = key.read(ctx, string(p)); err != nil {
+	if o.ReceiptKey, err = key.read(ctx, receiptKey, string(p)); err != nil {
 		return st, err
 	}
 	store, err := p.makeData(ctx, o)
@@ -132,6 +132,12 @@ func (p place) writeSettings(installation string, s Settings) error {
 	if _, err := os.Lstat(p.settings()); !errors.Is(err, os.ErrNotExist) {
 		return errors.Join(fmt.Errorf("%w: %s", ErrMade, p), err)
 	}
+	return p.replaceSettings(installation, s)
+}
+
+// replaceSettings is for whoever holds the lock of the store. The file has the old settings or the new
+// ones at any time.
+func (p place) replaceSettings(installation string, s Settings) error {
 	text, err := s.encode()
 	if err != nil {
 		return err
@@ -151,7 +157,11 @@ func (p place) writeSettings(installation string, s Settings) error {
 	if err := os.Rename(part, p.settings()); err != nil {
 		return err
 	}
-	dir, err := os.Open(string(p))
+	return syncFolder(string(p))
+}
+
+func syncFolder(path string) error {
+	dir, err := os.Open(path)
 	if err != nil {
 		return err
 	}
@@ -161,30 +171,40 @@ func (p place) writeSettings(installation string, s Settings) error {
 // Open checks the folder, the settings and the key and opens the store of a finished
 // installation.
 func (f Folder) Open(ctx context.Context, key Key, o sqlite.Options) (Settings, *sqlite.Store, error) {
-	p, err := f.find()
-	if errors.Is(err, os.ErrNotExist) {
-		return Settings{}, nil, fmt.Errorf("%w: %s", ErrNotMade, f)
-	}
+	p, err := f.findMade()
 	if err != nil {
 		return Settings{}, nil, err
 	}
-	if _, err := os.Lstat(p.settings()); errors.Is(err, os.ErrNotExist) {
-		return Settings{}, nil, fmt.Errorf("%w: %s", ErrNotMade, f)
-	}
-	if err := checkFolder(p.data()); err != nil {
-		return Settings{}, nil, err
-	}
-	text, err := privatefile.Read(p.settings(), maxSettings)
-	if err != nil {
-		return Settings{}, nil, fmt.Errorf("the settings of the installation: %w", err)
-	}
-	s, err := decodeSettings(text)
+	s, err := p.readSettings()
 	if err != nil {
 		return Settings{}, nil, err
 	}
-	if o.ReceiptKey, err = key.read(ctx, string(p)); err != nil {
+	if o.ReceiptKey, err = key.read(ctx, receiptKey, string(p)); err != nil {
 		return Settings{}, nil, err
 	}
 	store, err := sqlite.Open(ctx, p.data(), o)
 	return s, store, err
+}
+
+// findMade finds the folder of a finished installation.
+func (f Folder) findMade() (place, error) {
+	p, err := f.find()
+	if err == nil {
+		_, err = os.Lstat(p.settings())
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: %s", ErrNotMade, f)
+	}
+	if err != nil {
+		return "", err
+	}
+	return p, checkFolder(p.data())
+}
+
+func (p place) readSettings() (Settings, error) {
+	text, err := privatefile.Read(p.settings(), maxSettings)
+	if err != nil {
+		return Settings{}, fmt.Errorf("the settings of the installation: %w", err)
+	}
+	return decodeSettings(text)
 }

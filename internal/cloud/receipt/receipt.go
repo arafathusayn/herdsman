@@ -123,20 +123,38 @@ func Check(key []byte, installation string, from Head, rs []Receipt) (Head, erro
 		return from, err
 	}
 	for _, r := range rs {
-		if r.Version > Version {
-			return from, fmt.Errorf("%w: number %d has version %d, and this program knows %d", ErrNewer, r.Number, r.Version, Version)
+		next, err := Follow(installation, from, []Receipt{r})
+		if err != nil {
+			return from, err
 		}
 		mac, err := sum(key, r)
 		if err != nil {
 			return from, err
 		}
-		if r.Installation != installation || r.Number != from.Number+1 || !hmac.Equal(r.Before, from.MAC) || !hmac.Equal(mac, r.MAC) {
-			return from, fmt.Errorf("%w: after number %d", ErrBroken, from.Number)
+		if !hmac.Equal(mac, r.MAC) {
+			return from, broken(from)
+		}
+		from = next
+	}
+	return from, nil
+}
+
+// Follow is what of Check can be done without the key: every receipt is of this
+// installation, in its place, and names the one before. Somebody can still have changed them.
+func Follow(installation string, from Head, rs []Receipt) (Head, error) {
+	for _, r := range rs {
+		if r.Version > Version {
+			return from, fmt.Errorf("%w: number %d has version %d, and this program knows %d", ErrNewer, r.Number, r.Version, Version)
+		}
+		if r.Installation != installation || r.Number != from.Number+1 || !hmac.Equal(r.Before, from.MAC) || len(r.MAC) != sha256.Size {
+			return from, broken(from)
 		}
 		from = r.Head()
 	}
 	return from, nil
 }
+
+func broken(from Head) error { return fmt.Errorf("%w: after number %d", ErrBroken, from.Number) }
 
 // sum is the MAC of r. JSON writes the names of a map in order, so equal receipts have
 // equal bytes.

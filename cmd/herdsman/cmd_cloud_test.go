@@ -291,6 +291,14 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"unknown verb":     {[]string{"fly"}, "usage: herdsman cloud init"},
 		"no folder":        {[]string{"serve", "--receipt-key-file", key}, "--folder is needed"},
 		"no file":          {append([]string{"export"}, whole...), "--out is needed"},
+		"no backup file":   {[]string{"backup", "--folder", folder, "--backup-key-file", key}, "--out is needed"},
+		"no backup key":    {[]string{"backup", "--folder", folder, "--out", "x"}, "--backup-key-file is needed"},
+		"nothing to put":   {append([]string{"restore", "--backup-key-file", key}, whole...), "--from is needed"},
+		"no key to open":   {append([]string{"restore", "--from", "x"}, whole...), "--backup-key-file is needed"},
+		"nobody to repeat": {append([]string{"restore", "--from", "x", "--backup-key-file", key}, whole...), "--admin is needed"},
+		"open with what":   {[]string{"open", "--folder", folder}, "one of --receipt-key-file"},
+		"no receipt key":   {[]string{"restore", "--folder", folder, "--from", "x", "--backup-key-file", key}, "one of --receipt-key-file"},
+		"the wrong key":    {append([]string{"backup", "--out", "x", "--backup-key", "hunter2"}, whole...), "unknown or incomplete options"},
 		"no key":           {[]string{"serve", "--folder", folder}, "one of --receipt-key-file and --receipt-key-fd"},
 		"standard input":   {[]string{"serve", "--folder", folder, "--receipt-key-fd", "0"}, "a number from 3 on"},
 		"standard error":   {[]string{"init", "--folder", folder, "--receipt-key-fd", "2"}, "a number from 3 on"},
@@ -438,7 +446,7 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"beta", "There is no backup", "herdsman cloud export --folder", "while the server is stopped", "Nothing runs yet"} {
+	for _, want := range []string{"beta", "Nothing makes a backup by itself", "herdsman cloud backup --folder", "while the server runs", "Nothing runs yet"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("init does not say %q:\n%s", want, out)
 		}
