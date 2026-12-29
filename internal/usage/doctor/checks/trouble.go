@@ -36,9 +36,14 @@ var troubles = []string{
 	"the connection failed",
 	"the provider answered ",
 	"the provider's answer cannot be read",
+	inDescription,
 	"it has to begin with https",
 	"it is not a plain address",
 }
+
+// inDescription is about an address that the provider names, and not about the one that the
+// settings have for the provider.
+const inDescription = "an address in the provider's description"
 
 // Troubles returns the words that the doctor knows.
 func Troubles() []string { return slices.Clone(troubles) }

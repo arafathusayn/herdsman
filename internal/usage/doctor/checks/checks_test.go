@@ -122,15 +122,15 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"nothing is set up": {func(m *machine) { m.settings.Orgs = nil }, "settings", doctor.Failed, "herdsman auth setup", "not set up"},
 		"it is off":         {func(m *machine) { m.settings.Enabled = false }, "settings", doctor.Failed, "herdsman config set usage.enabled true -c " + home, "switched off"},
 		"a key is missing":  {func(m *machine) { m.settings.Orgs[0].ClientID = "" }, "settings", doctor.Failed, `"${EDITOR:-vi}" ` + home, "usage.orgs.acme has no client_id"},
-		"not valid":         {func(m *machine) { m.broken = &checks.SettingsError{Path: home, Err: errors.New("unknown key")} }, "settings", doctor.Failed, `"${EDITOR:-vi}" ` + home, "unknown key"},
+		"not valid":         {func(m *machine) { m.broken = &checks.SettingsError{Path: home, Why: "unknown key"} }, "settings", doctor.Failed, `"${EDITOR:-vi}" ` + home, "unknown key"},
 		"a secret": {func(m *machine) {
-			m.broken = &checks.SettingsError{Path: home, Secret: true, Err: errors.New("no secret here")}
+			m.broken = &checks.SettingsError{Path: home, Secret: true, Why: "no secret here"}
 		}, "settings", doctor.Failed, `"${EDITOR:-vi}" ` + home, "replace it at the provider"},
 		"in a repository": {func(m *machine) {
-			m.broken = &checks.SettingsError{Path: "/a b/herdsman.config.toml", Err: errors.New("inside a Git checkout")}
+			m.broken = &checks.SettingsError{Path: "/a b/herdsman.config.toml", Why: "inside a Git checkout"}
 		}, "settings", doctor.Failed, `"${EDITOR:-vi}" '/a b/herdsman.config.toml'`, "Git checkout"},
 		"from the environment": {func(m *machine) {
-			m.broken = &checks.SettingsError{Path: home, Variables: []string{"HERDSMAN_USAGE__ENABLED"}, Err: errors.New("the environment")}
+			m.broken = &checks.SettingsError{Path: home, Variables: []string{"HERDSMAN_USAGE__ENABLED"}, Why: "the environment"}
 		}, "settings", doctor.Failed, "unset HERDSMAN_USAGE__ENABLED", "environment"},
 		"the file does not open": {func(m *machine) { m.broken = checks.ErrStuck }, "settings", doctor.Failed, "herdsman usage doctor", "does not answer"},
 
@@ -305,14 +305,16 @@ func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
 	}{
 		"accepted":            {func(*machine) {}, doctor.OK, "", "it answers, and took a report of yours at " + took},
 		"nobody is signed in": {func(m *machine) { m.org().SignIn = "signed_out" }, doctor.Failed, signIn, "it answers, but nobody is signed in"},
-		"the sign-in ended":   {func(m *machine) { m.org().SignIn = "ended" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
-		"no new token":        {func(m *machine) { m.address().Fix = "sign_in" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
-		"not compared yet":    {func(m *machine) { m.org().Unchecked = true }, doctor.Skipped, "herdsman daemon restart", "keychain"},
-		"no access any more":  {func(m *machine) { m.address().Fix = "access" }, doctor.Failed, signIn, "does not accept your sign-in any more; it last took a report at " + took},
-		"never had access":    {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, doctor.Failed, signIn, "it answers, but it does not accept your sign-in; ask whoever runs it"},
+		"other settings": {func(m *machine) { m.org().SignIn, m.org().OtherSettings = "ended", true }, doctor.Failed, signIn,
+			"it answers, but the sign-in is for another provider, client or domain than the settings have"},
+		"the sign-in ended":  {func(m *machine) { m.org().SignIn = "ended" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
+		"no new token":       {func(m *machine) { m.address().Fix = "sign_in" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
+		"not compared yet":   {func(m *machine) { m.org().Unchecked = true }, doctor.Skipped, "herdsman daemon restart", "keychain"},
+		"no access any more": {func(m *machine) { m.address().Fix = "access" }, doctor.Failed, signIn, "does not accept your sign-in any more; it last took a report at " + took},
+		"never had access":   {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, doctor.Failed, signIn, "it answers, but it does not accept your sign-in; ask whoever runs it"},
 		"all refused": {func(m *machine) {
 			m.address().LastSuccess, m.address().Refused, m.address().LastRefusal = 0, 4, "status 422"
-		}, doctor.Failed, "herdsman usage status --org acme", "it answers, but since the daemon started or you signed in it took none of your reports and refused 4: status 422"},
+		}, doctor.Failed, "herdsman usage status --org acme", "it answers, but the daemon knows of no report of this account that it took, and of 4 that it refused: status 422"},
 		"the last try failed": {func(m *machine) { m.address().Problem = "the address did not answer in time" }, doctor.Failed, "herdsman usage doctor",
 			"it answers, but the last send did not finish cleanly: the address did not answer in time; herdsman tries again by itself. It last took a report at " + took},
 		"not noted": {func(m *machine) { m.address().Problem = "the answer to a report cannot be noted: disk full" }, doctor.Failed, "herdsman usage doctor",
@@ -328,9 +330,9 @@ func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
 			m.address().LastSuccess, m.address().Waiting, m.address().Refused, m.address().Problem = 0, 0, 1, "the address did not answer in time"
 		}, doctor.Failed, "herdsman usage doctor", "the address did not answer in time"},
 		"accepted and refused": {func(m *machine) { m.address().Refused, m.address().LastRefusal = 2, "status 422" }, doctor.OK, "",
-			"it answers. Since the daemon started or you signed in, it took reports of yours, one of them at " + took + ", and refused 2"},
+			"it answers. The daemon knows of reports of this account that it took, the last one at " + took + ", and of 2 that it refused"},
 		"never tried": {func(m *machine) { m.address().LastSuccess = 0 }, doctor.Skipped, "herdsman usage status --org acme",
-			"it answers, but it has taken none of your reports since the daemon started or you signed in, so it is not known whether it accepts you; 3 reports wait"},
+			"it answers, but the daemon knows of no report of this account that it took or refused, so it is not known whether it accepts you; 3 reports wait"},
 		"unknown to the daemon": {func(m *machine) { m.org().Addresses = nil }, doctor.Skipped, "herdsman usage status --org acme", "it is not known"},
 	} {
 		for _, status := range []int{200, 401, 403} {
@@ -466,6 +468,33 @@ func TestNoForeignTextIsShown(t *testing.T) {
 	for _, f := range m.look(t) {
 		if f.Check == "collector" && (f.State != doctor.Failed || f.Next != "herdsman usage status --org acme" || !strings.Contains(f.Detail, "for a reason that the command shows")) {
 			t.Errorf("%+v", f)
+		}
+	}
+}
+
+// Settings that cannot be read, for a reason that nobody has made safe to show.
+func TestAnUnknownSettingsErrorIsNotShown(t *testing.T) {
+	m := good()
+	m.broken = errors.New("HIDDEN@example.org")
+	for _, f := range m.look(t) {
+		if strings.Contains(f.Detail+f.Next, "HIDDEN") || f.Check == "settings" && (f.State != doctor.Failed || f.Next != "herdsman config show") {
+			t.Errorf("%+v", f)
+		}
+	}
+}
+
+// An address of the provider's description is not the one in the settings.
+func TestAnAddressOfTheDescriptionIsNamedAsOne(t *testing.T) {
+	for text, want := range map[string]string{
+		"an address in the provider's description: it has to begin with https": "an address in the provider's description is not a plain one that begins with https",
+		"the provider's address: it has to begin with https":                   "it has to begin with https",
+	} {
+		m := good()
+		m.provider = map[string]error{issuer: errors.New(text)}
+		for _, f := range m.look(t) {
+			if f.Check == "provider" && !strings.HasPrefix(f.Detail, want+";") {
+				t.Errorf("%+v", f)
+			}
 		}
 	}
 }

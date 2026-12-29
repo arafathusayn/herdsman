@@ -68,10 +68,21 @@ func (p *Provider) check(keys idtoken.KeySet, token, nonce string, refresh bool)
 	for _, name := range slices.Sorted(maps.Keys(p.Required)) {
 		// No value is in the error, which is logged: a claim can be an email.
 		if got, ok := all[name].(string); !ok || got != p.Required[name] {
-			return none, time.Time{}, fmt.Errorf("this account cannot be used here: it does not have the value that the settings ask for in required_claims.%s", name)
+			return none, time.Time{}, fmt.Errorf("this account cannot be used here: it does not have what the settings ask for in %s", claimKey(name))
 		}
 	}
 	return identity.Person{Issuer: c.Issuer, Subject: c.Subject, Email: c.Email}, ends, nil
+}
+
+// shownClaims are the claims whose names an error can have. Any other name is free text of
+// the settings.
+var shownClaims = []string{"email", "hd", "sub", "tid"}
+
+func claimKey(name string) string {
+	if slices.Contains(shownClaims, name) {
+		return "required_claims." + name
+	}
+	return "required_claims"
 }
 
 func (p *Provider) keys(ctx context.Context, d discovery) (set idtoken.KeySet, err error) {

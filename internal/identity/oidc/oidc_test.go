@@ -427,9 +427,10 @@ func TestReachableSignsNobodyIn(t *testing.T) {
 }
 
 // The settings can ask for one person by email. The error of a renewal is logged and shown,
-// so it names the claim and no value, neither the one that is asked for nor the one that came.
+// so it has no value, neither the one that is asked for nor the one that came. The name of a
+// claim is free text in the settings too, and only a well-known one is shown.
 func TestARefusedAccountIsNamedNowhere(t *testing.T) {
-	for _, claim := range []string{"email", "hd", "sub"} {
+	for claim, named := range map[string]bool{"email": true, "hd": true, "sub": true, "ada@example.org": false} {
 		p := newProvider(t)
 		c := p.client()
 		got, err := c.SignIn(t.Context(), p.browser)
@@ -439,7 +440,7 @@ func TestARefusedAccountIsNamedNowhere(t *testing.T) {
 		c.Required = map[string]string{claim: "wanted@example.org"}
 		p.claims[claim] = "came@example.org"
 		_, err = c.Refresh(t.Context(), got.Grant)
-		if err == nil || !strings.Contains(err.Error(), "required_claims."+claim) || strings.Contains(err.Error(), "@") {
+		if err == nil || !strings.Contains(err.Error(), "required_claims") || strings.Contains(err.Error(), "required_claims."+claim) != named || strings.Contains(err.Error(), "@") {
 			t.Errorf("%s: %v", claim, err)
 		}
 	}

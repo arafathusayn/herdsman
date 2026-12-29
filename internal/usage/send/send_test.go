@@ -721,7 +721,7 @@ func TestNoEventGoesOutWithTheTokenOfSomebodyElse(t *testing.T) {
 	w, c := newWorld(t), startCollector(t, accept)
 	at := send.Name{Org: "acme", Endpoint: c.URL}
 	w.signIn("acme", "ada")
-	w.signIns["acme"].set(func(s *signIn) { s.subject = "bob" })
+	w.signIns["acme"].set(func(s *signIn) { s.during = sync.OnceFunc(func() { s.subject = "bob" }) })
 	w.put(at, "a")
 	w.keep(at)
 	next := w.clock.next(t)
@@ -841,7 +841,7 @@ func TestAnAnswerThatCannotBeNotedIsAProblem(t *testing.T) {
 	at := send.Name{Org: "acme", Endpoint: c.URL}
 	w.signIn("acme", "ada")
 	w.put(at, "a")
-	w.senders.Keep(map[send.Name]usage.Person{at: {}}, func(name send.Name) (send.Ports, error) {
+	w.senders.Keep(map[send.Name]usage.Person{at: person("ada")}, func(name send.Name) (send.Ports, error) {
 		ports, err := w.open(name)
 		ports.Queue = noMarks{ports.Queue}
 		return ports, err
@@ -1180,10 +1180,10 @@ func TestAnotherPersonAndNoSender(t *testing.T) {
 	}
 }
 
-// The sender of ann can still send what bob reports, before it is told of him. That is not
-// her history.
-func TestTheHistoryTakesNothingOfTheNextPerson(t *testing.T) {
-	w, c := newWorld(t), startCollector(t, accept)
+// The sender of ann leaves alone what bob reports before anybody told it of him. Otherwise
+// what the address does with it would be in nobody's history.
+func TestReportsWaitForTheSenderOfTheirPerson(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, status(http.StatusUnprocessableEntity))
 	at := send.Name{Org: "acme", Endpoint: c.URL}
 	w.signIn("acme", "ann")
 	w.keep(at)
@@ -1196,8 +1196,38 @@ func TestTheHistoryTakesNothingOfTheNextPerson(t *testing.T) {
 	w.put(at, "b")
 	w.clock.pass(idle)
 	w.clock.next(t)
-	w.wantRows(at, "b:sent")
-	if s := w.state(at); s.Person != person("ann") || !s.LastSuccess.IsZero() {
-		t.Errorf("%+v", s)
+	w.wantRows(at, "b:queued")
+	wantRequests(t, c)
+	if s := w.state(at); s.Person != person("ann") || s.Refused != 0 || s.Problem != "" {
+		t.Errorf("ann: %+v", s)
 	}
+	w.keep(at)
+	w.clock.next(t)
+	w.wantRows(at, "b:refused")
+	wantRequests(t, c, "bob-0 b")
+	if s := w.state(at); s.Person != p || s.Refused != 1 {
+		t.Errorf("bob: %+v", s)
+	}
+}
+
+// The same when bob signs in while the sender of ann gets its token.
+func TestReportsOfTheNextPersonWaitAlsoAfterTheToken(t *testing.T) {
+	w, c := newWorld(t), startCollector(t, status(http.StatusUnprocessableEntity))
+	at := send.Name{Org: "acme", Endpoint: c.URL}
+	w.signIn("acme", "ann")
+	w.put(at, "a")
+	one, p := w.signIns["acme"], person("bob")
+	one.set(func(s *signIn) {
+		s.during = sync.OnceFunc(func() {
+			if err := store.SignInUsage(w.db, "acme", store.UsagePerson{Issuer: p.Issuer, Subject: p.Subject, SignedIn: time.Unix(1, 0)}); err != nil {
+				t.Error(err)
+			}
+			w.put(at, "b")
+			s.subject = "bob"
+		})
+	})
+	w.keep(at)
+	w.clock.next(t)
+	w.wantRows(at, "b:queued")
+	wantRequests(t, c)
 }

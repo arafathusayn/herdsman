@@ -222,10 +222,15 @@ func (s *sender) step(ctx context.Context) (more bool, err error) {
 	}
 }
 
+// next returns nothing when the reports are of the next person already: what becomes of
+// them belongs into that one's history, so the sender of that one brings them out.
 func (s *sender) next(limit int) (Batch, error) {
 	batch, err := s.ports.Queue.Next(limit)
 	if err != nil {
 		return Batch{}, fmt.Errorf("the reports that wait cannot be read: %w", err)
+	}
+	if batch.Person != s.past.person {
+		return Batch{}, nil
 	}
 	return batch, nil
 }

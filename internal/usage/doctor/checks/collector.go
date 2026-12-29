@@ -59,6 +59,8 @@ func taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor
 	switch before := at.GetLastSuccess() != 0; {
 	case o.GetSignIn() == "signed_out":
 		return failed(logIn(a.org), "it answers, but nobody is signed in, so it gets no reports")
+	case o.GetOtherSettings():
+		return failed(logIn(a.org), "it answers, but the sign-in is for another provider, client or domain than the settings have, so it gets no reports")
 	case o.GetSignIn() == "ended", at.GetFix() == "sign_in":
 		return failed(logIn(a.org), "it answers, but the sign-in has ended, so it gets no reports")
 	case o.GetUnchecked():
@@ -73,13 +75,13 @@ func taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor
 	case at.GetProblem() != "" && (before || at.GetRefused() > 0 || at.GetWaiting() > 0):
 		return unclean(a, at.GetProblem(), before, last)
 	case before && at.GetRefused() > 0:
-		return ok("it answers. Since the daemon started or you signed in, it took reports of yours, one of them at %s, and refused %d", last, at.GetRefused())
+		return ok("it answers. The daemon knows of reports of this account that it took, the last one at %s, and of %d that it refused", last, at.GetRefused())
 	case before:
 		return ok("it answers, and took a report of yours at %s", last)
 	case at.GetRefused() > 0:
-		return failed(status(a.org), "it answers, but since the daemon started or you signed in it took none of your reports and refused %d: %s", at.GetRefused(), refusal(at))
+		return failed(status(a.org), "it answers, but the daemon knows of no report of this account that it took, and of %d that it refused: %s", at.GetRefused(), refusal(at))
 	}
-	return skipped(status(a.org), "it answers, but it has taken none of your reports since the daemon started or you signed in, so it is not known whether it accepts you; %d reports wait", at.GetWaiting())
+	return skipped(status(a.org), "it answers, but the daemon knows of no report of this account that it took or refused, so it is not known whether it accepts you; %d reports wait", at.GetWaiting())
 }
 
 // unclean is the finding for a send that went wrong in a way that can pass. The reports can

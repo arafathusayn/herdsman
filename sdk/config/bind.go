@@ -135,7 +135,7 @@ func bindMap(value *tree.Node, msg protoreflect.Message, fd protoreflect.FieldDe
 
 func bindScalar(value *tree.Node, fd protoreflect.FieldDescriptor, path string) (protoreflect.Value, error) {
 	mismatch := func(want string) (protoreflect.Value, error) {
-		return protoreflect.Value{}, fmt.Errorf("%s: expected %s, found %s", path, want, value.Kind)
+		return protoreflect.Value{}, &mistake{key: path, reason: fmt.Sprintf("expected %s, found %s", want, value.Kind)}
 	}
 	switch fd.Kind() {
 	case protoreflect.StringKind:

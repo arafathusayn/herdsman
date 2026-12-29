@@ -47,11 +47,10 @@ type SettingsError struct {
 	Path      string   // the file to change; empty when it is not known
 	Secret    bool     // a secret is in it, or a place for one
 	Variables []string // of the environment, which may not set [usage]
-	Err       error
+	Why       string   // is shown, so it has no value of the settings in it
 }
 
-func (e *SettingsError) Error() string { return e.Err.Error() }
-func (e *SettingsError) Unwrap() error { return e.Err }
+func (e *SettingsError) Error() string { return e.Why }
 
 var (
 	// ErrDown says that the daemon does not run, and ErrNotInstalled that no service of
@@ -109,6 +108,7 @@ func Once[T any](limit time.Duration, load func(ctx context.Context) (T, error))
 
 const (
 	setUp   = "herdsman auth setup"
+	show    = "herdsman config show"
 	restart = "herdsman daemon restart"
 )
 

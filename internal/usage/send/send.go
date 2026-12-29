@@ -119,7 +119,7 @@ type State struct {
 }
 
 // History is what an address did with the reports of one person, since this daemon
-// started and since they signed in, whichever is later.
+// started and since anybody else was signed in or they signed out, whichever is later.
 type History struct {
 	LastSuccess time.Time // zero when there was none
 	Refused     int       // how many events the address turned down

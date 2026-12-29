@@ -149,7 +149,7 @@ func systemUsageChecks() []doctor.Check {
 func usageSettings(opts config.Options) (checks.Settings, error) {
 	path, _, err := config.UserFile(opts)
 	if err != nil {
-		return checks.Settings{}, &checks.SettingsError{Err: err}
+		return checks.Settings{}, &checks.SettingsError{Why: config.SafeError(err)}
 	}
 	read, err := config.Load(opts)
 	if err != nil {
@@ -189,7 +189,7 @@ func usageSettings(opts config.Options) (checks.Settings, error) {
 
 // whyNoSettings says where the person repairs settings that cannot be read.
 func whyNoSettings(opts config.Options, path string, err error) error {
-	out := &checks.SettingsError{Path: path, Secret: errors.Is(err, config.ErrUsageSecret), Err: err}
+	out := &checks.SettingsError{Path: path, Secret: errors.Is(err, config.ErrUsageSecret), Why: config.SafeError(err)}
 	if place, ok := errors.AsType[*config.UsagePlaceError](err); ok {
 		out.Path = place.Path
 		return out
