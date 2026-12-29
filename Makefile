@@ -47,7 +47,7 @@ define need-tool
 	@test -x $(TOOLS_BIN)/$(1) || { echo "$(1) is not installed: run make tools-go"; exit 1; }
 endef
 
-.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release release-check clean
+.PHONY: tools-wt herdr-pin bench bench-up bench-results docs acceptance live-core live-app proto proto-check proto-baseline proto-beta proto-plugin tools-bun tools-go all tools web pages web-check web-e2e web-fmt build check check-root check-sdk check-conformance check-sdk-ts check-web guard-report test test-slow test-rest check-push hooks lint lint-fmt vuln vendor deps-verify release release-check clean
 
 all: check build
 
@@ -307,6 +307,8 @@ proto-check: proto-plugin
 	$(call need-tool,buf)
 	$(TOOLS_BIN)/buf lint
 	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
+	$(TOOLS_BIN)/buf breaking --against proto/beta.binpb || \
+		{ echo "the beta contract breaks its callers: if that is meant, say so in the release notes and run make proto-beta"; exit 1; }
 	@dir="$$(mktemp -d)"; \
 	PATH="$(TOOLS_BIN):$$PATH" $(TOOLS_BIN)/buf generate -o "$$dir" || exit 1; \
 	(cd "$$dir/sdk" && find . -name '*.pb.go' -o -path './ts/src/generated/*.ts' | sort > "$$dir/fresh"); \
@@ -323,8 +325,15 @@ proto-check: proto-plugin
 proto-baseline:
 	$(call need-tool,buf)
 	$(TOOLS_BIN)/buf breaking --against proto/baseline.binpb
-	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info -o proto/baseline.new.binpb
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --exclude-path proto/herdsman/cloud -o proto/baseline.new.binpb
 	mv proto/baseline.new.binpb proto/baseline.binpb
+
+## proto-beta: write the beta contracts that proto-check compares with. Unlike the
+## baseline it takes a breaking change, so run it only when one is meant
+proto-beta:
+	$(call need-tool,buf)
+	$(TOOLS_BIN)/buf build --as-file-descriptor-set --exclude-source-info --path proto/herdsman/cloud -o proto/beta.new.binpb
+	mv proto/beta.new.binpb proto/beta.binpb
 
 ## release: make the release TAG=v1.2.3 of this commit: build it twice here, upload
 ## a draft and push the tag; GitHub signs and publishes it

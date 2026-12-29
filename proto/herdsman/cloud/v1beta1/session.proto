@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package herdsman.cloud.v1beta1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// SessionService signs a person in on one computer. Nothing here has an operation_id:
+// a challenge and a renewal token work once, which does the same, and the answer to a
+// repeat would have to be stored although it holds tokens.
+service SessionService {
+  // BeginSignIn gives a challenge for one sign-in. It ends after 5 minutes.
+  rpc BeginSignIn(BeginSignInRequest) returns (BeginSignInResponse);
+  // Exchange takes the provider's ID token for a session. The token must have been
+  // fetched for this challenge and this Cloud: its nonce is the SHA-256 of these three
+  // lines, joined by line feeds and without one at the end, in base64url without
+  // padding: "herdsman cloud sign-in 1", the Cloud's address, the challenge.
+  rpc Exchange(ExchangeRequest) returns (ExchangeResponse);
+  // Renew takes a renewal token for new tokens. The end of the session stays. If the
+  // answer is lost, the person signs in again: a second use ends the session.
+  rpc Renew(RenewRequest) returns (RenewResponse);
+  // Extend takes a renewal token and a new ID token of the same person and client for
+  // new tokens and a new end. When the ID token is refused, the failure is
+  // proof_refused, and the renewal token stays good.
+  rpc Extend(ExtendRequest) returns (ExtendResponse);
+  // SignOut ends the session of this computer. It succeeds when there is none.
+  rpc SignOut(SignOutRequest) returns (SignOutResponse);
+  // WhoAmI says who is signed in.
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
+}
+
+message BeginSignInRequest {}
+
+message BeginSignInResponse {
+  string challenge = 1 [debug_redact = true];
+}
+
+message ExchangeRequest {
+  string challenge = 1 [debug_redact = true];
+  string id_token = 2 [debug_redact = true];
+  // Names the computer. It is a random id that the computer made for itself and keeps, of
+  // 22 to 64 letters, digits, hyphens and underscores. Usage from two computers adds up,
+  // and an operation_id belongs to one computer.
+  string computer_id = 3;
+}
+
+message ExchangeResponse {
+  Tokens tokens = 1;
+  Person person = 2;
+}
+
+message RenewRequest {
+  string renewal_token = 1 [debug_redact = true];
+}
+
+message RenewResponse {
+  Tokens tokens = 1;
+}
+
+message ExtendRequest {
+  string renewal_token = 1 [debug_redact = true];
+  string id_token = 2 [debug_redact = true];
+}
+
+message ExtendResponse {
+  Tokens tokens = 1;
+}
+
+// Tokens is what a computer keeps of a session, together with the address that it is for.
+// The times are the server's, in milliseconds since 1970. An answer without one of the
+// five, or with times out of order, is no answer: the computer keeps what it had.
+message Tokens {
+  // Goes with every call that needs a person, as "Authorization: Bearer".
+  string access_token = 1 [debug_redact = true];
+  int64 access_ends_at_ms = 2;
+  // Works once, and goes nowhere but to Renew, Extend and SignOut.
+  string renewal_token = 3 [debug_redact = true];
+  // When everything of this session ends: 24 hours after the provider last vouched for
+  // the person.
+  int64 session_ends_at_ms = 4;
+  // The server's time of this answer. The computer's clock can be another.
+  int64 server_time_ms = 5;
+}
+
+message SignOutRequest {
+  string renewal_token = 1 [debug_redact = true];
+}
+
+message SignOutResponse {}
+
+message WhoAmIRequest {}
+
+message WhoAmIResponse {
+  Person person = 1;
+  int64 session_ends_at_ms = 2;
+  // The server's time of this answer. The computer's clock can be another.
+  int64 server_time_ms = 3;
+}
+
+// Person is somebody who has signed in, or sent usage, at least once.
+message Person {
+  string id = 1;
+  // For people to read. It can change, and it is empty after a purge.
+  string email = 2 [debug_redact = true];
+  PersonState state = 3;
+  // Missing when the caller may not know it. Only the person and the Platform Admins may.
+  optional bool platform_admin = 4;
+}
+
+enum PersonState {
+  PERSON_STATE_UNSPECIFIED = 0;
+  PERSON_STATE_ACTIVE = 1;
+  // Refused until an admin takes them back.
+  PERSON_STATE_REMOVED = 2;
+}

@@ -2,6 +2,7 @@
 
 import { trimSlashes } from "./url";
 
+export * from "./reason";
 export * from "./stream";
 
 export const ErrorCodes = [
@@ -127,6 +128,8 @@ async function invoke(path: string, request: unknown, options: ClientOptions, ca
     body: JSON.stringify(request),
   };
   if (signals.length > 0) init.signal = AbortSignal.any(signals);
+  // The body of a sign-in holds tokens, and a redirect with 307 or 308 would take it along.
+  if (path.startsWith("/rpc/herdsman.cloud.")) init.redirect = "error";
 
   const send = options.fetch ?? ((input, sendInit) => fetch(input, sendInit));
   try {

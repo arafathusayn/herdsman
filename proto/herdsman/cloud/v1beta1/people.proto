@@ -1,0 +1,95 @@
+syntax = "proto3";
+
+package herdsman.cloud.v1beta1;
+
+import "herdsman/cloud/v1beta1/common.proto";
+import "herdsman/cloud/v1beta1/session.proto";
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// PeopleService has the people of the Cloud and what an admin does about them.
+service PeopleService {
+  // ListPeople gives the people that the caller may see, by their id.
+  rpc ListPeople(ListPeopleRequest) returns (ListPeopleResponse);
+  // GrantPlatformAdmin makes a person a Platform Admin.
+  rpc GrantPlatformAdmin(GrantPlatformAdminRequest) returns (GrantPlatformAdminResponse);
+  // RevokePlatformAdmin takes that role away. The last one keeps it.
+  rpc RevokePlatformAdmin(RevokePlatformAdminRequest) returns (RevokePlatformAdminResponse);
+  // EndAccess signs a person out everywhere. They may sign in again.
+  rpc EndAccess(EndAccessRequest) returns (EndAccessResponse);
+  // RemovePerson does the same, and refuses the person until TakeBackPerson. Their name
+  // and records stay.
+  rpc RemovePerson(RemovePersonRequest) returns (RemovePersonResponse);
+  // PurgePerson deletes the usage, the keys, the email and the texts of a person who was
+  // removed. Older backups still have them until those expire.
+  rpc PurgePerson(PurgePersonRequest) returns (PurgePersonResponse);
+  // TakeBackPerson lets a removed person sign in again. What was purged stays away.
+  rpc TakeBackPerson(TakeBackPersonRequest) returns (TakeBackPersonResponse);
+}
+
+message ListPeopleRequest {
+  // 0 is 100. The most is 500, and a larger number means that.
+  int32 page_size = 1;
+  // The next_page_token of the answer before, or empty.
+  string page_token = 2;
+}
+
+message ListPeopleResponse {
+  repeated Person people = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message GrantPlatformAdminRequest {
+  string operation_id = 1;
+  string person_id = 2;
+}
+
+message GrantPlatformAdminResponse {
+  Change change = 1;
+}
+
+message RevokePlatformAdminRequest {
+  string operation_id = 1;
+  string person_id = 2;
+}
+
+message RevokePlatformAdminResponse {
+  Change change = 1;
+}
+
+message EndAccessRequest {
+  string operation_id = 1;
+  string person_id = 2;
+}
+
+message EndAccessResponse {
+  Change change = 1;
+}
+
+message RemovePersonRequest {
+  string operation_id = 1;
+  string person_id = 2;
+}
+
+message RemovePersonResponse {
+  Change change = 1;
+}
+
+message PurgePersonRequest {
+  string operation_id = 1;
+  string person_id = 2;
+}
+
+message PurgePersonResponse {
+  Change change = 1;
+}
+
+message TakeBackPersonRequest {
+  string operation_id = 1;
+  string person_id = 2;
+}
+
+message TakeBackPersonResponse {
+  Change change = 1;
+}

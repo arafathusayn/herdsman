@@ -53,5 +53,6 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0048](0048-how-the-cloud-keeps-its-data.md) | How the Cloud keeps its data |
 | [0049](0049-how-people-sign-in-to-the-cloud.md) | How people sign in to the Cloud |
 | [0050](0050-what-counts-as-usage-in-the-cloud.md) | What counts as usage in the Cloud |
+| [0051](0051-the-contract-of-the-cloud.md) | The contract of the Cloud |
 | [0052](0052-where-the-keys-of-the-cloud-are.md) | Where the keys of the Cloud are |
 | [0053](0053-how-a-server-of-the-cloud-starts.md) | How a server of the Cloud starts, and who gets through |

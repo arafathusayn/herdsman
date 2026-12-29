@@ -1,0 +1,153 @@
+package cloud
+
+import (
+	"context"
+
+	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+)
+
+// Each method here notes first whose call it is. The next service is no embedded field, so
+// that a method which the contract gets is missing here until somebody writes it.
+
+type people struct {
+	next cloudv1beta1.PeopleService
+	*keeper
+}
+
+func (s *people) ListPeople(ctx context.Context, req *cloudv1beta1.ListPeopleRequest) (*cloudv1beta1.ListPeopleResponse, error) {
+	return s.next.ListPeople(s.enter(ctx), req)
+}
+
+func (s *people) GrantPlatformAdmin(ctx context.Context, req *cloudv1beta1.GrantPlatformAdminRequest) (*cloudv1beta1.GrantPlatformAdminResponse, error) {
+	return s.next.GrantPlatformAdmin(s.enter(ctx), req)
+}
+
+func (s *people) RevokePlatformAdmin(ctx context.Context, req *cloudv1beta1.RevokePlatformAdminRequest) (*cloudv1beta1.RevokePlatformAdminResponse, error) {
+	return s.next.RevokePlatformAdmin(s.enter(ctx), req)
+}
+
+func (s *people) EndAccess(ctx context.Context, req *cloudv1beta1.EndAccessRequest) (*cloudv1beta1.EndAccessResponse, error) {
+	return s.next.EndAccess(s.enter(ctx), req)
+}
+
+func (s *people) RemovePerson(ctx context.Context, req *cloudv1beta1.RemovePersonRequest) (*cloudv1beta1.RemovePersonResponse, error) {
+	return s.next.RemovePerson(s.enter(ctx), req)
+}
+
+func (s *people) PurgePerson(ctx context.Context, req *cloudv1beta1.PurgePersonRequest) (*cloudv1beta1.PurgePersonResponse, error) {
+	return s.next.PurgePerson(s.enter(ctx), req)
+}
+
+func (s *people) TakeBackPerson(ctx context.Context, req *cloudv1beta1.TakeBackPersonRequest) (*cloudv1beta1.TakeBackPersonResponse, error) {
+	return s.next.TakeBackPerson(s.enter(ctx), req)
+}
+
+type projects struct {
+	next cloudv1beta1.ProjectService
+	*keeper
+}
+
+func (s *projects) CreateProject(ctx context.Context, req *cloudv1beta1.CreateProjectRequest) (*cloudv1beta1.CreateProjectResponse, error) {
+	return s.next.CreateProject(s.enter(ctx), req)
+}
+
+func (s *projects) RenameProject(ctx context.Context, req *cloudv1beta1.RenameProjectRequest) (*cloudv1beta1.RenameProjectResponse, error) {
+	return s.next.RenameProject(s.enter(ctx), req)
+}
+
+func (s *projects) ListProjects(ctx context.Context, req *cloudv1beta1.ListProjectsRequest) (*cloudv1beta1.ListProjectsResponse, error) {
+	return s.next.ListProjects(s.enter(ctx), req)
+}
+
+func (s *projects) ListMembers(ctx context.Context, req *cloudv1beta1.ListMembersRequest) (*cloudv1beta1.ListMembersResponse, error) {
+	return s.next.ListMembers(s.enter(ctx), req)
+}
+
+func (s *projects) AddMember(ctx context.Context, req *cloudv1beta1.AddMemberRequest) (*cloudv1beta1.AddMemberResponse, error) {
+	return s.next.AddMember(s.enter(ctx), req)
+}
+
+func (s *projects) RemoveMember(ctx context.Context, req *cloudv1beta1.RemoveMemberRequest) (*cloudv1beta1.RemoveMemberResponse, error) {
+	return s.next.RemoveMember(s.enter(ctx), req)
+}
+
+func (s *projects) AppointProjectAdmin(ctx context.Context, req *cloudv1beta1.AppointProjectAdminRequest) (*cloudv1beta1.AppointProjectAdminResponse, error) {
+	return s.next.AppointProjectAdmin(s.enter(ctx), req)
+}
+
+func (s *projects) DismissProjectAdmin(ctx context.Context, req *cloudv1beta1.DismissProjectAdminRequest) (*cloudv1beta1.DismissProjectAdminResponse, error) {
+	return s.next.DismissProjectAdmin(s.enter(ctx), req)
+}
+
+func (s *projects) ListRepositories(ctx context.Context, req *cloudv1beta1.ListRepositoriesRequest) (*cloudv1beta1.ListRepositoriesResponse, error) {
+	return s.next.ListRepositories(s.enter(ctx), req)
+}
+
+func (s *projects) AddRepository(ctx context.Context, req *cloudv1beta1.AddRepositoryRequest) (*cloudv1beta1.AddRepositoryResponse, error) {
+	return s.next.AddRepository(s.enter(ctx), req)
+}
+
+func (s *projects) RemoveRepository(ctx context.Context, req *cloudv1beta1.RemoveRepositoryRequest) (*cloudv1beta1.RemoveRepositoryResponse, error) {
+	return s.next.RemoveRepository(s.enter(ctx), req)
+}
+
+func (s *projects) ListMyRepositories(ctx context.Context, req *cloudv1beta1.ListMyRepositoriesRequest) (*cloudv1beta1.ListMyRepositoriesResponse, error) {
+	return s.next.ListMyRepositories(s.enter(ctx), req)
+}
+
+type usage struct {
+	next cloudv1beta1.UsageService
+	*keeper
+}
+
+func (s *usage) ListPeopleUsage(ctx context.Context, req *cloudv1beta1.ListPeopleUsageRequest) (*cloudv1beta1.ListPeopleUsageResponse, error) {
+	return s.next.ListPeopleUsage(s.enter(ctx), req)
+}
+
+func (s *usage) ListProjectUsage(ctx context.Context, req *cloudv1beta1.ListProjectUsageRequest) (*cloudv1beta1.ListProjectUsageResponse, error) {
+	return s.next.ListProjectUsage(s.enter(ctx), req)
+}
+
+const (
+	// maxRequest is the most bytes of a request, and maxRecords the most records in one.
+	maxRequest = 1 << 20
+	maxRecords = 1000
+)
+
+// SendProjectRecords takes any number of records and sends them in as many requests as they
+// need. "All or none" is for one request: after an error, the first ones can be with the
+// Cloud already, and the answer does not say which. Send the same records again as the same
+// person on the same computer. Each still counts once.
+func (s *usage) SendProjectRecords(ctx context.Context, req *cloudv1beta1.SendProjectRecordsRequest) (*cloudv1beta1.SendProjectRecordsResponse, error) {
+	ctx = s.enter(ctx)
+	all := &cloudv1beta1.SendProjectRecordsResponse{}
+	for rest := req.GetRecords(); ; {
+		n := fitting(rest)
+		res, err := s.next.SendProjectRecords(ctx, &cloudv1beta1.SendProjectRecordsRequest{Records: rest[:n]})
+		if err != nil {
+			return nil, err
+		}
+		if len(res.GetVerdicts()) != n {
+			return nil, errAnswer
+		}
+		all.Verdicts = append(all.Verdicts, res.GetVerdicts()...)
+		if rest = rest[n:]; len(rest) == 0 {
+			return all, nil
+		}
+	}
+}
+
+// fitting is how many of the records go into one request. It is one at least: a record that
+// is too large by itself is for the Cloud to refuse.
+func fitting(records []*cloudv1beta1.ProjectRecord) int {
+	size := 0
+	for i, record := range records {
+		size += protowire.SizeTag(1) + protowire.SizeBytes(proto.Size(record))
+		if i == maxRecords || i > 0 && size > maxRequest {
+			return i
+		}
+	}
+	return len(records)
+}
