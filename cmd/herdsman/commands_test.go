@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -275,23 +276,33 @@ func TestApprovalGateThroughTheCommand(t *testing.T) {
 	}
 }
 
-// The waiters end on an interrupt; each run gets one SIGINT once its
-// signal context is set.
+// The waiters end on an interrupt. Each run gets one SIGINT once its state
+// folder is there, which it makes after its signal context.
 func TestWatchersEndOnInterrupt(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(dir, "none.sock"))
-	t.Setenv("HERDSMAN_STATE", filepath.Join(dir, "state"))
 	t.Setenv("HERDSMAN_REPORTS", filepath.Join(dir, "reports"))
 	t.Setenv("HERDSMAN_IMPLEMENTERS", "")
-	// PATH has no gh: the pull request watcher runs and reaches nothing.
 	t.Setenv("HERDSMAN_PRS", "1")
 	t.Setenv("HERDSMAN_REPO", "o/r")
-	t.Setenv("HERDSMAN_PR_STATE", filepath.Join(dir, "prs"))
+	t.Setenv("HERDSMAN_GH_ACCOUNT", "")
 	t.Setenv("POLL", "1")
-	t.Setenv("PATH", dir)
-	for _, args := range [][]string{{"watch", "implementers"}, {"watch", "reviewer"}, {"watch", "prs"}, {"wait"}} {
-		start := time.Now()
-		if out, errOut, code := callUntil(t, syscall.SIGINT, func() bool { return time.Since(start) >= 500*time.Millisecond }, args...); code != 0 {
+	// The watcher of pull requests looks for gh in the folders of this computer
+	// too, so the first one in PATH is a gh that reaches nothing.
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for i, args := range [][]string{{"watch", "implementers"}, {"watch", "reviewer"}, {"watch", "prs"}, {"wait"}} {
+		state := filepath.Join(dir, "state-"+strconv.Itoa(i))
+		t.Setenv("HERDSMAN_STATE", state)
+		t.Setenv("HERDSMAN_PR_STATE", state)
+		ready := func() bool { _, err := os.Stat(state); return err == nil }
+		if out, errOut, code := callUntil(t, syscall.SIGINT, ready, args...); code != 0 {
 			t.Errorf("%v: %d %q %q", args, code, out, errOut)
 		}
 	}
