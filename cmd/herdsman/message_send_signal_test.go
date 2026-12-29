@@ -72,7 +72,7 @@ func TestMessageSendSIGTERMRemovesStagedFile(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	err := cmd.Wait()
+	err := waitSignalled(t, cmd)
 	if code := cmd.ProcessState.ExitCode(); code != 128+int(syscall.SIGTERM) {
 		t.Errorf("exit %d (%v), want %d", code, err, 128+int(syscall.SIGTERM))
 	}

@@ -85,7 +85,7 @@ func TestMessageSignalRemovesItsStagedEnvelope(t *testing.T) {
 				t.Fatalf("%d staged files, want the send's and the other", n)
 			}
 			_ = cmd.Process.Signal(sig)
-			err := cmd.Wait()
+			err := waitSignalled(t, cmd)
 			if code := cmd.ProcessState.ExitCode(); code != 128+int(sig) {
 				t.Errorf("exit %d (%v), want %d", code, err, 128+int(sig))
 			}
@@ -110,7 +110,7 @@ func TestMessageSecondSignalEndsAtOnce(t *testing.T) {
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	time.Sleep(300 * time.Millisecond)
 	_ = cmd.Process.Signal(syscall.SIGINT)
-	_ = cmd.Wait()
+	_ = waitSignalled(t, cmd)
 	if st, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !st.Signaled() || st.Signal() != syscall.SIGINT {
 		t.Errorf("the send ended with %v, want the second signal", cmd.ProcessState)
 	}
@@ -156,7 +156,7 @@ func TestMessageSignalReleasesLocks(t *testing.T) {
 		t.Run(sig.String(), func(t *testing.T) {
 			cmd, lock := startCourier(t, nil, nil)
 			_ = cmd.Process.Signal(sig)
-			err := cmd.Wait()
+			err := waitSignalled(t, cmd)
 			if code := cmd.ProcessState.ExitCode(); code != 128+int(sig) {
 				t.Errorf("exit %d (%v), want %d", code, err, 128+int(sig))
 			}
@@ -177,7 +177,7 @@ func TestMessageKeepsItsLastWordsOnASignal(t *testing.T) {
 	cmd, _ := startCourier(t, &out, []string{secrets.RefsVariable + "=T=s/a", testLastWords + "=last words super",
 		"PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH")})
 	_ = cmd.Process.Signal(syscall.SIGTERM)
-	err := cmd.Wait()
+	err := waitSignalled(t, cmd)
 	if code := cmd.ProcessState.ExitCode(); code != 128+int(syscall.SIGTERM) {
 		t.Errorf("exit %d (%v)", code, err)
 	}

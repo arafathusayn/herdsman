@@ -283,20 +283,17 @@ func TestWatchersEndOnInterrupt(t *testing.T) {
 	t.Setenv("HERDSMAN_STATE", filepath.Join(dir, "state"))
 	t.Setenv("HERDSMAN_REPORTS", filepath.Join(dir, "reports"))
 	t.Setenv("HERDSMAN_IMPLEMENTERS", "")
-	t.Setenv("HERDSMAN_PRS", "")
+	// PATH has no gh: the pull request watcher runs and reaches nothing.
+	t.Setenv("HERDSMAN_PRS", "1")
+	t.Setenv("HERDSMAN_REPO", "o/r")
+	t.Setenv("HERDSMAN_PR_STATE", filepath.Join(dir, "prs"))
 	t.Setenv("POLL", "1")
 	t.Setenv("PATH", dir)
 	for _, args := range [][]string{{"watch", "implementers"}, {"watch", "reviewer"}, {"watch", "prs"}, {"wait"}} {
-		done := make(chan struct{})
-		go func() {
-			select {
-			case <-done:
-			case <-time.After(500 * time.Millisecond):
-				_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
-			}
-		}()
-		call(t, args...)
-		close(done)
+		start := time.Now()
+		if out, errOut, code := callUntil(t, syscall.SIGINT, func() bool { return time.Since(start) >= 500*time.Millisecond }, args...); code != 0 {
+			t.Errorf("%v: %d %q %q", args, code, out, errOut)
+		}
 	}
 }
 
