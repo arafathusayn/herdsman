@@ -262,6 +262,55 @@ func TestTheStopWaitsForARenewalOnlySoLong(t *testing.T) {
 	})
 }
 
+// failing is a store that takes a write back, and the first end after it.
+type failing struct {
+	*slow
+	ends int
+}
+
+func (f *failing) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	return f.slow.Write(ctx, func(ctx context.Context, tx people.Tx) error {
+		return errors.Join(fn(ctx, tx), people.ErrUnavailable)
+	})
+}
+
+func (f *failing) Restrict(ctx context.Context, fn func(context.Context, people.Tx) error) error {
+	if f.ends++; f.ends == 1 {
+		return people.ErrUnavailable
+	}
+	return f.Store.Restrict(ctx, fn)
+}
+
+// A renewal finds a stolen sign-in after the stop has begun, and cannot end it. The last try
+// of the stop has to know of it.
+func TestTheLastTryKnowsWhatARunningRenewalFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, _ := world(t)
+		used := w.SignIn("ann")
+		next, err := w.Renew(t.Context(), used.Renewal)
+		w.OK(err)
+		good := w.Fixture
+		on := good
+		store := &failing{slow: &slow{Store: on.Store, begun: make(chan struct{}, 1), goOn: make(chan struct{})}}
+		on.Store = store
+		w.Restart(on)
+		renewed, closed := make(chan error, 1), make(chan error, 1)
+		go func() { _, err := w.Renew(t.Context(), used.Renewal); renewed <- err }()
+		<-store.begun
+		go func() { closed <- w.Close() }()
+		synctest.Wait()
+		close(store.goOn)
+		if err := <-renewed; !errors.Is(err, people.ErrUnavailable) {
+			t.Errorf("the used token: %v", err)
+		}
+		w.OK(<-closed)
+		w.Restart(good)
+		if _, err := w.Authenticate(t.Context(), next.Access); people.ReasonOf(err) != people.NoToken || store.ends != 2 {
+			t.Errorf("after %d tries the stolen sign-in counts: %v", store.ends, err)
+		}
+	})
+}
+
 // bad is a store that cannot end one family.
 type bad struct {
 	people.Store
