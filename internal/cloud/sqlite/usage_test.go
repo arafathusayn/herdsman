@@ -547,6 +547,8 @@ func TestNothingIsKeptBehindARollbackOfSQLite(t *testing.T) {
 		"INSERT ON usage_report": func() error { return keep(reportOfLimit(hours(10))) },
 		"INSERT ON usage_entry":  put(other),
 		"UPDATE ON usage_entry":  put(grown),
+		"INSERT ON usage_room":   put(other),
+		"UPDATE ON usage_room":   func() error { return keep(reportOfLimit(hours(10))) },
 		"UPDATE ON installation": put(other),
 		"UPDATE ON clock_run":    begin,
 		"DELETE ON clock_run":    begin,
@@ -581,18 +583,18 @@ func TestAPurgeTakesTheUsageOfOnePerson(t *testing.T) {
 		_, err := usage.NewReports(u.s.Usage()).Keep(t.Context(), person, []usage.Report{reportOfTokens(hours(9), 5), reportOfLimit(hours(9)), reportOfLimit(hours(33))})
 		must(t, err)
 	}
-	rows := func(person string) (n [3]int64) {
+	rows := func(person string) (n [4]int64) {
 		t.Helper()
-		for i, table := range []string{"usage_report", "usage_seen", "usage_entry"} {
+		for i, table := range []string{"usage_report", "usage_seen", "usage_entry", "usage_room"} {
 			must(t, u.s.w.Query("SELECT count(*) FROM "+table+" WHERE person = ?", []any{person}, func(r sqlitefile.Row) error { n[i] = r.Int64(0); return nil }))
 		}
 		return n
 	}
-	if want := [3]int64{2, 3, 1}; rows("ann") != want || rows("bob") != want {
+	if want := [4]int64{2, 3, 1, 1}; rows("ann") != want || rows("bob") != want {
 		t.Fatalf("before: %v and %v", rows("ann"), rows("bob"))
 	}
 	must(t, u.s.write(t.Context(), true, func(tx changeTx) error { _, err := tx.Purge("ann"); return err }))
-	if rows("ann") != [3]int64{} || rows("bob") != [3]int64{2, 3, 1} {
+	if rows("ann") != [4]int64{} || rows("bob") != [4]int64{2, 3, 1, 1} {
 		t.Errorf("after: %v and %v", rows("ann"), rows("bob"))
 	}
 	must(t, u.s.Close())
@@ -717,7 +719,7 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 		"qReportByID": qReportByID, "qReportsByDay": qReportsByDay, "qReportsOf": qReportsOf, "qNumberOfReport": qNumberOfReport,
 		"qSaveReport": qSaveReport, "qForgetSeen": qForgetSeen, "qSaveSeen": qSaveSeen, "qEntryOf": qEntryOf,
 		"qEntriesByDay": qEntriesByDay, "qEntriesByPerson": qEntriesByPerson, "qEntriesByProject": qEntriesByProject, "qEntriesByBoth": qEntriesByBoth, "qSaveEntry": qSaveEntry,
-		"qInterval": qInterval, "qLatest": qLatest, "qSetLatest": qSetLatest, "qClock": qClock, "qRun": qRun, "qEndRun": qEndRun, "qDropRun": qDropRun,
+		"qRoomOf": qRoomOf, "qRooms": qRooms, "qMoreRoom": qMoreRoom, "qInterval": qInterval, "qLatest": qLatest, "qSetLatest": qSetLatest, "qClock": qClock, "qRun": qRun, "qEndRun": qEndRun, "qDropRun": qDropRun,
 		"qForgetRuns": qForgetRuns, "qBeginRun": qBeginRun,
 	}
 	source, err := os.ReadFile("usage.go")
@@ -756,6 +758,9 @@ func TestEveryQuestionAboutUsageHasAnIndex(t *testing.T) {
 			plan += step + "\n"
 			if strings.HasPrefix(step, "SCAN json_each") {
 				return nil // the short list that the statement brings
+			}
+			if name == "qRooms" && step == "SCAN usage_room" {
+				return nil // An admin sees everybody: one small row for each person.
 			}
 			if strings.Contains(step, "SCAN") || strings.Contains(step, "TEMP B-TREE") || strings.Contains(step, "AUTOMATIC") {
 				t.Errorf("%s: %s", name, step)
