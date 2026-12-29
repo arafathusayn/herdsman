@@ -58,19 +58,35 @@ var serverPackages = []string{
 	"internal/notice",
 	"internal/checkpoint/oncore",
 	"internal/usage",
+	"internal/usage/attach",
 	"internal/usage/outbox",
 	"internal/usage/receiver",
+	"internal/usage/send",
+	"internal/usage/send/otlphttp",
+	"internal/usage/send/storequeue",
+	"internal/usage/toolfiles",
 	"internal/usage/tools",
+	"internal/sqlitefile",
+	"internal/cloud/sqlite",
+	"internal/cloud/guard",
+	"internal/cloud/installation",
+	"internal/cloud/server",
+	"internal/cloud/decision",
+	"internal/cloud/directory",
+	"internal/cloud/surface/rpc",
+	"internal/cloud/surface/web",
+	"internal/cloudlink",
 }
 
 // serverPackagesPin holds the number of entries in serverPackages, not their
 // names: raise it when the list grows, never lower it. A same-size swap shows
 // only in the diff of the list.
-const serverPackagesPin = 34
+const serverPackagesPin = 49
 
 // wiringFiles run the daemon in-process, so they stay allowed.
 var wiringFiles = []string{
 	"cmd/herdsman/main.go",
+	"cmd/herdsman/cmd_cloud.go", // runs the Cloud in-process
 	"cmd/herdsman/cmd_daemon.go",
 	"cmd/herdsman/cmd_launch.go", // internal process wrapper and TUI attachment helper, not an RPC client
 	"cmd/herdsman/cmd_web.go",
@@ -514,9 +530,14 @@ func TestImportGuard(t *testing.T) {
 	}
 }
 
-// xSysViolations lists the Go files under root that import xSysModule from a
-// package outside the allowed directories.
+// xSysViolations is importedOutside for xSysModule.
 func xSysViolations(root string, allowed []string) ([]string, error) {
+	return importedOutside(root, xSysModule, allowed)
+}
+
+// importedOutside lists the Go files under root that import module from a
+// package outside the allowed directories.
+func importedOutside(root, module string, allowed []string) ([]string, error) {
 	var bad []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -546,7 +567,7 @@ func xSysViolations(root string, allowed []string) ([]string, error) {
 			return err
 		}
 		for _, imported := range imports {
-			if (imported == xSysModule || strings.HasPrefix(imported, xSysModule+"/")) && !slices.Contains(allowed, path.Dir(file)) {
+			if (imported == module || strings.HasPrefix(imported, module+"/")) && !slices.Contains(allowed, path.Dir(file)) {
 				bad = append(bad, file)
 				break
 			}

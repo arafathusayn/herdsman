@@ -104,6 +104,206 @@
       ]
     },
     {
+      "name": "auth",
+      "summary": "Set up usage reporting and sign in with a work account.",
+      "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]\n       herdsman auth login [--org <name>] [--client-file <path>]\n       herdsman auth status [--json]\n       herdsman auth logout [--org <name>]\n\nSigns you in with your work account, for an organisation that wants to see how\nherdsman is used. There can be more than one, each with its own sign-in.\nEverything else in herdsman works without it.\n\n  setup   sets up usage reporting in one line and signs you in\n  login   signs you in again, with the settings that are there\n  status  says who is signed in\n  logout  signs you out and deletes the reports that wait to be sent\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status: a sign-in is missing\n  2  bad usage\n",
+      "usage": [
+        "herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> --company-accounts <a,b> [options]",
+        "herdsman auth login [--org <name>] [--client-file <path>]",
+        "herdsman auth status [--json]",
+        "herdsman auth logout [--org <name>]"
+      ],
+      "flags": [
+        {
+          "name": "--client-file",
+          "valueName": "path"
+        },
+        {
+          "name": "--client-id",
+          "valueName": "id"
+        },
+        {
+          "name": "--company-accounts",
+          "valueName": "a,b"
+        },
+        {
+          "name": "--domain",
+          "valueName": "domain"
+        },
+        {
+          "name": "--endpoint",
+          "valueName": "url"
+        },
+        {
+          "name": "--json"
+        },
+        {
+          "name": "--org",
+          "valueName": "name"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For status: a sign-in is missing"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "login",
+          "help": "usage: herdsman auth login [--org <name>] [--client-file <path>]\n\nOpens your browser at the provider that the settings name, and waits until you\nhave signed in, for five minutes at most. --client-file names the client's file\nfrom the provider's console, for a provider that demands the client's secret.\nWithout it you are asked for the secret, and only then. --org says which\norganisation, when the settings have more than one.\n\nexit codes:\n  0  signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth login [--org <name>] [--client-file <path>]"
+          ],
+          "flags": [
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "logout",
+          "help": "usage: herdsman auth logout [--org <name>]\n\nSigns you out on this machine and at the provider, and deletes the reports that\nwait to be sent to that organisation. --org says which one, when there is more\nthan one.\n\nexit codes:\n  0  signed out\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth logout [--org <name>]"
+          ],
+          "flags": [
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed out"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "setup",
+          "help": "usage: herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]\n\nSets up usage reporting in one line, and signs you in with your work account:\n\n  herdsman auth setup --domain example.org --client-id 123.apps.example \\\n    --endpoint https://otel.example.org --company-accounts claude:<organisation id>\n\nA required option that is missing is asked for at the terminal. Then the whole\nline is printed, so that others can use the same one.\n\nRun it once for each organisation that you report to. Each has its own addresses,\naccounts and sign-in, and none gets anything of another one's accounts.\n\nrequired:\n  --domain <domain>          the domain of the work accounts that can sign in\n  --client-id <id>           the id of herdsman's client at the sign-in provider. With\n                             Google, give the client the audience Internal: External\n                             lets others sign in too, and is only for a trial\n  --endpoint <a,b>           the addresses that receive the reports; each gets all of them\n  --company-accounts <a,b>   the organisation's accounts, as claude:<organisation id>,\n                             or none. Only these report how much of a limit is used.\n                             The id is orgId in: claude auth status --json\n\noptions:\n  --org <name>               a short name for the organisation in the settings (default:\n                             from the domain, such as example-org). It is needed when\n                             the domain gives none, or one that another domain has\n  --client-file <path>       the client's file from the provider's console, in place of\n                             --client-id. Its secret goes only to the system's keychain\n  --services <a,b>           the tools to report (default claude,codex,antigravity)\n  --issuer <url>             the sign-in provider (default https://accounts.google.com)\n  --domain-claim <name>      the claim that has the domain, for another provider than Google\n\nAn option with a list can also be given more than once.\n\nNo option takes a secret. When the provider demands one, it is read from\n--client-file, or you are asked for it.\n\nexit codes:\n  0  set up and signed in\n  1  it did not work; the message says why\n  2  bad usage, or a required option is missing and there is no terminal\n",
+          "usage": [
+            "herdsman auth setup --domain <domain> --client-id <id> --endpoint <url> [options]"
+          ],
+          "flags": [
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--client-id",
+              "valueName": "id"
+            },
+            {
+              "name": "--company-accounts",
+              "valueName": "a,b"
+            },
+            {
+              "name": "--domain",
+              "valueName": "domain"
+            },
+            {
+              "name": "--domain-claim",
+              "valueName": "name"
+            },
+            {
+              "name": "--endpoint",
+              "valueName": "url"
+            },
+            {
+              "name": "--issuer",
+              "valueName": "url"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            },
+            {
+              "name": "--services",
+              "valueName": "a,b",
+              "defaultValue": "claude,codex,antigravity"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "set up and signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage, or a required option is missing and there is no terminal"
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "help": "usage: herdsman auth status [--json]\n\nSays who is signed in, for each organisation.\n\nexit codes:\n  0  somebody is signed in for every organisation\n  1  a sign-in is missing or has ended, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman auth status [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "somebody is signed in for every organisation"
+            },
+            {
+              "code": "1",
+              "meaning": "a sign-in is missing or has ended, or the daemon is not running"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "checkpointer",
       "summary": "Checkpoint the orchestrator's memory and compact it: TARGET=<pane> checkpointer [--once|--probe] | checkpointer guard <name> <pane>.",
       "help": "usage: TARGET=<pane> herdsman checkpointer [--once|--probe [--json]]\n       herdsman checkpointer guard <orchestrator-name> <pane>\n\nSettings (environment): TARGET (required), INTERVAL=900 (seconds, or with\nan s, m, h or d suffix), LIMIT=250000, LOG=$TMPDIR/checkpointer.log,\nCOMPACT=/compact, PROMPT, TRANSCRIPT, CODEX_HOME; adjutant mode:\nHERDSMAN_ORCHESTRATOR, HERDSMAN_INBOX, HERDSMAN_PREFLIGHT, LOCK_WAIT=6.\n\nWith --json, --probe prints one object: {\"why\",\"hint\",\"file\",\"context\"}\n(context: the tokens read, or null).\n\nWatchdog: HERDSMAN_WATCHDOG=warn (default), exit (exit 76 after a sustained breach) or off; any other value is an exit 2 setting error before work. No budgets are committed yet, so nothing is reported. HERDSMAN_WATCHDOG_DEBUG=1 logs a missing budget. Flags appear in herdsman status under == watchdog and in wait as HEALTH events. Flags live under HERDSMAN_WATCHDOG_DIR, else (daemon run) <private home>/watchdog, else $HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private, with /watchdog appended. With daemon run --private-home <dir>, give status and wait the same HERDSMAN_PRIVATE_HOME, or set HERDSMAN_WATCHDOG_DIR for all of them.\n\nExit codes:\n  0  --probe printed; --once sent its checkpoint (and compact when due); guard OK\n  1  --once: no transcript, an input not sent, or a wait that failed\n  2  usage, a bad setting, or a guard refusal\n  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (loop mode)\n  129 ended by SIGHUP\n  130 ended by SIGINT\n  143 ended by SIGTERM\n",
@@ -247,6 +447,755 @@
         {
           "code": "2",
           "meaning": "bad usage, or no terminal to ask on"
+        }
+      ]
+    },
+    {
+      "name": "cloud",
+      "summary": "Sign in to a Herdsman Cloud, or run one (beta).",
+      "help": "usage: herdsman cloud init --folder <folder> [options]\n       herdsman cloud serve --folder <folder> [options]\n       herdsman cloud backup --folder <folder> --out <new file> [options]\n       herdsman cloud restore --from <file> --folder <new folder> --admin <email> [options]\n       herdsman cloud open --folder <folder> [options]\n       herdsman cloud export --folder <folder> --out <new file> [options]\n\nSets up and runs a server of Herdsman Cloud for one organisation. This is a\nbeta: it can change between minor releases. People can sign in with Google, and\nan admin can look after them with herdsman cloud people. It has projects, with\ntheir people and repositories, and takes usage reports. To see usage there is no\ncommand so far, only the Go SDK. Nothing else in herdsman starts it or needs it.\n\n  init     makes an installation in an empty folder\n  serve    runs the server until it is stopped\n  backup   writes an encrypted copy of an installation into a new file\n  restore  makes an installation from such a copy, in a new folder\n  export   writes the definitions of an installation into a new file\n\nexit codes:\n  0  done, or stopped\n  1  it did not work; the message says why\n  2  bad usage\n\nusage: herdsman cloud login --url <url> [--client-file <path>]\n       herdsman cloud whoami [--json]\n       herdsman cloud logout\n\nSigns you in to the Herdsman Cloud of your organisation. This is a beta: it can\nchange between minor releases. The daemon keeps the sign-in in the keychain of\nthe system. Until you sign in it opens no connection to a Cloud, and everything\nelse in herdsman works without one.\n\n  login   signs you in with your work account at Google\n  whoami  says who is signed in, where, and until when\n  logout  signs you out\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For whoami: nobody is signed in\n  2  bad usage\n\nusage: herdsman cloud ai-tools [--json]\n       herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]\n       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]\n\nLists the AI tools that are registered at the Cloud that you are signed in to,\nand registers or removes one (beta). Only an admin of the Cloud may do this. A\nregistered tool reads nothing by itself: each person has to let it in, in a\nbrowser. That works only when the Cloud runs with --mcp.\n\n  (none)  lists the tools with their ids and addresses\n  add     registers a tool. Its id is the client id that you give to the tool.\n          It has no secret\n  remove  ends a tool for everybody, with every access that people gave it. A\n          tool that you add again has a new id, and people have to allow it anew.\n          id:<id> always means that id, and needs no list. So it also works when\n          the disk of the Cloud is full\n\nA name has at most 100 bytes and no space at its ends. People see it when the\ntool asks them, and no two tools can have the same.\n\n  --redirect <address>\n      where a browser goes back to the tool, as the maker of the tool names it.\n      Give it once for each address, up to 10 times. It is one of these:\n        https://<host>/<path>\n        http://127.0.0.1/<path>          any port is good then\n        http://localhost:<port>/<path>   only this port\n      <host> is a name in small letters or an IPv4 address, and can have a port.\n      IPv6 addresses are not taken. The address has at most 500 bytes and a path,\n      and no user name and no part after #. The Cloud compares every letter of it\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n\nusage: herdsman cloud members --project <name|id> [--json]\n       herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]\n\nLists the people in a project of the Cloud that you are signed in to, and\nchanges who is in it (beta). The Cloud decides what you may see and do: its\nadmins may do all of this, and an admin of the project may add and remove.\n\n  (none)         lists the people of the project whom you may see\n  add            puts a person into the project, as a member and not as an admin\n  remove         takes a person out of the project. They keep their sign-ins and\n                 their other projects. An admin of the project has to be\n                 dismissed first\n  make-admin     makes a member an admin of this project, and of no other\n  dismiss-admin  takes that away. They stay a member\n\nThe Cloud has to know a person before you can add them, from a sign-in or a\nusage report. Name them by the email or by the id; id:<id> always means that\nid. An admin of a project may not see people outside it; then add takes only\nthe id, which an admin of the Cloud can give you.\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n\nusage: herdsman cloud people [--json]\n       herdsman cloud people end-access <email|id> [--operation <order>] [--json]\n       herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]\n       herdsman cloud people take-back <email|id> [--operation <order>] [--json]\n       herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]\n       herdsman cloud people make-admin <email|id> [--operation <order>] [--json]\n       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]\n\nLists the people of the Cloud that you are signed in to, and changes what they\nmay do there (beta). The Cloud decides what you may see and do; the changes are\nfor its admins.\n\n  (none)         lists the people whom you may see, and who is an admin where\n                 the Cloud tells you\n  end-access     ends every sign-in that the person has now, on all computers.\n                 They are not locked out: they can sign in again at once\n  remove         ends every sign-in too, and the person cannot sign in again\n                 until take-back. They are taken out of all projects and lose\n                 every admin role for good. Their name and records stay\n  take-back      lets a removed person sign in again. Their projects and admin\n                 roles have to be given again, and nothing comes back that was\n                 purged\n  purge          deletes the usage, the keys, the email and the texts of a\n                 person who was removed. Nobody can bring them back. Older\n                 backups have them until somebody deletes those\n  make-admin     makes the person an admin of the whole Cloud\n  dismiss-admin  takes that away. They keep their sign-ins, and the last admin\n                 has to stay\n\nName a person by the email or by the id from the list. An email that fits nobody\nor several people is refused. id:<id> always means that id. purge always asks\nyou at the terminal first. remove and dismiss-admin do that when they are about\nyourself, because then only another admin can undo them.\n\n  --yes\n      answers that question, for scripts\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work, or you did not say yes; the message says why\n  2  bad usage\n\nusage: herdsman cloud projects [--json]\n       herdsman cloud projects create <name> [--operation <order>] [--json]\n       herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]\n\nLists the projects of the Cloud that you are signed in to, and makes or renames\none (beta). They are not the projects of herdsman project, which are on this\ncomputer. The Cloud decides what you may see and do; the changes are for its\nadmins.\n\n  (none)  lists the projects that you may see, and what you are in each\n  create  makes a project without members or repositories. It does not make you\n          a member. No command deletes a project\n  rename  gives a project another name. Its id, people and repositories stay\n\nName a project by its exact name or by the id from the list. A name that is also\nthe id of another project is refused, and id:<id> always means that id. Two\nprojects cannot have one name, also when you cannot see the other. A name has at\nmost 200 bytes and no space at its ends.\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n\nusage: herdsman cloud repositories [--project <name|id>] [--json]\n       herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]\n\nLists the repositories that belong to projects of the Cloud that you are signed\nin to, and changes which do (beta). The Cloud decides what you may see and do;\nthe changes are for its admins and for those of the project.\n\n  (none)  lists the repositories of the project, or without --project those of\n          every project that you are a member of\n  add     links a repository to the project. A repository can be in several\n  remove  ends that link. Usage from before stays with the project, and the\n          repository itself is not touched\n\nGive an address as Git has it: https://host/path, ssh://git@host/path or\ngit@host:path. The Cloud gets only the host and the path, and no name, password\nor port. Write out a short name from your ssh settings as the host that it stands\nfor. remove also takes the address or the id from the list, and id:<id> always\nmeans that id.\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n",
+      "usage": [
+        "herdsman cloud init --folder <folder> [options]",
+        "herdsman cloud serve --folder <folder> [options]",
+        "herdsman cloud backup --folder <folder> --out <new file> [options]",
+        "herdsman cloud restore --from <file> --folder <new folder> --admin <email> [options]",
+        "herdsman cloud open --folder <folder> [options]",
+        "herdsman cloud export --folder <folder> --out <new file> [options]",
+        "herdsman cloud login --url <url> [--client-file <path>]",
+        "herdsman cloud whoami [--json]",
+        "herdsman cloud logout",
+        "herdsman cloud ai-tools [--json]",
+        "herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]",
+        "herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]",
+        "herdsman cloud members --project <name|id> [--json]",
+        "herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]",
+        "herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]",
+        "herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]",
+        "herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]",
+        "herdsman cloud people [--json]",
+        "herdsman cloud people end-access <email|id> [--operation <order>] [--json]",
+        "herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]",
+        "herdsman cloud people take-back <email|id> [--operation <order>] [--json]",
+        "herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]",
+        "herdsman cloud people make-admin <email|id> [--operation <order>] [--json]",
+        "herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]",
+        "herdsman cloud projects [--json]",
+        "herdsman cloud projects create <name> [--operation <order>] [--json]",
+        "herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]",
+        "herdsman cloud repositories [--project <name|id>] [--json]",
+        "herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]",
+        "herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]"
+      ],
+      "positionals": [
+        {
+          "name": "name"
+        },
+        {
+          "name": "name|id"
+        },
+        {
+          "name": "email|id"
+        },
+        {
+          "name": "new name"
+        },
+        {
+          "name": "url"
+        },
+        {
+          "name": "url|id"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--admin",
+          "valueName": "email"
+        },
+        {
+          "name": "--client-file",
+          "valueName": "path"
+        },
+        {
+          "name": "--folder",
+          "valueName": "folder"
+        },
+        {
+          "name": "--from",
+          "valueName": "file"
+        },
+        {
+          "name": "--json"
+        },
+        {
+          "name": "--operation",
+          "valueName": "order"
+        },
+        {
+          "name": "--out",
+          "valueName": "new file"
+        },
+        {
+          "name": "--project",
+          "valueName": "name|id"
+        },
+        {
+          "name": "--redirect",
+          "valueName": "address"
+        },
+        {
+          "name": "--url",
+          "valueName": "url"
+        },
+        {
+          "name": "--yes"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done, or stopped"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        },
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For whoami: nobody is signed in"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        },
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        },
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        },
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work, or you did not say yes; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        },
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        },
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "ai-tools",
+          "help": "usage: herdsman cloud ai-tools [--json]\n       herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]\n       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]\n\nLists the AI tools that are registered at the Cloud that you are signed in to,\nand registers or removes one (beta). Only an admin of the Cloud may do this. A\nregistered tool reads nothing by itself: each person has to let it in, in a\nbrowser. That works only when the Cloud runs with --mcp.\n\n  (none)  lists the tools with their ids and addresses\n  add     registers a tool. Its id is the client id that you give to the tool.\n          It has no secret\n  remove  ends a tool for everybody, with every access that people gave it. A\n          tool that you add again has a new id, and people have to allow it anew.\n          id:<id> always means that id, and needs no list. So it also works when\n          the disk of the Cloud is full\n\nA name has at most 100 bytes and no space at its ends. People see it when the\ntool asks them, and no two tools can have the same.\n\n  --redirect <address>\n      where a browser goes back to the tool, as the maker of the tool names it.\n      Give it once for each address, up to 10 times. It is one of these:\n        https://<host>/<path>\n        http://127.0.0.1/<path>          any port is good then\n        http://localhost:<port>/<path>   only this port\n      <host> is a name in small letters or an IPv4 address, and can have a port.\n      IPv6 addresses are not taken. The address has at most 500 bytes and a path,\n      and no user name and no part after #. The Cloud compares every letter of it\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud ai-tools [--json]",
+            "herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]",
+            "herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]"
+          ],
+          "positionals": [
+            {
+              "name": "name"
+            },
+            {
+              "name": "name|id"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--operation",
+              "valueName": "order"
+            },
+            {
+              "name": "--redirect",
+              "valueName": "address"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "backup",
+          "help": "usage: herdsman cloud backup --folder <folder> --backup-key-file <path> --out <new file>\n\nWrites a copy of an installation (beta) into one new file, encrypted. It has the\npeople, their roles, the projects, the usage and the settings. No sign-in and no\nother secret is in it. The server can run meanwhile: the copy has the state of\none moment. Run it on the computer of the server, as the same user.\n\nWhile it works, the copy lies without encryption in a private folder for\ntemporary files (TMPDIR). It is removed at the end, also after an error. If the\nprogram was killed, the next backup removes it. The disk of that folder needs\nroom for twice the data and 128 MiB more, and the disk of the new file for the\ndata and 128 MiB more. When it is one disk, the first amount is enough.\n\nEach backup looks for room only for itself. So a second one of the same\ninstallation is refused while one works. On disks that they share, do not run\nthe backups of two installations, or a backup and a restore, at the same time.\n\nThere has to be an admin of the whole Cloud, or nobody could put the backup\nback. So the first admin has to sign in once before the first backup.\n\nA backup is tried only by a restore. Keep the last good one until\nherdsman cloud restore has worked with the new one.\n\nA backup keeps what it has: whoever is purged later is still in it. Delete old\nbackups, for example after 30 days. herdsman does not do that.\n\n  --folder <folder>\n      folder of the installation\n  --backup-key-file <path>\n      private file (chmod 600) with the key for backups. It has to lie outside\n      the folder of the installation. openssl rand -base64 32 makes a key. Do\n      not use the receipt key. Without this key nobody can read the backup\n  --out <new file>\n      where to write. It has to lie outside the folder of the installation, and\n      nothing with this name may be there. Only you can read the new file\n\nexit codes:\n  0  the backup is written\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud backup --folder <folder> --backup-key-file <path> --out <new file>"
+          ],
+          "flags": [
+            {
+              "name": "--backup-key-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--out",
+              "valueName": "new file"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the backup is written"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "export",
+          "help": "usage: herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>\n\nWrites the definitions of an installation (beta) as JSON: its projects, its\nrepositories and the links between them. They name no people and hold no\nsecrets. They are for a person who has to set up a new installation by hand:\nno command reads them, so this is not a backup. For that there is\nherdsman cloud backup.\n\nIt cannot run beside a server, because one process at a time can use an\ninstallation. Stop herdsman cloud serve first, and start it again afterwards.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --out <new file>\n      where to write. It has to lie outside the folder of the installation, and\n      nothing with this name may be there. Only you can read the new file\n\nexit codes:\n  0  the file is written\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>"
+          ],
+          "flags": [
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--out",
+              "valueName": "new file"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the file is written"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "init",
+          "help": "usage: herdsman cloud init --folder <folder> --receipt-key-file <path> [options]\n\nMakes an installation of Herdsman Cloud (beta) in a folder that is empty or not\nthere yet. At a terminal it asks for what is missing. If it was stopped, run it\nagain. It starts nothing and installs no service.\n\n  --folder <folder>\n      folder of the installation. One that is there already has to belong to\n      you and be closed to everybody else. If others use it, and on a volume,\n      name a new folder in it. Only people you trust may be able to replace a\n      folder above it, or what a link in its path points to\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --url <url>\n      public address of the Cloud, like https://cloud.example.com\n  --client-id <id>\n      your own OAuth client at Google, of the type Desktop app. Do not give its\n      secret: it is not needed here\n  --domain <domain>\n      primary domain of your Google Workspace. Only its accounts can sign in\n  --first-admin <email>\n      who becomes an admin at their first sign-in\n\nNothing makes a backup by itself. When the disk with the folder is lost, only a\nfile of herdsman cloud backup that lies elsewhere brings the installation back.\nKeep the receipt key: without it neither the installation nor a backup of it can\nbe opened.\n\nexit codes:\n  0  the installation is made\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud init --folder <folder> --receipt-key-file <path> [options]"
+          ],
+          "flags": [
+            {
+              "name": "--client-id",
+              "valueName": "id"
+            },
+            {
+              "name": "--domain",
+              "valueName": "domain"
+            },
+            {
+              "name": "--first-admin",
+              "valueName": "email"
+            },
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--url",
+              "valueName": "url"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the installation is made"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "login",
+          "help": "usage: herdsman cloud login --url <url> [--client-file <path>]\n\nSigns you in to a Herdsman Cloud (beta). Your browser opens at Google, and the\ncommand waits until you have signed in, for five minutes at most. If somebody\nelse is signed in on this computer, or a sign-out is not finished, use herdsman\ncloud logout first.\n\nThe sign-in ends 24 hours after Google last vouched for you. While this computer\nis awake, the daemon asks Google again before that. Otherwise you sign in again.\nA computer is signed in to one Cloud at a time.\n\n  --url <url>\n      the Cloud's address, like https://cloud.example.com\n  --client-file <path>\n      the client's file from Google's console. You need it only when Google\n      demands the client's secret and the Cloud does not give it. Its secret, or\n      your answer when it has none, is then used in place of the Cloud's. Without\n      the file you are asked for the secret only when the Cloud gives none\n\nexit codes:\n  0  signed in\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud login --url <url> [--client-file <path>]"
+          ],
+          "flags": [
+            {
+              "name": "--client-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--url",
+              "valueName": "url"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "logout",
+          "help": "usage: herdsman cloud logout\n\nDeletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.\nIf the Cloud cannot be reached, the daemon tries that again. The Cloud ends the\nsession by itself 24 hours after Google last vouched for you. What is needed to\ntell it, and nothing else, stays in the keychain, once that has taken the change,\nuntil the daemon has cleaned up. The sign-in for usage reports is another one\nand stays; see herdsman auth.\n\nexit codes:\n  0  signed out here, or nobody was signed in. The Cloud may still have to be\n     told; the message says so\n  1  it did not work, or the keychain can still have the whole sign-in. The\n     message says which, and whether the sign-in can come back\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud logout"
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "signed out here, or nobody was signed in. The Cloud may still have to be told; the message says so"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work, or the keychain can still have the whole sign-in. The message says which, and whether the sign-in can come back"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "members",
+          "help": "usage: herdsman cloud members --project <name|id> [--json]\n       herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]\n\nLists the people in a project of the Cloud that you are signed in to, and\nchanges who is in it (beta). The Cloud decides what you may see and do: its\nadmins may do all of this, and an admin of the project may add and remove.\n\n  (none)         lists the people of the project whom you may see\n  add            puts a person into the project, as a member and not as an admin\n  remove         takes a person out of the project. They keep their sign-ins and\n                 their other projects. An admin of the project has to be\n                 dismissed first\n  make-admin     makes a member an admin of this project, and of no other\n  dismiss-admin  takes that away. They stay a member\n\nThe Cloud has to know a person before you can add them, from a sign-in or a\nusage report. Name them by the email or by the id; id:<id> always means that\nid. An admin of a project may not see people outside it; then add takes only\nthe id, which an admin of the Cloud can give you.\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud members --project <name|id> [--json]",
+            "herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]",
+            "herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]",
+            "herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]",
+            "herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]"
+          ],
+          "positionals": [
+            {
+              "name": "email|id"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--operation",
+              "valueName": "order"
+            },
+            {
+              "name": "--project",
+              "valueName": "name|id"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "open",
+          "help": "usage: herdsman cloud open --folder <folder> --receipt-key-file <path>\n\nOpens an installation (beta) that herdsman cloud restore has made, so that\neverybody can sign in again. Do this when each removal, purge and change of a\nrole that came after the backup is repeated. Nothing can check that for you.\n\nIt cannot run beside a server. Stop herdsman cloud serve first, and start it\nagain afterwards. An installation that is open stays as it is.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n\nexit codes:\n  0  the installation is open\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud open --folder <folder> --receipt-key-file <path>"
+          ],
+          "flags": [
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the installation is open"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "people",
+          "help": "usage: herdsman cloud people [--json]\n       herdsman cloud people end-access <email|id> [--operation <order>] [--json]\n       herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]\n       herdsman cloud people take-back <email|id> [--operation <order>] [--json]\n       herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]\n       herdsman cloud people make-admin <email|id> [--operation <order>] [--json]\n       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]\n\nLists the people of the Cloud that you are signed in to, and changes what they\nmay do there (beta). The Cloud decides what you may see and do; the changes are\nfor its admins.\n\n  (none)         lists the people whom you may see, and who is an admin where\n                 the Cloud tells you\n  end-access     ends every sign-in that the person has now, on all computers.\n                 They are not locked out: they can sign in again at once\n  remove         ends every sign-in too, and the person cannot sign in again\n                 until take-back. They are taken out of all projects and lose\n                 every admin role for good. Their name and records stay\n  take-back      lets a removed person sign in again. Their projects and admin\n                 roles have to be given again, and nothing comes back that was\n                 purged\n  purge          deletes the usage, the keys, the email and the texts of a\n                 person who was removed. Nobody can bring them back. Older\n                 backups have them until somebody deletes those\n  make-admin     makes the person an admin of the whole Cloud\n  dismiss-admin  takes that away. They keep their sign-ins, and the last admin\n                 has to stay\n\nName a person by the email or by the id from the list. An email that fits nobody\nor several people is refused. id:<id> always means that id. purge always asks\nyou at the terminal first. remove and dismiss-admin do that when they are about\nyourself, because then only another admin can undo them.\n\n  --yes\n      answers that question, for scripts\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work, or you did not say yes; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud people [--json]",
+            "herdsman cloud people end-access <email|id> [--operation <order>] [--json]",
+            "herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]",
+            "herdsman cloud people take-back <email|id> [--operation <order>] [--json]",
+            "herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]",
+            "herdsman cloud people make-admin <email|id> [--operation <order>] [--json]",
+            "herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]"
+          ],
+          "positionals": [
+            {
+              "name": "email|id"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--operation",
+              "valueName": "order"
+            },
+            {
+              "name": "--yes"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work, or you did not say yes; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "projects",
+          "help": "usage: herdsman cloud projects [--json]\n       herdsman cloud projects create <name> [--operation <order>] [--json]\n       herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]\n\nLists the projects of the Cloud that you are signed in to, and makes or renames\none (beta). They are not the projects of herdsman project, which are on this\ncomputer. The Cloud decides what you may see and do; the changes are for its\nadmins.\n\n  (none)  lists the projects that you may see, and what you are in each\n  create  makes a project without members or repositories. It does not make you\n          a member. No command deletes a project\n  rename  gives a project another name. Its id, people and repositories stay\n\nName a project by its exact name or by the id from the list. A name that is also\nthe id of another project is refused, and id:<id> always means that id. Two\nprojects cannot have one name, also when you cannot see the other. A name has at\nmost 200 bytes and no space at its ends.\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud projects [--json]",
+            "herdsman cloud projects create <name> [--operation <order>] [--json]",
+            "herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]"
+          ],
+          "positionals": [
+            {
+              "name": "name"
+            },
+            {
+              "name": "name|id"
+            },
+            {
+              "name": "new name"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--operation",
+              "valueName": "order"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "repositories",
+          "help": "usage: herdsman cloud repositories [--project <name|id>] [--json]\n       herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]\n       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]\n\nLists the repositories that belong to projects of the Cloud that you are signed\nin to, and changes which do (beta). The Cloud decides what you may see and do;\nthe changes are for its admins and for those of the project.\n\n  (none)  lists the repositories of the project, or without --project those of\n          every project that you are a member of\n  add     links a repository to the project. A repository can be in several\n  remove  ends that link. Usage from before stays with the project, and the\n          repository itself is not touched\n\nGive an address as Git has it: https://host/path, ssh://git@host/path or\ngit@host:path. The Cloud gets only the host and the path, and no name, password\nor port. Write out a short name from your ssh settings as the host that it stands\nfor. remove also takes the address or the id from the list, and id:<id> always\nmeans that id.\n\n  --operation <order>\n      sends an earlier order again. The Cloud does an order once, however often\n      it comes. When no answer came, the message has the whole command. The\n      order is <id>@<owner>: copy all of it, from there or from \"operation\" in\n      the JSON. Then it is refused for another person, computer or Cloud. An id\n      alone, also \"operation_id\" in the JSON, is for the person, the computer\n      and the Cloud of now, and when one of them has changed since, it can be\n      done anew\n  --json\n      prints the result as one JSON object. \"repeated\" in it says only that\n      --operation was given, which can also be for the first time\n\nexit codes:\n  0  done\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud repositories [--project <name|id>] [--json]",
+            "herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]",
+            "herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]"
+          ],
+          "positionals": [
+            {
+              "name": "url"
+            },
+            {
+              "name": "url|id"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--operation",
+              "valueName": "order"
+            },
+            {
+              "name": "--project",
+              "valueName": "name|id"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "restore",
+          "help": "usage: herdsman cloud restore --from <file> --folder <new folder> --admin <email> --backup-key-file <path> --receipt-key-file <path>\n\nMakes an installation (beta) from a file of herdsman cloud backup, in a folder\nthat is not there yet. It starts nothing.\n\nEverybody has to sign in again: nothing that was given to people before counts\nany more. The installation is as it was when the backup was made. Whoever was\nremoved or purged later IS BACK, and roles are as they were. herdsman cannot\ntell whether there was such a change, so you have to know, and repeat it. The\ncommand prints from when on.\n\nSo the new installation is CLOSED: only the admin that you name can sign in.\nThey repeat what is missing, and then herdsman cloud open lets everybody in.\nA backup of a closed installation has a new date and still misses the same.\n\nThe service and the job that makes backups have to name the new folder. A job\nwith the old one goes on without an error, and saves nothing that is new.\n\nStop the old server first, for good. Two servers of one installation would each\ntake reports and orders, and nothing joins them again.\n\n  --from <file>\n      the backup\n  --folder <new folder>\n      where to make the installation. The folder above it has to be there. Its\n      disk needs room for twice the backup and 128 MiB more. If the program is\n      killed, a folder .herdsman-cloud-restore-* stays beside it, with the data\n      without encryption. The next restore there names such a folder and\n      removes nothing: do that when no restore uses it\n  --admin <email>\n      who can sign in while it is closed. It has to be somebody who was an\n      admin of the whole Cloud when the backup was made, and still may be one\n  --backup-key-file <path>\n      private file (chmod 600) with the key that the backup was made with\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n\nexit codes:\n  0  the installation is there, and nothing runs yet\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud restore --from <file> --folder <new folder> --admin <email> --backup-key-file <path> --receipt-key-file <path>"
+          ],
+          "flags": [
+            {
+              "name": "--admin",
+              "valueName": "email"
+            },
+            {
+              "name": "--backup-key-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--folder",
+              "valueName": "new folder"
+            },
+            {
+              "name": "--from",
+              "valueName": "file"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the installation is there, and nothing runs yet"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "serve",
+          "help": "usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]\n\nRuns the server of an installation (beta) until it gets SIGTERM or an\ninterrupt. It checks the installation before it listens. /healthz says whether\nthe process answers, and /readyz whether it can work. The log goes to stderr\nand holds no tokens, emails or addresses of people.\n\nA usage report can get a 401 in the first minute after herdsman cloud init,\nafter a restore or after an end of access: the token of the computer has to be\nsurely newer than that. Herdsman keeps the report and sends it again with a\nnewer token, at the latest after about an hour.\n\nAfter herdsman cloud restore the installation is closed. The server says so when\nit starts. Only the admin that was named there can sign in then, and usage\nreports get a 503, so that the computers keep them. herdsman cloud open ends it.\n\n  --folder <folder>\n      folder of the installation\n  --receipt-key-file <path>\n      private file (chmod 600) with the receipt key. It has to lie outside the\n      folder of the installation. openssl rand -base64 32 makes a key\n  --receipt-key-fd <number>\n      an open descriptor, from 3 on, that the receipt key is read from to its\n      end, instead of a file\n  --listen <ip:port>\n      where to listen (default 127.0.0.1:7881)\n  --terminal-client-file <path>\n      lets people sign in with herdsman cloud login --url <url> alone. Google\n      wants a secret also from a program on a computer, and with this option the\n      Cloud gives it to them. EVERYBODY WHO CAN REACH THIS CLOUD CAN THEN READ\n      THAT SECRET, without a sign-in, and with it a fake program can show people\n      your organisation's real Google page and get in as whoever signs in there.\n      Tell them to sign in at Google only when they started it themselves.\n      The path is that of a private file (chmod 600) outside the folder of the\n      installation: the JSON file that Google's console gives for the client of\n      the type Desktop app whose id the settings have. Use that client for this\n      Cloud alone, with the audience Internal. A file of a web client is refused.\n      Without the option each person needs the file, or types the secret\n  --web-client-file <path>\n      lets people sign in with a browser too, at /sign-in. Without it the server\n      has no page. The path is that of a private file (chmod 600) outside the\n      folder of the installation: the JSON file that Google's console gives for\n      a second OAuth client of yours, of the type Web application. Its\n      authorised redirect URI is the public address with /sign-in/callback\n      behind it. The address has to be an https:// one, or http://127.0.0.1 for\n      a try on one computer. Some browsers, such as Safari, keep no cookie for\n      that and cannot sign in there\n  --mcp\n      lets AI tools read for a person, at /mcp, after the person said yes in a\n      browser. They see the people and projects that the person may see, and\n      change nothing. An admin registers each tool first, with herdsman cloud\n      ai-tools add. It needs --web-client-file\n  --behind-proxy\n      allow an address that is not a loopback one. The server speaks plain\n      HTTP, so use this only when a proxy with HTTPS is in front of it and\n      nothing else can reach it. With --mcp the proxy has to add the address of\n      the caller to X-Forwarded-For, for the limits of calls. The last address\n      there counts\n  --caller-header <name>\n      takes the address of the caller from this header instead, like X-Real-IP.\n      It is for a proxy that puts another address behind the one of the caller.\n      It matters only with --mcp, and needs --behind-proxy. The proxy has to set\n      the header itself, to one address, and throw away what a caller sends in\n      it. Otherwise each caller chooses who they are. Requests without one\n      address in it share one limit, and the log says so\n\nexit codes:\n  0  stopped\n  1  it did not work or it ended by itself; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]"
+          ],
+          "flags": [
+            {
+              "name": "--behind-proxy"
+            },
+            {
+              "name": "--caller-header",
+              "valueName": "name"
+            },
+            {
+              "name": "--folder",
+              "valueName": "folder"
+            },
+            {
+              "name": "--listen",
+              "valueName": "ip:port"
+            },
+            {
+              "name": "--mcp"
+            },
+            {
+              "name": "--receipt-key-fd",
+              "valueName": "number"
+            },
+            {
+              "name": "--receipt-key-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--terminal-client-file",
+              "valueName": "path"
+            },
+            {
+              "name": "--web-client-file",
+              "valueName": "path"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "stopped"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work or it ended by itself; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "whoami",
+          "help": "usage: herdsman cloud whoami [--json]\n\nAsks the Cloud (beta) who is signed in on this computer, and says until when. If\nthe Cloud cannot be reached, it says what the daemon knows, and why.\n\nexit codes:\n  0  somebody is signed in\n  1  nobody is, the sign-in has ended, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman cloud whoami [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "somebody is signed in"
+            },
+            {
+              "code": "1",
+              "meaning": "nobody is, the sign-in has ended, or the daemon is not running"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
         }
       ]
     },
@@ -612,7 +1561,7 @@
     {
       "name": "doctor",
       "summary": "Check that this machine can run a route: herdr, gh, the binary, the inbox, the sandbox, the load.",
-      "help": "usage: herdsman doctor [--json]\n\nPrints one line per check, \"ok|warn|fail <check> <detail>\": herdr, herdr-core\n(when it is installed), gh, binary, inbox (when HERDSMAN_INBOX is set),\nsandbox, load and enforcement (HERDSMAN_LOAD_LIMIT, default the core count;\nHERDSMAN_MIN_FREE, default 10). The herdr-core line says whether the launcher\ncheck knows the holder process of a running herdr-core; it fails when it does\nnot, because a command started through herdr-core would then pass as typed by\na person.\nA \"deprecated\" line appears for each old key or variable in use, each old flag,\nand each installed shell wrapper that differs from this binary's, with its\nreplacement and fix.\nAn \"inactive\" line names each configuration file that sets a key herdsman does\nnot enforce yet, with the keys.\nA \"setup\" line names each route whose setup proof is stale, as it is after a\nchange of version, with the command a person runs to renew it.\n--json prints one object {\"ok\": bool, \"checks\": [{\"level\",\"check\",\"detail\"}]};\na deprecated check adds \"deprecation\": {\"kind\",\"name\",\"replacement\",\"since\",\"fix\"}\nand a setup check adds \"setup\": {\"route\",\"command\",\"note\"}.\n\nExit codes:\n  0  no check failed\n  1  a check failed\n  2  usage error or an invalid setting\n",
+      "help": "usage: herdsman doctor [--json]\n\nPrints one line per check, \"ok|warn|fail <check> <detail>\": herdr, herdr-core\n(when it is installed), gh, binary, inbox (when HERDSMAN_INBOX is set),\nsandbox, load and enforcement (HERDSMAN_LOAD_LIMIT, default the core count;\nHERDSMAN_MIN_FREE, default 10). The herdr-core line says whether the launcher\ncheck knows the holder process of a running herdr-core; it fails when it does\nnot, because a command started through herdr-core would then pass as typed by\na person.\nA \"deprecated\" line appears for each old key or variable in use, each old flag,\nand each installed shell wrapper that differs from this binary's, with its\nreplacement and fix.\nAn \"inactive\" line names each configuration file that sets a key herdsman does\nnot enforce yet, with the keys.\nA \"setup\" line names each route whose setup proof is stale, as it is after a\nchange of version, with the command a person runs to renew it.\nA \"usage\" line names each organisation whose usage is not recorded because\nnobody is signed in for it, with the command to sign in. It appears only when\nusage is reported and the daemon answers.\n--json prints one object {\"ok\": bool, \"checks\": [{\"level\",\"check\",\"detail\"}]};\na deprecated check adds \"deprecation\": {\"kind\",\"name\",\"replacement\",\"since\",\"fix\"}\nand a setup check adds \"setup\": {\"route\",\"command\",\"note\"}.\n\nExit codes:\n  0  no check failed\n  1  a check failed\n  2  usage error or an invalid setting\n",
       "usage": [
         "herdsman doctor [--json]"
       ],
@@ -2150,7 +3099,7 @@
     {
       "name": "new",
       "summary": "Make a task's branch and worktree.",
-      "help": "usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]\n                    [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]\n\nMakes the task's branch and worktree from the fetched base, then runs its hooks\nand setup. A project with a lock file has its install command run, such as npm\nci, once a person approved that for the project: herdsman hook setup --approve.\nUntil then the worktree is made without it, with a warning.\n\nWith --from, no hook and no install runs in the new worktree, approved or not,\nand no private file is copied there: a pull request can change what a command\ndoes. Read it first, then run a hook there yourself with herdsman hook. An agent\nthat you name with --agent still starts there.\n\nexit codes:\n  0  the worktree is ready\n  1  it could not be made, or a hook or the setup failed (the message says which)\n  2  bad usage\n",
+      "help": "usage: herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup]\n                    [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]\n\nMakes the task's branch and worktree from the fetched base, then runs its hooks\nand setup. A project with a lock file has its install command run, such as npm\nci, once a person approved that for the project: herdsman hook setup --approve.\nUntil then the worktree is made without it, with a warning.\n\nWith --from, no hook and no install runs in the new worktree, approved or not,\nand no private file is copied there: a pull request can change what a command\ndoes. Read it first, then run a hook there yourself with herdsman hook. An agent\nthat you name with --agent still starts there.\n\nWith --agent, a warning names each organisation whose usage is not recorded\nbecause nobody is signed in for it, and the sign-in command. The agent starts.\n\nexit codes:\n  0  the worktree is ready\n  1  it could not be made, or a hook or the setup failed (the message says which)\n  2  bad usage\n",
       "usage": [
         "herdsman new <task> [--base <ref>] [--from pr:<n>] [--type <type>] [--no-setup] [--clobber] [--agent <command>] [--integrator] [--json] [-- <prompt>]"
       ],
@@ -2794,7 +3743,7 @@
     {
       "name": "resume",
       "summary": "Continue a paused route, or restart a stopped one from its record.",
-      "help": "usage: herdsman resume <route> [-p <text>] [-y] [--dry-run]\n\nOn a paused route, lifts the channel hold, starts the checkpointer again and\ntells each agent to continue. On a stopped route, also starts the agents and\nservice panes again with the commands recorded by up; the launch prelude does\nnot run again, and the pair is attested and approved again.\n-p adds a note to every continue prompt.\n\nexit codes:\n  0  the route is running or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the resume did not finish, such as when the pair was not confirmed\n  2  bad usage\n",
+      "help": "usage: herdsman resume <route> [-p <text>] [-y] [--dry-run]\n\nOn a paused route, lifts the channel hold, starts the checkpointer again and\ntells each agent to continue. On a stopped route, also starts the agents and\nservice panes again with the commands recorded by up; the launch prelude does\nnot run again, and the pair is attested and approved again.\n-p adds a note to every continue prompt.\nWhen usage is reported and nobody is signed in for an organisation, a warning\nnames it and the sign-in command. The resume goes on.\n\nexit codes:\n  0  the route is running or was already, or --dry-run printed the plan\n  1  no such route, no confirmation, the daemon refused or is not running, or\n     the resume did not finish, such as when the pair was not confirmed\n  2  bad usage\n",
       "usage": [
         "herdsman resume <route> [-p <text>] [-y] [--dry-run]"
       ],
@@ -3833,7 +4782,7 @@
     {
       "name": "up",
       "summary": "Start a route: workspace, private inbox, both coordinators, the pair and the first brief.",
-      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui] [--no-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins. Its [policy] section does not\ngovern the route: a file that states a stricter policy than the repository's\nconfiguration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__\nvariables that do.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead. --no-tui never opens it, for a script.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nA new installation starts on herdr-core on a Mac with Apple silicon and on\nherdr-tui on any other machine; [runtime.core] experimental is accepted\nwithout effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\n\nexit codes:\n  0  the route is up, --dry-run printed the plan, or the form was canceled\n  1  the start was refused or failed, or waits for a person; also when the\n     route is up but the web app or the attach to herdr failed\n  2  bad usage\n",
+      "help": "usage: herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>]\n                   [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant]\n                   [--pair auto|manual] [--web] [--no-attach] [--dry-run]\n                   [--backend herdr-core|herdr-tui] [--no-tui]\n       herdsman up [<route>] --continue [--step <n>=done|rerun]...\n       herdsman up [--plain]\n\n-a and -o are the commands that launch each coordinator's harness, typed as you\nwould type them: \"claude doctor && claude --model opus\".\n-c names a config file. Its [launch] section starts the coordinator that has\nno -a or -o; a command given on the line wins. Its [policy] section does not\ngovern the route: a file that states a stricter policy than the repository's\nconfiguration is refused, and so are HERDSMAN_CONFIG and HERDSMAN_POLICY__\nvariables that do.\n--dry-run prints the whole plan and starts nothing.\n--web also starts the web app on the route.\nWith no arguments, up opens a form on a terminal; --plain asks with line\nprompts instead. --no-tui never opens it, for a script.\n--pair manual asks on the terminal before the pair is approved. Under the\nrestricted profile it is the default and auto is refused.\n--backend picks where a new route's agents run; the route keeps the choice.\nWithout it the config file's [runtime] backend decides, then the installation\ndefault (herdsman runtime default). A route that exists keeps its own backend.\nA second up on the same route picks up where the first stopped.\nA new installation starts on herdr-core on a Mac with Apple silicon and on\nherdr-tui on any other machine; [runtime.core] experimental is accepted\nwithout effect. On herdr-core, up runs no herdr command and types\ninto no terminal. Before it starts, it prints each agent's steps that will\nneed a person, as runtime doctor reports each harness. It stops for a person,\nexits 1 and says \"waiting for a person\": until the herdr app has shown the\ncore once (waiting_for_visibility), and for each harness's start line, which\na person submits in the agent's pane (needs_attention). Then run up\n--continue. The restricted profile runs only Codex, the harness it can\nconfine.\nWhen usage is reported and nobody is signed in for an organisation, a warning\nnames it and the sign-in command. The start goes on.\n\nexit codes:\n  0  the route is up, --dry-run printed the plan, or the form was canceled\n  1  the start was refused or failed, or waits for a person; also when the\n     route is up but the web app or the attach to herdr failed\n  2  bad usage\n",
       "usage": [
         "herdsman up <route> -p <prompt> -a <command> -o <command> [-c <config>] [--adjutant-kind <kind>] [--orchestrator-kind <kind>] [--no-adjutant] [--pair auto|manual] [--web] [--no-attach] [--dry-run] [--backend herdr-core|herdr-tui] [--no-tui]",
         "herdsman up [<route>] --continue [--step <n>=done|rerun]...",
@@ -3953,6 +4902,234 @@
         {
           "code": "2",
           "meaning": "usage error"
+        }
+      ]
+    },
+    {
+      "name": "usage",
+      "summary": "Show what is reported about your usage, and switch your own account on or off.",
+      "help": "usage: herdsman usage show [--org <name>] [--json]\n       herdsman usage status [--org <name>] [--json]\n       herdsman usage personal on|off <service> [--org <name>]\n       herdsman usage doctor [--json]\n       herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>\n           [--near <percent>] [--low <percent>] [--json]\n\nShows what herdsman reports to your organisation about how you use it, and\nwhether that works. Nothing is reported unless you set it up with\nherdsman auth setup.\n\n  show      prints the reports that wait to be sent, as they will be sent\n  status    says what is on, who is signed in, how each address does, and how\n            much of your limits you have used\n  personal  says whether the use of your own account is reported too\n  doctor    looks for what is in the way, and says which command to run next\n  report    for the organisation: makes a weekly report from its Collector's file\n\nexit codes:\n  0  done\n  1  it did not work; the message says why. For status and doctor: something is\n     in the way\n  2  bad usage\n",
+      "usage": [
+        "herdsman usage show [--org <name>] [--json]",
+        "herdsman usage status [--org <name>] [--json]",
+        "herdsman usage personal on|off <service> [--org <name>]",
+        "herdsman usage doctor [--json]",
+        "herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www> [--near <percent>] [--low <percent>] [--json]"
+      ],
+      "positionals": [
+        {
+          "name": "service"
+        }
+      ],
+      "flags": [
+        {
+          "name": "--events",
+          "valueName": "file"
+        },
+        {
+          "name": "--json"
+        },
+        {
+          "name": "--low",
+          "valueName": "percent"
+        },
+        {
+          "name": "--near",
+          "valueName": "percent"
+        },
+        {
+          "name": "--org",
+          "valueName": "name"
+        },
+        {
+          "name": "--staff",
+          "valueName": "file.csv"
+        },
+        {
+          "name": "--week",
+          "valueName": "yyyy-Www"
+        }
+      ],
+      "exitCodes": [
+        {
+          "code": "0",
+          "meaning": "done"
+        },
+        {
+          "code": "1",
+          "meaning": "it did not work; the message says why. For status and doctor: something is in the way"
+        },
+        {
+          "code": "2",
+          "meaning": "bad usage"
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "doctor",
+          "help": "usage: herdsman usage doctor [--json]\n\nLooks whether usage reporting works on this machine, and says for each thing that\nis in the way which command to run next. It changes nothing.\n\n  settings   they are there, whole, and hold no secret\n  keychain   it is open, and can keep a sign-in\n  receiver   the daemon runs and has its port\n  provider   the sign-in provider of each organisation answers\n  sign-in    somebody is signed in for each organisation\n  collector  each address answers, and takes your reports\n  tools      a tool of the reported services is there, and each is new enough\n  sandbox    the programs in usage.sandbox_programs exist; the sessions that\n             they start in a container are not counted\n  queue      no report waits for more than a day, and none was refused\n\nEach address gets one empty request, without your sign-in and without a report. That\nshows only that it answers. Whether it takes your reports, and why not, is what the\ndaemon knows from the last ones that it sent. Of an address only the first part is\nshown.\n\nA line begins with ok, failed or skipped. --json prints one object {\"ok\",\"checks\"};\na check has \"check\", \"state\", \"detail\", and \"org\", \"address\" and \"next\" when there\nis one.\n\nexit codes:\n  0  nothing is in the way\n  1  a check failed\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage doctor [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "nothing is in the way"
+            },
+            {
+              "code": "1",
+              "meaning": "a check failed"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "personal",
+          "help": "usage: herdsman usage personal on|off <service> [--org <name>]\n\nYour organisation gets nothing about how much you use your own account, unless\nyou switch it on here. The service is claude, codex or another one from the\nsettings. It shows what will be sent and where, and asks you to type yes, at a\nterminal. The yes is for that sign-in and those addresses. After a new sign-in, or\nfor an address that is added later, nothing is sent until you say yes again;\nherdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still\nwait. --org says which organisation, when there is more than one. Off without it\ncounts for all of them.\n\nexit codes:\n  0  done\n  1  it did not work, or the answer was not yes\n  2  bad usage, or on without a terminal\n",
+          "usage": [
+            "herdsman usage personal on|off <service> [--org <name>]"
+          ],
+          "positionals": [
+            {
+              "name": "service"
+            }
+          ],
+          "flags": [
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work, or the answer was not yes"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage, or on without a terminal"
+            }
+          ]
+        },
+        {
+          "name": "report",
+          "help": "usage: herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www>\n           [--near <percent>] [--low <percent>] [--json]\n\nFor the organisation: says who used herdsman in a week, who came close to a\nlimit, and who barely used a company account. It reads the file that the file\nexporter of your OpenTelemetry Collector wrote, and a staff list. It connects to\nnothing, and needs no sign-in and no daemon.\n\nPeople can change their own numbers before they are sent, so the report is no\nproof about a person. Nobody can report under the name of somebody else as long\nas the Collector checks each sign-in: a person is the verified.email that the\nCollector adds. Any other name in a report is ignored. When it also adds the\nverified.subject, that tells people with the same address apart, and their rows say\nthat the address is used by more than one account. In a week in which some\nreports have it, those without it are left out and counted.\n\n  --events <file>      the Collector's file, in JSON with one object on each line\n  --staff <file.csv>   the staff list, with a column named email\n  --week <yyyy-Www>    the week as ISO 8601 counts it, in UTC, such as 2026-W52\n  --near <percent>     how much of a limit is close to it (default 80)\n  --low <percent>      less than this of a weekly limit is barely used (default 10)\n  --json               prints one JSON object; a number that is not known is null\n\nLimits are known only for Claude, because no other tool says which account it\nuses. People who use Codex or Antigravity appear with their days, and with tokens\nonly for people who switched personal reports on. So somebody who is missing from\nthe lists about limits need not be a light user.\n\nWhat is said about limits is about company accounts only. An account counts as\nbarely used when its highest number in this week is below --low and one number is\nfrom the last 24 hours before its weekly limit began anew. Without such a number\nthere is not enough data to tell. What was used after the week is not in it.\nThe reports do not name an account. Two of one person are told apart only by when\ntheir limits begin anew. They count as one when that is within two minutes, or\nwithin half the length of a limit that is shorter than four minutes.\nPersonal accounts have a list of their own, with tokens and nothing else.\n\nA number that no tool gave is \"not reported\", which is not 0. What cannot be read\nis left out, and the report says how much that was.\n\nexit codes:\n  0  the report is printed, also when something was left out\n  1  a file cannot be read, or the staff list cannot be used\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage report --events <file> --staff <file.csv> --week <yyyy-Www> [--near <percent>] [--low <percent>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--events",
+              "valueName": "file"
+            },
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--low",
+              "valueName": "percent",
+              "defaultValue": "10"
+            },
+            {
+              "name": "--near",
+              "valueName": "percent",
+              "defaultValue": "80"
+            },
+            {
+              "name": "--staff",
+              "valueName": "file.csv"
+            },
+            {
+              "name": "--week",
+              "valueName": "yyyy-Www"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the report is printed, also when something was left out"
+            },
+            {
+              "code": "1",
+              "meaning": "a file cannot be read, or the staff list cannot be used"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "show",
+          "help": "usage: herdsman usage show [--org <name>] [--json]\n\nPrints every report that waits to be sent: for which organisation, to which\naddress, and all that is in it. With each request goes the token of your sign-in,\nwhich says who you are. --org shows one organisation alone, and --json prints one\nJSON object for each report, on a line of its own.\n\nexit codes:\n  0  done, also when nothing waits\n  1  it did not work; the message says why\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage show [--org <name>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "done, also when nothing waits"
+            },
+            {
+              "code": "1",
+              "meaning": "it did not work; the message says why"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "help": "usage: herdsman usage status [--org <name>] [--json]\n\nSays whether usage is reported, and for each organisation who is signed in and\nhow much of your limits you had used at the last look. For each address it says\nwhen it last took a report, how many wait, and what to do when something is in\nthe way. Then it names the sessions that are counted, but whose tool has sent no\nnumbers yet, and at the end which sessions are not counted, and why. Those are\nall Claude Code and Codex sessions in the herdr app, and any other one that\ncannot report safely. --org shows one organisation alone.\n\nexit codes:\n  0  the reports go out, or usage is not reported at all\n  1  something is in the way, or the daemon is not running\n  2  bad usage\n",
+          "usage": [
+            "herdsman usage status [--org <name>] [--json]"
+          ],
+          "flags": [
+            {
+              "name": "--json"
+            },
+            {
+              "name": "--org",
+              "valueName": "name"
+            }
+          ],
+          "exitCodes": [
+            {
+              "code": "0",
+              "meaning": "the reports go out, or usage is not reported at all"
+            },
+            {
+              "code": "1",
+              "meaning": "something is in the way, or the daemon is not running"
+            },
+            {
+              "code": "2",
+              "meaning": "bad usage"
+            }
+          ]
         }
       ]
     },

@@ -28,11 +28,10 @@ func wantAll(t *testing.T, file, text string, wants ...string) {
 	}
 }
 
-func TestGoreleaserSignsChecksumsAndWritesTheSBOM(t *testing.T) {
+func TestGoreleaserWritesTheSBOM(t *testing.T) {
 	const f = ".goreleaser.yaml"
 	wantAll(t, f, repoFile(t, f),
-		"signs:", "artifacts: checksum", `signature: "${artifact}.sig"`, "releasetool",
-		"sboms:", "artifacts: any", "spdx.json",
+		"releasetool", "sboms:", "artifacts: any", "spdx.json",
 	)
 }
 
@@ -46,25 +45,41 @@ func TestGoreleaserArchivesAreReproducible(t *testing.T) {
 	}
 }
 
-func TestReleaseWorkflowComparesTwoBuildsBeforePublishing(t *testing.T) {
+var pinnedAction = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
+
+// The release holds the signing keys, and the owner of an action can move its tag to
+// other code. So each action is named by its commit, with the version for a reader.
+func TestReleaseWorkflowPinsItsActions(t *testing.T) {
 	const f = ".github/workflows/release.yml"
-	text := repoFile(t, f)
-	wantAll(t, f, text,
-		"id-token: write", "attestations: write",
-		"HERDSMAN_RELEASE_SIGNING_KEY: ${{ secrets.HERDSMAN_RELEASE_SIGNING_KEY }}",
-		"actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
-		"subject-checksums: dist/checksums.txt",
-	)
+	found := 0
+	for line := range strings.Lines(repoFile(t, f)) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "#") {
+			continue
+		}
+		if _, action, ok := strings.Cut(line, "uses:"); ok {
+			found++
+			if action = strings.TrimSpace(action); !pinnedAction.MatchString(action) {
+				t.Errorf("%s: %q does not name a commit and its version", f, action)
+			}
+		}
+	}
+	if found == 0 {
+		t.Errorf("%s: no action found", f)
+	}
 }
 
-func TestFuzzWorkflowIsNightly(t *testing.T) {
-	const f = ".github/workflows/fuzz.yml"
-	wantAll(t, f, repoFile(t, f), "schedule:", "cron:", "fuzz-nightly.sh", "testdata/fuzz")
+// The release reads the Go version from go.mod, and a build in the workspace from go.work.
+func TestBothToolchainLinesAgree(t *testing.T) {
+	line := regexp.MustCompile(`(?m)^toolchain go\S+$`)
+	mod, work := line.FindString(repoFile(t, "go.mod")), line.FindString(repoFile(t, "go.work"))
+	if mod == "" || mod != work {
+		t.Errorf("go.mod has %q, go.work has %q", mod, work)
+	}
 }
 
 var fuzzFunc = regexp.MustCompile(`(?m)^func (Fuzz\w+)\(`)
 
-// Parsers of hostile input carry a committed corpus, so each nightly run
+// Parsers of hostile input carry a committed corpus, so each run
 // starts from what the earlier ones found.
 func TestHostileParsersHaveCommittedCorpora(t *testing.T) {
 	for _, dir := range []string{

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -68,7 +69,7 @@ func TestMain(m *testing.M) {
 		helperIgnoredHUP()
 		return
 	}
-	if os.Getenv(signalHelperEnv) == "1" {
+	if os.Getenv(signalHelperEnv) != "" {
 		helperSignalProcessGroup()
 		return
 	}
@@ -112,6 +113,7 @@ func TestMain(m *testing.M) {
 	sum := sha256.Sum256(data)
 	limitsBinSHA = hex.EncodeToString(sum[:])
 	limitsBinSize = int64(len(data))
+	installTimeoutCleanup(testTimeout())
 	code := agenttest.Main(m)
 	_ = os.RemoveAll(binDir)
 	os.Exit(code)
@@ -205,6 +207,24 @@ func installSignalCleanup() {
 	}()
 }
 
+func testTimeout() time.Duration {
+	flag.Parse()
+	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
+}
+
+// installTimeoutCleanup ends the run a little before -timeout does, because its
+// panic would leave the started commands running.
+func installTimeoutCleanup(timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+	time.AfterFunc(timeout-min(timeout/10, 10*time.Second), func() {
+		fmt.Fprintf(os.Stderr, "limits harness: out of time, -timeout is %s\n", timeout)
+		killTrackedGroups()
+		os.Exit(1)
+	})
+}
+
 func helperIgnoredHUP() {
 	installSignalCleanup()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
@@ -284,7 +304,11 @@ func helperSignalProcessGroup() {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	if os.Getenv(signalHelperEnv) == "timeout" {
+		installTimeoutCleanup(testTimeout())
+	} else {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	}
 	time.Sleep(5 * time.Second)
 	os.Exit(9)
 }
@@ -502,8 +526,12 @@ func loadOptions() (options, error) {
 		return o, fmt.Errorf("LIMITS_RUN_ID: %q", o.runID)
 	}
 	o.runDir = filepath.Join(o.out, o.runID)
-	if err := os.MkdirAll(o.runDir, 0o755); err != nil {
+	if err := os.MkdirAll(o.out, 0o755); err != nil {
 		return o, err
+	}
+	// A run never writes over another one: the budgets need five.
+	if err := os.Mkdir(o.runDir, 0o755); err != nil {
+		return o, fmt.Errorf("LIMITS_RUN_ID: %w", err)
 	}
 	return o, nil
 }
@@ -746,8 +774,8 @@ func (p *targetProc) pollExit() (bool, error) {
 	}
 }
 
-// SIGKILL cannot be caught; the moment before the pidfile is read, SIGQUIT,
-// and a -timeout panic can still escape cleanup.
+// SIGKILL cannot be caught; the moment before the pidfile is read and SIGQUIT
+// can still escape cleanup.
 func (p *targetProc) stop() {
 	if p.stdin != nil {
 		_ = p.stdin.Close()
@@ -1712,6 +1740,27 @@ func TestLoadOptionsRejectsRunIDTraversal(t *testing.T) {
 	}
 }
 
+func TestLoadOptionsKeepsRunsApart(t *testing.T) {
+	out := t.TempDir()
+	t.Setenv("LIMITS_OUT", out)
+	t.Setenv("LIMITS_RUN_ID", "")
+	for range 5 {
+		if _, err := loadOptions(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dirs, err := os.ReadDir(out); err != nil || len(dirs) != 5 {
+		t.Errorf("five runs without an id made %d folders, %v; want 5", len(dirs), err)
+	}
+	t.Setenv("LIMITS_RUN_ID", "mine")
+	if _, err := loadOptions(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOptions(); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a second run with the same id = %v; want ErrExist", err)
+	}
+}
+
 func TestLoadOptionsScenariosValidation(t *testing.T) {
 	t.Setenv("LIMITS_OUT", t.TempDir())
 	for _, bad := range []string{"does-not-exist", "web-idle,no-such-scenario", " , "} {
@@ -1899,6 +1948,8 @@ func TestOrphanTrampolinePidfile(t *testing.T) {
 		t.Fatalf("helper: %v", err)
 	}
 	_ = slave.Close()
+	// On macOS a killed session leader stays until its output is read.
+	go func() { _, _ = io.Copy(io.Discard, master) }()
 	pid, err := waitPidfile(pidfile, 3*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -2088,13 +2139,21 @@ func TestIgnoredHUPIsLeftIgnored(t *testing.T) {
 }
 
 func TestSignalCleanupKillsProcessGroup(t *testing.T) {
+	testCleanupKillsProcessGroup(t, "1", 128+int(syscall.SIGTERM))
+}
+
+func TestTimeoutCleanupKillsProcessGroup(t *testing.T) {
+	testCleanupKillsProcessGroup(t, "timeout", 1, "-test.timeout=1s")
+}
+
+func testCleanupKillsProcessGroup(t *testing.T, helper string, wantCode int, args ...string) {
 	dir := t.TempDir()
 	pidPath := filepath.Join(dir, "child.pid")
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), signalHelperEnv+"=1", signalPidEnv+"="+pidPath)
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), signalHelperEnv+"="+helper, signalPidEnv+"="+pidPath)
 	out, err := cmd.CombinedOutput()
-	if err == nil {
-		t.Fatalf("signal helper exited 0; output %s", out)
+	if code := cmd.ProcessState.ExitCode(); code != wantCode {
+		t.Errorf("signal helper exited %d, %v; want %d; output %s", code, err, wantCode, out)
 	}
 	data, readErr := os.ReadFile(pidPath)
 	if readErr != nil {

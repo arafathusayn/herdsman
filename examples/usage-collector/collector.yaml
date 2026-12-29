@@ -1,0 +1,94 @@
+# An OpenTelemetry Collector that takes the usage reports of herdsman from people who
+# are signed in, and notes who sent each one. There is no shared password.
+#
+# It needs the "contrib" distribution, for the oidc extension, and was tried with
+# version 0.167.0. Change every value with example.org, the audience and the files, and
+# check the result with:
+#
+#   otelcol-contrib validate --config collector.yaml
+
+extensions:
+  # Checks the signature, the issuer, the audience and the end of each token. A
+  # request without a good one gets 401, and nothing of it is kept.
+  oidc:
+    providers:
+      # The same two values as issuer and client_id in [usage.orgs.<name>].
+      - issuer_url: https://id.example.org
+        audience: herdsman-client-id
+        # With Google, make the client's audience Internal for real use: then only
+        # accounts of your organisation can sign in to it. External with test users is
+        # only for a trial. External and published lets every Google account get a good
+        # token for this client, and send made-up reports with any program. herdsman
+        # checks the domain too, but only on the computer of somebody who uses herdsman.
+        #
+        # A token without this claim gets 401. A private Google account has none. The
+        # claim's value is checked below, in filter/organisation.
+        username_claim: hd
+
+receivers:
+  otlp:
+    protocols:
+      # herdsman speaks HTTP only. Leave gRPC out, or give it the same auth.
+      http:
+        endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: oidc
+        # herdsman sends over plain HTTP to its own machine only.
+        tls:
+          cert_file: /etc/otelcol/collector.example.org.crt
+          key_file: /etc/otelcol/collector.example.org.key
+
+processors:
+  # Lets reports through only when the checked token is from your organisation. It
+  # reads the token and not the report, where the sender can write anything. Put your
+  # domain here, as in required_claims of [usage.orgs.<name>], in small letters.
+  #
+  # The oidc extension cannot check a value, so a report from another domain is
+  # dropped here and still answered with 200. herdsman takes that as sent. With a
+  # wrong domain here you lose the reports of everybody, so look whether your own
+  # arrive before others report.
+  #
+  # Another provider may have no hd. Use the claim that names your organisation there,
+  # here and as username_claim. If it has none, but its issuer_url is for your
+  # organisation alone, the check of the issuer is enough: leave both out. The end of
+  # the email address is no replacement for hd. It says which address somebody gave to
+  # the provider, and not that the account belongs to your organisation.
+  filter/organisation:
+    # An error refuses the whole request. With ignore it would let the report through.
+    error_mode: propagate
+    logs:
+      log_record:
+        - 'otelcol.client.auth.attributes["claims.hd"] != "example.org"'
+
+  # Who sent it comes from the checked token and never from the report. So all that the
+  # sender wrote under these names is cleared first. A report can have a name more than
+  # once, and the action delete of the attributes processor takes only the first away.
+  transform/clear:
+    error_mode: propagate
+    log_statements:
+      - 'delete_matching_keys(resource.attributes, "^verified[.]")'
+      - 'delete_matching_keys(scope.attributes, "^verified[.]")'
+      - 'delete_matching_keys(log.attributes, "^verified[.]")'
+  attributes/sender:
+    actions:
+      - {key: verified.email, action: upsert, from_context: auth.claims.email}
+      # The subject stays with a person. An email can move to somebody else.
+      - {key: verified.subject, action: upsert, from_context: auth.claims.sub}
+
+exporters:
+  # An event can arrive more than once. Count each event.id of a verified.subject once.
+  # The highest total counts, because the total of a day only grows and an older one can
+  # come later. herdsman usage report does that, and makes a weekly report from this file.
+  file:
+    path: /var/lib/otelcol/herdsman-usage.jsonl
+    append: true
+
+service:
+  extensions: [oidc]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      # The order counts. A batch processor forgets the sign-in of a request. If you add
+      # one, put it last.
+      processors: [filter/organisation, transform/clear, attributes/sender]
+      exporters: [file]

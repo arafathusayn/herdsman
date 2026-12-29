@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -107,8 +108,12 @@ func routePauseOnCore(tui automations.Builtin, onCore func(project, route string
 	}
 }
 
-// pauseRoute runs the route's pause verb, as `herdsman pause` does.
+// pauseRoute runs the route's pause verb, as `herdsman pause` does. The log of the
+// automations gets no reason, because it can be that of an operation or of a connection.
 func (d *Daemon) pauseRoute(ctx context.Context, project, name string) error {
 	_, err := (&routeService{d: d}).Pause(ctx, &daemonv1.RouteServicePauseRequest{Route: &corev1.RouteId{Value: name}, Repo: project})
-	return err
+	if err != nil {
+		return errors.New("the route was not paused; herdsman pause says why")
+	}
+	return nil
 }

@@ -1,0 +1,785 @@
+.TH HERDSMAN-CLOUD 1 "" "herdsman" "herdsman manual"
+.SH NAME
+herdsman-cloud \- Sign in to a Herdsman Cloud, or run one (beta).
+.SH DESCRIPTION
+.nf
+usage: herdsman cloud init --folder <folder> [options]
+       herdsman cloud serve --folder <folder> [options]
+       herdsman cloud backup --folder <folder> --out <new file> [options]
+       herdsman cloud restore --from <file> --folder <new folder> --admin <email> [options]
+       herdsman cloud open --folder <folder> [options]
+       herdsman cloud export --folder <folder> --out <new file> [options]
+
+Sets up and runs a server of Herdsman Cloud for one organisation. This is a
+beta: it can change between minor releases. People can sign in with Google, and
+an admin can look after them with herdsman cloud people. It has projects, with
+their people and repositories, and takes usage reports. To see usage there is no
+command so far, only the Go SDK. Nothing else in herdsman starts it or needs it.
+
+  init     makes an installation in an empty folder
+  serve    runs the server until it is stopped
+  backup   writes an encrypted copy of an installation into a new file
+  restore  makes an installation from such a copy, in a new folder
+  export   writes the definitions of an installation into a new file
+
+exit codes:
+  0  done, or stopped
+  1  it did not work; the message says why
+  2  bad usage
+
+usage: herdsman cloud login --url <url> [--client-file <path>]
+       herdsman cloud whoami [--json]
+       herdsman cloud logout
+
+Signs you in to the Herdsman Cloud of your organisation. This is a beta: it can
+change between minor releases. The daemon keeps the sign-in in the keychain of
+the system. Until you sign in it opens no connection to a Cloud, and everything
+else in herdsman works without one.
+
+  login   signs you in with your work account at Google
+  whoami  says who is signed in, where, and until when
+  logout  signs you out
+
+exit codes:
+  0  done
+  1  it did not work; the message says why. For whoami: nobody is signed in
+  2  bad usage
+
+usage: herdsman cloud ai-tools [--json]
+       herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]
+       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
+
+Lists the AI tools that are registered at the Cloud that you are signed in to,
+and registers or removes one (beta). Only an admin of the Cloud may do this. A
+registered tool reads nothing by itself: each person has to let it in, in a
+browser. That works only when the Cloud runs with --mcp.
+
+  (none)  lists the tools with their ids and addresses
+  add     registers a tool. Its id is the client id that you give to the tool.
+          It has no secret
+  remove  ends a tool for everybody, with every access that people gave it. A
+          tool that you add again has a new id, and people have to allow it anew.
+          id:<id> always means that id, and needs no list. So it also works when
+          the disk of the Cloud is full
+
+A name has at most 100 bytes and no space at its ends. People see it when the
+tool asks them, and no two tools can have the same.
+
+  --redirect <address>
+      where a browser goes back to the tool, as the maker of the tool names it.
+      Give it once for each address, up to 10 times. It is one of these:
+        https://<host>/<path>
+        http://127.0.0.1/<path>          any port is good then
+        http://localhost:<port>/<path>   only this port
+      <host> is a name in small letters or an IPv4 address, and can have a port.
+      IPv6 addresses are not taken. The address has at most 500 bytes and a path,
+      and no user name and no part after #. The Cloud compares every letter of it
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+usage: herdsman cloud members --project <name|id> [--json]
+       herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]
+
+Lists the people in a project of the Cloud that you are signed in to, and
+changes who is in it (beta). The Cloud decides what you may see and do: its
+admins may do all of this, and an admin of the project may add and remove.
+
+  (none)         lists the people of the project whom you may see
+  add            puts a person into the project, as a member and not as an admin
+  remove         takes a person out of the project. They keep their sign-ins and
+                 their other projects. An admin of the project has to be
+                 dismissed first
+  make-admin     makes a member an admin of this project, and of no other
+  dismiss-admin  takes that away. They stay a member
+
+The Cloud has to know a person before you can add them, from a sign-in or a
+usage report. Name them by the email or by the id; id:<id> always means that
+id. An admin of a project may not see people outside it; then add takes only
+the id, which an admin of the Cloud can give you.
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+usage: herdsman cloud people [--json]
+       herdsman cloud people end-access <email|id> [--operation <order>] [--json]
+       herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people take-back <email|id> [--operation <order>] [--json]
+       herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people make-admin <email|id> [--operation <order>] [--json]
+       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]
+
+Lists the people of the Cloud that you are signed in to, and changes what they
+may do there (beta). The Cloud decides what you may see and do; the changes are
+for its admins.
+
+  (none)         lists the people whom you may see, and who is an admin where
+                 the Cloud tells you
+  end-access     ends every sign-in that the person has now, on all computers.
+                 They are not locked out: they can sign in again at once
+  remove         ends every sign-in too, and the person cannot sign in again
+                 until take-back. They are taken out of all projects and lose
+                 every admin role for good. Their name and records stay
+  take-back      lets a removed person sign in again. Their projects and admin
+                 roles have to be given again, and nothing comes back that was
+                 purged
+  purge          deletes the usage, the keys, the email and the texts of a
+                 person who was removed. Nobody can bring them back. Older
+                 backups have them until somebody deletes those
+  make-admin     makes the person an admin of the whole Cloud
+  dismiss-admin  takes that away. They keep their sign-ins, and the last admin
+                 has to stay
+
+Name a person by the email or by the id from the list. An email that fits nobody
+or several people is refused. id:<id> always means that id. purge always asks
+you at the terminal first. remove and dismiss-admin do that when they are about
+yourself, because then only another admin can undo them.
+
+  --yes
+      answers that question, for scripts
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work, or you did not say yes; the message says why
+  2  bad usage
+
+usage: herdsman cloud projects [--json]
+       herdsman cloud projects create <name> [--operation <order>] [--json]
+       herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]
+
+Lists the projects of the Cloud that you are signed in to, and makes or renames
+one (beta). They are not the projects of herdsman project, which are on this
+computer. The Cloud decides what you may see and do; the changes are for its
+admins.
+
+  (none)  lists the projects that you may see, and what you are in each
+  create  makes a project without members or repositories. It does not make you
+          a member. No command deletes a project
+  rename  gives a project another name. Its id, people and repositories stay
+
+Name a project by its exact name or by the id from the list. A name that is also
+the id of another project is refused, and id:<id> always means that id. Two
+projects cannot have one name, also when you cannot see the other. A name has at
+most 200 bytes and no space at its ends.
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+usage: herdsman cloud repositories [--project <name|id>] [--json]
+       herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]
+
+Lists the repositories that belong to projects of the Cloud that you are signed
+in to, and changes which do (beta). The Cloud decides what you may see and do;
+the changes are for its admins and for those of the project.
+
+  (none)  lists the repositories of the project, or without --project those of
+          every project that you are a member of
+  add     links a repository to the project. A repository can be in several
+  remove  ends that link. Usage from before stays with the project, and the
+          repository itself is not touched
+
+Give an address as Git has it: https://host/path, ssh://git@host/path or
+git@host:path. The Cloud gets only the host and the path, and no name, password
+or port. Write out a short name from your ssh settings as the host that it stands
+for. remove also takes the address or the id from the list, and id:<id> always
+means that id.
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud ai-tools:
+usage: herdsman cloud ai-tools [--json]
+       herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]
+       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
+
+Lists the AI tools that are registered at the Cloud that you are signed in to,
+and registers or removes one (beta). Only an admin of the Cloud may do this. A
+registered tool reads nothing by itself: each person has to let it in, in a
+browser. That works only when the Cloud runs with --mcp.
+
+  (none)  lists the tools with their ids and addresses
+  add     registers a tool. Its id is the client id that you give to the tool.
+          It has no secret
+  remove  ends a tool for everybody, with every access that people gave it. A
+          tool that you add again has a new id, and people have to allow it anew.
+          id:<id> always means that id, and needs no list. So it also works when
+          the disk of the Cloud is full
+
+A name has at most 100 bytes and no space at its ends. People see it when the
+tool asks them, and no two tools can have the same.
+
+  --redirect <address>
+      where a browser goes back to the tool, as the maker of the tool names it.
+      Give it once for each address, up to 10 times. It is one of these:
+        https://<host>/<path>
+        http://127.0.0.1/<path>          any port is good then
+        http://localhost:<port>/<path>   only this port
+      <host> is a name in small letters or an IPv4 address, and can have a port.
+      IPv6 addresses are not taken. The address has at most 500 bytes and a path,
+      and no user name and no part after #. The Cloud compares every letter of it
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud backup:
+usage: herdsman cloud backup --folder <folder> --backup-key-file <path> --out <new file>
+
+Writes a copy of an installation (beta) into one new file, encrypted. It has the
+people, their roles, the projects, the usage and the settings. No sign-in and no
+other secret is in it. The server can run meanwhile: the copy has the state of
+one moment. Run it on the computer of the server, as the same user.
+
+While it works, the copy lies without encryption in a private folder for
+temporary files (TMPDIR). It is removed at the end, also after an error. If the
+program was killed, the next backup removes it. The disk of that folder needs
+room for twice the data and 128 MiB more, and the disk of the new file for the
+data and 128 MiB more. When it is one disk, the first amount is enough.
+
+Each backup looks for room only for itself. So a second one of the same
+installation is refused while one works. On disks that they share, do not run
+the backups of two installations, or a backup and a restore, at the same time.
+
+There has to be an admin of the whole Cloud, or nobody could put the backup
+back. So the first admin has to sign in once before the first backup.
+
+A backup is tried only by a restore. Keep the last good one until
+herdsman cloud restore has worked with the new one.
+
+A backup keeps what it has: whoever is purged later is still in it. Delete old
+backups, for example after 30 days. herdsman does not do that.
+
+  --folder <folder>
+      folder of the installation
+  --backup-key-file <path>
+      private file (chmod 600) with the key for backups. It has to lie outside
+      the folder of the installation. openssl rand -base64 32 makes a key. Do
+      not use the receipt key. Without this key nobody can read the backup
+  --out <new file>
+      where to write. It has to lie outside the folder of the installation, and
+      nothing with this name may be there. Only you can read the new file
+
+exit codes:
+  0  the backup is written
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud export:
+usage: herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>
+
+Writes the definitions of an installation (beta) as JSON: its projects, its
+repositories and the links between them. They name no people and hold no
+secrets. They are for a person who has to set up a new installation by hand:
+no command reads them, so this is not a backup. For that there is
+herdsman cloud backup.
+
+It cannot run beside a server, because one process at a time can use an
+installation. Stop herdsman cloud serve first, and start it again afterwards.
+
+  --folder <folder>
+      folder of the installation
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+  --out <new file>
+      where to write. It has to lie outside the folder of the installation, and
+      nothing with this name may be there. Only you can read the new file
+
+exit codes:
+  0  the file is written
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud init:
+usage: herdsman cloud init --folder <folder> --receipt-key-file <path> [options]
+
+Makes an installation of Herdsman Cloud (beta) in a folder that is empty or not
+there yet. At a terminal it asks for what is missing. If it was stopped, run it
+again. It starts nothing and installs no service.
+
+  --folder <folder>
+      folder of the installation. One that is there already has to belong to
+      you and be closed to everybody else. If others use it, and on a volume,
+      name a new folder in it. Only people you trust may be able to replace a
+      folder above it, or what a link in its path points to
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+  --url <url>
+      public address of the Cloud, like https://cloud.example.com
+  --client-id <id>
+      your own OAuth client at Google, of the type Desktop app. Do not give its
+      secret: it is not needed here
+  --domain <domain>
+      primary domain of your Google Workspace. Only its accounts can sign in
+  --first-admin <email>
+      who becomes an admin at their first sign-in
+
+Nothing makes a backup by itself. When the disk with the folder is lost, only a
+file of herdsman cloud backup that lies elsewhere brings the installation back.
+Keep the receipt key: without it neither the installation nor a backup of it can
+be opened.
+
+exit codes:
+  0  the installation is made
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud login:
+usage: herdsman cloud login --url <url> [--client-file <path>]
+
+Signs you in to a Herdsman Cloud (beta). Your browser opens at Google, and the
+command waits until you have signed in, for five minutes at most. If somebody
+else is signed in on this computer, or a sign-out is not finished, use herdsman
+cloud logout first.
+
+The sign-in ends 24 hours after Google last vouched for you. While this computer
+is awake, the daemon asks Google again before that. Otherwise you sign in again.
+A computer is signed in to one Cloud at a time.
+
+  --url <url>
+      the Cloud's address, like https://cloud.example.com
+  --client-file <path>
+      the client's file from Google's console. You need it only when Google
+      demands the client's secret and the Cloud does not give it. Its secret, or
+      your answer when it has none, is then used in place of the Cloud's. Without
+      the file you are asked for the secret only when the Cloud gives none
+
+exit codes:
+  0  signed in
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud logout:
+usage: herdsman cloud logout
+
+Deletes the sign-in at the Cloud (beta) from this computer and tells the Cloud.
+If the Cloud cannot be reached, the daemon tries that again. The Cloud ends the
+session by itself 24 hours after Google last vouched for you. What is needed to
+tell it, and nothing else, stays in the keychain, once that has taken the change,
+until the daemon has cleaned up. The sign-in for usage reports is another one
+and stays; see herdsman auth.
+
+exit codes:
+  0  signed out here, or nobody was signed in. The Cloud may still have to be
+     told; the message says so
+  1  it did not work, or the keychain can still have the whole sign-in. The
+     message says which, and whether the sign-in can come back
+  2  bad usage
+
+cloud members:
+usage: herdsman cloud members --project <name|id> [--json]
+       herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members make-admin <email|id> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud members dismiss-admin <email|id> --project <name|id> [--operation <order>] [--json]
+
+Lists the people in a project of the Cloud that you are signed in to, and
+changes who is in it (beta). The Cloud decides what you may see and do: its
+admins may do all of this, and an admin of the project may add and remove.
+
+  (none)         lists the people of the project whom you may see
+  add            puts a person into the project, as a member and not as an admin
+  remove         takes a person out of the project. They keep their sign-ins and
+                 their other projects. An admin of the project has to be
+                 dismissed first
+  make-admin     makes a member an admin of this project, and of no other
+  dismiss-admin  takes that away. They stay a member
+
+The Cloud has to know a person before you can add them, from a sign-in or a
+usage report. Name them by the email or by the id; id:<id> always means that
+id. An admin of a project may not see people outside it; then add takes only
+the id, which an admin of the Cloud can give you.
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud open:
+usage: herdsman cloud open --folder <folder> --receipt-key-file <path>
+
+Opens an installation (beta) that herdsman cloud restore has made, so that
+everybody can sign in again. Do this when each removal, purge and change of a
+role that came after the backup is repeated. Nothing can check that for you.
+
+It cannot run beside a server. Stop herdsman cloud serve first, and start it
+again afterwards. An installation that is open stays as it is.
+
+  --folder <folder>
+      folder of the installation
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+
+exit codes:
+  0  the installation is open
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud people:
+usage: herdsman cloud people [--json]
+       herdsman cloud people end-access <email|id> [--operation <order>] [--json]
+       herdsman cloud people remove <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people take-back <email|id> [--operation <order>] [--json]
+       herdsman cloud people purge <email|id> [--yes] [--operation <order>] [--json]
+       herdsman cloud people make-admin <email|id> [--operation <order>] [--json]
+       herdsman cloud people dismiss-admin <email|id> [--yes] [--operation <order>] [--json]
+
+Lists the people of the Cloud that you are signed in to, and changes what they
+may do there (beta). The Cloud decides what you may see and do; the changes are
+for its admins.
+
+  (none)         lists the people whom you may see, and who is an admin where
+                 the Cloud tells you
+  end-access     ends every sign-in that the person has now, on all computers.
+                 They are not locked out: they can sign in again at once
+  remove         ends every sign-in too, and the person cannot sign in again
+                 until take-back. They are taken out of all projects and lose
+                 every admin role for good. Their name and records stay
+  take-back      lets a removed person sign in again. Their projects and admin
+                 roles have to be given again, and nothing comes back that was
+                 purged
+  purge          deletes the usage, the keys, the email and the texts of a
+                 person who was removed. Nobody can bring them back. Older
+                 backups have them until somebody deletes those
+  make-admin     makes the person an admin of the whole Cloud
+  dismiss-admin  takes that away. They keep their sign-ins, and the last admin
+                 has to stay
+
+Name a person by the email or by the id from the list. An email that fits nobody
+or several people is refused. id:<id> always means that id. purge always asks
+you at the terminal first. remove and dismiss-admin do that when they are about
+yourself, because then only another admin can undo them.
+
+  --yes
+      answers that question, for scripts
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work, or you did not say yes; the message says why
+  2  bad usage
+
+cloud projects:
+usage: herdsman cloud projects [--json]
+       herdsman cloud projects create <name> [--operation <order>] [--json]
+       herdsman cloud projects rename <name|id> <new name> [--operation <order>] [--json]
+
+Lists the projects of the Cloud that you are signed in to, and makes or renames
+one (beta). They are not the projects of herdsman project, which are on this
+computer. The Cloud decides what you may see and do; the changes are for its
+admins.
+
+  (none)  lists the projects that you may see, and what you are in each
+  create  makes a project without members or repositories. It does not make you
+          a member. No command deletes a project
+  rename  gives a project another name. Its id, people and repositories stay
+
+Name a project by its exact name or by the id from the list. A name that is also
+the id of another project is refused, and id:<id> always means that id. Two
+projects cannot have one name, also when you cannot see the other. A name has at
+most 200 bytes and no space at its ends.
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud repositories:
+usage: herdsman cloud repositories [--project <name|id>] [--json]
+       herdsman cloud repositories add <url> --project <name|id> [--operation <order>] [--json]
+       herdsman cloud repositories remove <url|id> --project <name|id> [--operation <order>] [--json]
+
+Lists the repositories that belong to projects of the Cloud that you are signed
+in to, and changes which do (beta). The Cloud decides what you may see and do;
+the changes are for its admins and for those of the project.
+
+  (none)  lists the repositories of the project, or without --project those of
+          every project that you are a member of
+  add     links a repository to the project. A repository can be in several
+  remove  ends that link. Usage from before stays with the project, and the
+          repository itself is not touched
+
+Give an address as Git has it: https://host/path, ssh://git@host/path or
+git@host:path. The Cloud gets only the host and the path, and no name, password
+or port. Write out a short name from your ssh settings as the host that it stands
+for. remove also takes the address or the id from the list, and id:<id> always
+means that id.
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud restore:
+usage: herdsman cloud restore --from <file> --folder <new folder> --admin <email> --backup-key-file <path> --receipt-key-file <path>
+
+Makes an installation (beta) from a file of herdsman cloud backup, in a folder
+that is not there yet. It starts nothing.
+
+Everybody has to sign in again: nothing that was given to people before counts
+any more. The installation is as it was when the backup was made. Whoever was
+removed or purged later IS BACK, and roles are as they were. herdsman cannot
+tell whether there was such a change, so you have to know, and repeat it. The
+command prints from when on.
+
+So the new installation is CLOSED: only the admin that you name can sign in.
+They repeat what is missing, and then herdsman cloud open lets everybody in.
+A backup of a closed installation has a new date and still misses the same.
+
+The service and the job that makes backups have to name the new folder. A job
+with the old one goes on without an error, and saves nothing that is new.
+
+Stop the old server first, for good. Two servers of one installation would each
+take reports and orders, and nothing joins them again.
+
+  --from <file>
+      the backup
+  --folder <new folder>
+      where to make the installation. The folder above it has to be there. Its
+      disk needs room for twice the backup and 128 MiB more. If the program is
+      killed, a folder .herdsman-cloud-restore-* stays beside it, with the data
+      without encryption. The next restore there names such a folder and
+      removes nothing: do that when no restore uses it
+  --admin <email>
+      who can sign in while it is closed. It has to be somebody who was an
+      admin of the whole Cloud when the backup was made, and still may be one
+  --backup-key-file <path>
+      private file (chmod 600) with the key that the backup was made with
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+
+exit codes:
+  0  the installation is there, and nothing runs yet
+  1  it did not work; the message says why
+  2  bad usage
+
+cloud serve:
+usage: herdsman cloud serve --folder <folder> --receipt-key-file <path> [options]
+
+Runs the server of an installation (beta) until it gets SIGTERM or an
+interrupt. It checks the installation before it listens. /healthz says whether
+the process answers, and /readyz whether it can work. The log goes to stderr
+and holds no tokens, emails or addresses of people.
+
+A usage report can get a 401 in the first minute after herdsman cloud init,
+after a restore or after an end of access: the token of the computer has to be
+surely newer than that. Herdsman keeps the report and sends it again with a
+newer token, at the latest after about an hour.
+
+After herdsman cloud restore the installation is closed. The server says so when
+it starts. Only the admin that was named there can sign in then, and usage
+reports get a 503, so that the computers keep them. herdsman cloud open ends it.
+
+  --folder <folder>
+      folder of the installation
+  --receipt-key-file <path>
+      private file (chmod 600) with the receipt key. It has to lie outside the
+      folder of the installation. openssl rand -base64 32 makes a key
+  --receipt-key-fd <number>
+      an open descriptor, from 3 on, that the receipt key is read from to its
+      end, instead of a file
+  --listen <ip:port>
+      where to listen (default 127.0.0.1:7881)
+  --terminal-client-file <path>
+      lets people sign in with herdsman cloud login --url <url> alone. Google
+      wants a secret also from a program on a computer, and with this option the
+      Cloud gives it to them. EVERYBODY WHO CAN REACH THIS CLOUD CAN THEN READ
+      THAT SECRET, without a sign-in, and with it a fake program can show people
+      your organisation's real Google page and get in as whoever signs in there.
+      Tell them to sign in at Google only when they started it themselves.
+      The path is that of a private file (chmod 600) outside the folder of the
+      installation: the JSON file that Google's console gives for the client of
+      the type Desktop app whose id the settings have. Use that client for this
+      Cloud alone, with the audience Internal. A file of a web client is refused.
+      Without the option each person needs the file, or types the secret
+  --web-client-file <path>
+      lets people sign in with a browser too, at /sign-in. Without it the server
+      has no page. The path is that of a private file (chmod 600) outside the
+      folder of the installation: the JSON file that Google's console gives for
+      a second OAuth client of yours, of the type Web application. Its
+      authorised redirect URI is the public address with /sign-in/callback
+      behind it. The address has to be an https:// one, or http://127.0.0.1 for
+      a try on one computer. Some browsers, such as Safari, keep no cookie for
+      that and cannot sign in there
+  --mcp
+      lets AI tools read for a person, at /mcp, after the person said yes in a
+      browser. They see the people and projects that the person may see, and
+      change nothing. An admin registers each tool first, with herdsman cloud
+      ai-tools add. It needs --web-client-file
+  --behind-proxy
+      allow an address that is not a loopback one. The server speaks plain
+      HTTP, so use this only when a proxy with HTTPS is in front of it and
+      nothing else can reach it. With --mcp the proxy has to add the address of
+      the caller to X-Forwarded-For, for the limits of calls. The last address
+      there counts
+  --caller-header <name>
+      takes the address of the caller from this header instead, like X-Real-IP.
+      It is for a proxy that puts another address behind the one of the caller.
+      It matters only with --mcp, and needs --behind-proxy. The proxy has to set
+      the header itself, to one address, and throw away what a caller sends in
+      it. Otherwise each caller chooses who they are. Requests without one
+      address in it share one limit, and the log says so
+
+exit codes:
+  0  stopped
+  1  it did not work or it ended by itself; the message says why
+  2  bad usage
+
+cloud whoami:
+usage: herdsman cloud whoami [--json]
+
+Asks the Cloud (beta) who is signed in on this computer, and says until when. If
+the Cloud cannot be reached, it says what the daemon knows, and why.
+
+exit codes:
+  0  somebody is signed in
+  1  nobody is, the sign-in has ended, or the daemon is not running
+  2  bad usage
+.fi
+.SH SEE ALSO
+.BR herdsman (1)

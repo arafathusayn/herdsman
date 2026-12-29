@@ -1,0 +1,249 @@
+Hint
+  {"retryAfterMs":"1","field":"s2"}
+  080112027332
+Change
+  {"safe":true}
+  0801
+DescribeRequest
+  {}
+  
+DescribeResponse
+  {"installationId":"s1","address":"s2","version":"s3","signIn":{"issuer":"s1","clientId":"s2","domain":"s3"},"parts":["s5"]}
+  0a027331120273321a027333220c0a027331120273321a0273332a027335
+SignInSettings
+  {"issuer":"s1","clientId":"s2","domain":"s3"}
+  0a027331120273321a027333
+McpClient
+  {"id":"s1","name":"s2","redirectUris":["s3"]}
+  0a027331120273321a027333
+ListMcpClientsRequest
+  {"pageSize":1,"pageToken":"s2"}
+  080112027332
+ListMcpClientsResponse
+  {"clients":[{"id":"s1","name":"s2","redirectUris":["s3"]}],"nextPageToken":"s2"}
+  0a0c0a027331120273321a02733312027332
+AddMcpClientRequest
+  {"operationId":"s1","name":"s2","redirectUris":["s3"]}
+  0a027331120273321a027333
+AddMcpClientResponse
+  {"client":{"id":"s1","name":"s2","redirectUris":["s3"]},"change":{"safe":true}}
+  0a0c0a027331120273321a02733312020801
+RemoveMcpClientRequest
+  {"operationId":"s1","clientId":"s2"}
+  0a02733112027332
+RemoveMcpClientResponse
+  {"change":{"safe":true}}
+  0a020801
+ListPeopleRequest
+  {"pageSize":1,"pageToken":"s2"}
+  080112027332
+ListPeopleResponse
+  {"people":[{"id":"s1","email":"s2","state":"PERSON_STATE_ACTIVE","platformAdmin":true}],"nextPageToken":"s2"}
+  0a0c0a027331120273321801200112027332
+GrantPlatformAdminRequest
+  {"operationId":"s1","personId":"s2"}
+  0a02733112027332
+GrantPlatformAdminResponse
+  {"change":{"safe":true}}
+  0a020801
+RevokePlatformAdminRequest
+  {"operationId":"s1","personId":"s2"}
+  0a02733112027332
+RevokePlatformAdminResponse
+  {"change":{"safe":true}}
+  0a020801
+EndAccessRequest
+  {"operationId":"s1","personId":"s2"}
+  0a02733112027332
+EndAccessResponse
+  {"change":{"safe":true}}
+  0a020801
+RemovePersonRequest
+  {"operationId":"s1","personId":"s2"}
+  0a02733112027332
+RemovePersonResponse
+  {"change":{"safe":true}}
+  0a020801
+PurgePersonRequest
+  {"operationId":"s1","personId":"s2"}
+  0a02733112027332
+PurgePersonResponse
+  {"change":{"safe":true}}
+  0a020801
+TakeBackPersonRequest
+  {"operationId":"s1","personId":"s2"}
+  0a02733112027332
+TakeBackPersonResponse
+  {"change":{"safe":true}}
+  0a020801
+Project
+  {"id":"s1","name":"s2","myRole":"PROJECT_ROLE_MEMBER"}
+  0a027331120273321801
+CreateProjectRequest
+  {"operationId":"s1","name":"s2"}
+  0a02733112027332
+CreateProjectResponse
+  {"project":{"id":"s1","name":"s2","myRole":"PROJECT_ROLE_MEMBER"},"change":{"safe":true}}
+  0a0a0a02733112027332180112020801
+RenameProjectRequest
+  {"operationId":"s1","projectId":"s2","name":"s3"}
+  0a027331120273321a027333
+RenameProjectResponse
+  {"project":{"id":"s1","name":"s2","myRole":"PROJECT_ROLE_MEMBER"}}
+  0a0a0a027331120273321801
+ListProjectsRequest
+  {"pageSize":1,"pageToken":"s2"}
+  080112027332
+ListProjectsResponse
+  {"projects":[{"id":"s1","name":"s2","myRole":"PROJECT_ROLE_MEMBER"}],"nextPageToken":"s2"}
+  0a0a0a02733112027332180112027332
+Member
+  {"personId":"s1","email":"s2","role":"PROJECT_ROLE_MEMBER"}
+  0a027331120273321801
+ListMembersRequest
+  {"projectId":"s1","pageSize":2,"pageToken":"s3"}
+  0a02733110021a027333
+ListMembersResponse
+  {"members":[{"personId":"s1","email":"s2","role":"PROJECT_ROLE_MEMBER"}],"nextPageToken":"s2"}
+  0a0a0a02733112027332180112027332
+AddMemberRequest
+  {"operationId":"s1","projectId":"s2","personId":"s3"}
+  0a027331120273321a027333
+AddMemberResponse
+  {"change":{"safe":true}}
+  0a020801
+RemoveMemberRequest
+  {"operationId":"s1","projectId":"s2","personId":"s3"}
+  0a027331120273321a027333
+RemoveMemberResponse
+  {"change":{"safe":true}}
+  0a020801
+AppointProjectAdminRequest
+  {"operationId":"s1","projectId":"s2","personId":"s3"}
+  0a027331120273321a027333
+AppointProjectAdminResponse
+  {"change":{"safe":true}}
+  0a020801
+DismissProjectAdminRequest
+  {"operationId":"s1","projectId":"s2","personId":"s3"}
+  0a027331120273321a027333
+DismissProjectAdminResponse
+  {"change":{"safe":true}}
+  0a020801
+Repository
+  {"id":"s1","address":"s2"}
+  0a02733112027332
+ListRepositoriesRequest
+  {"projectId":"s1","pageSize":2,"pageToken":"s3"}
+  0a02733110021a027333
+ListRepositoriesResponse
+  {"repositories":[{"id":"s1","address":"s2"}],"nextPageToken":"s2"}
+  0a080a0273311202733212027332
+AddRepositoryRequest
+  {"operationId":"s1","projectId":"s2","address":"s3"}
+  0a027331120273321a027333
+AddRepositoryResponse
+  {"repository":{"id":"s1","address":"s2"},"change":{"safe":true}}
+  0a080a0273311202733212020801
+RemoveRepositoryRequest
+  {"operationId":"s1","projectId":"s2","repositoryId":"s3"}
+  0a027331120273321a027333
+RemoveRepositoryResponse
+  {"change":{"safe":true}}
+  0a020801
+ListMyRepositoriesRequest
+  {"pageSize":1,"pageToken":"s2"}
+  080112027332
+ListMyRepositoriesResponse
+  {"repositories":[{"repository":{"id":"s1","address":"s2"},"projectId":"s2","projectName":"s3","membershipGeneration":"4","linkGeneration":"5"}],"nextPageToken":"s2","serverTimeMs":"3","clockRunId":"s4"}
+  0a160a080a02733112027332120273321a0273332004280512027332180322027334
+ProjectRepository
+  {"repository":{"id":"s1","address":"s2"},"projectId":"s2","projectName":"s3","membershipGeneration":"4","linkGeneration":"5"}
+  0a080a02733112027332120273321a02733320042805
+BeginSignInRequest
+  {"desktopClientId":"s1"}
+  0a027331
+BeginSignInResponse
+  {"challenge":"s1","clientSecret":"s2"}
+  0a02733112027332
+ExchangeRequest
+  {"challenge":"s1","idToken":"s2","computerId":"s3"}
+  0a027331120273321a027333
+ExchangeResponse
+  {"tokens":{"accessToken":"s1","accessEndsAtMs":"2","renewalToken":"s3","sessionEndsAtMs":"4","serverTimeMs":"5"},"person":{"id":"s1","email":"s2","state":"PERSON_STATE_ACTIVE","platformAdmin":true}}
+  0a0e0a02733110021a02733320042805120c0a0273311202733218012001
+RenewRequest
+  {"renewalToken":"s1"}
+  0a027331
+RenewResponse
+  {"tokens":{"accessToken":"s1","accessEndsAtMs":"2","renewalToken":"s3","sessionEndsAtMs":"4","serverTimeMs":"5"}}
+  0a0e0a02733110021a02733320042805
+ExtendRequest
+  {"renewalToken":"s1","idToken":"s2"}
+  0a02733112027332
+ExtendResponse
+  {"tokens":{"accessToken":"s1","accessEndsAtMs":"2","renewalToken":"s3","sessionEndsAtMs":"4","serverTimeMs":"5"}}
+  0a0e0a02733110021a02733320042805
+Tokens
+  {"accessToken":"s1","accessEndsAtMs":"2","renewalToken":"s3","sessionEndsAtMs":"4","serverTimeMs":"5"}
+  0a02733110021a02733320042805
+SignOutRequest
+  {"renewalToken":"s1"}
+  0a027331
+SignOutResponse
+  {}
+  
+WhoAmIRequest
+  {}
+  
+WhoAmIResponse
+  {"person":{"id":"s1","email":"s2","state":"PERSON_STATE_ACTIVE","platformAdmin":true},"sessionEndsAtMs":"2","serverTimeMs":"3"}
+  0a0c0a027331120273321801200110021803
+Person
+  {"id":"s1","email":"s2","state":"PERSON_STATE_ACTIVE","platformAdmin":true}
+  0a0273311202733218012001
+Period
+  {"firstDay":"s1","lastDay":"s2"}
+  0a02733112027332
+ListPeopleUsageRequest
+  {"period":{"firstDay":"s1","lastDay":"s2"},"personId":"s2","pageSize":3,"pageToken":"s4"}
+  0a080a0273311202733212027332180322027334
+ListPeopleUsageResponse
+  {"people":[{"personId":"s1","days":2,"uses":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}],"limits":[{"service":"s1","account":"ACCOUNT_COMPANY","limit":"s3","windowSeconds":"4","usedPercent":5,"resetsAtMs":"6","doesNotApply":true}],"setAside":5}],"nextPageToken":"s2","total":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}]}
+  0a390a02733110021a140a02733110011a0a08011002180320042805200122190a02733110011a0273332004290000000000001440300638012805120273321a140a02733110011a0a080110021803200428052001
+PersonUsage
+  {"personId":"s1","days":2,"uses":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}],"limits":[{"service":"s1","account":"ACCOUNT_COMPANY","limit":"s3","windowSeconds":"4","usedPercent":5,"resetsAtMs":"6","doesNotApply":true}],"setAside":5}
+  0a02733110021a140a02733110011a0a08011002180320042805200122190a02733110011a0273332004290000000000001440300638012805
+Use
+  {"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}
+  0a02733110011a0a080110021803200428052001
+TokenCounts
+  {"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"}
+  08011002180320042805
+LimitReading
+  {"service":"s1","account":"ACCOUNT_COMPANY","limit":"s3","windowSeconds":"4","usedPercent":5,"resetsAtMs":"6","doesNotApply":true}
+  0a02733110011a027333200429000000000000144030063801
+ListProjectUsageRequest
+  {"period":{"firstDay":"s1","lastDay":"s2"},"projectId":"s2","personId":"s3","pageSize":4,"pageToken":"s5"}
+  0a080a02733112027332120273321a02733320042a027335
+ListProjectUsageResponse
+  {"rows":[{"projectId":"s1","personId":"s2","uses":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}],"setAside":4}],"nextPageToken":"s2","totals":[{"projectId":"s1","uses":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}],"sinceMs":"3"}]}
+  0a200a027331120273321a140a02733110011a0a0801100218032004280520012004120273321a1c0a02733112140a02733110011a0a0801100218032004280520011803
+ProjectUsage
+  {"projectId":"s1","personId":"s2","uses":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}],"setAside":4}
+  0a027331120273321a140a02733110011a0a0801100218032004280520012004
+ProjectTotal
+  {"projectId":"s1","uses":[{"service":"s1","account":"ACCOUNT_COMPANY","tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true}],"sinceMs":"3"}
+  0a02733112140a02733110011a0a0801100218032004280520011803
+SendProjectRecordsRequest
+  {"records":[{"sessionId":"s1","service":"s2","model":"s3","day":"s4","projectId":"s5","membershipGeneration":"6","repositoryId":"s7","linkGeneration":"8","runId":"s9","account":"ACCOUNT_COMPANY","sample":{"serverTimeMs":"1","tookMs":"2","clockRunId":"s3"},"tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true,"firstWorkMs":"14","lastWorkMs":"15"}]}
+  0a3e0a027331120273321a027333220273342a02733530063a02733740084a02733950015a08080110021a027333620a080110021803200428056801700e780f
+SendProjectRecordsResponse
+  {"verdicts":["RECORD_VERDICT_ACCEPTED"]}
+  0a0101
+ProjectRecord
+  {"sessionId":"s1","service":"s2","model":"s3","day":"s4","projectId":"s5","membershipGeneration":"6","repositoryId":"s7","linkGeneration":"8","runId":"s9","account":"ACCOUNT_COMPANY","sample":{"serverTimeMs":"1","tookMs":"2","clockRunId":"s3"},"tokens":{"total":"1","input":"2","output":"3","cacheRead":"4","cacheWrite":"5"},"complete":true,"firstWorkMs":"14","lastWorkMs":"15"}
+  0a027331120273321a027333220273342a02733530063a02733740084a02733950015a08080110021a027333620a080110021803200428056801700e780f
+ClockSample
+  {"serverTimeMs":"1","tookMs":"2","clockRunId":"s3"}
+  080110021a027333

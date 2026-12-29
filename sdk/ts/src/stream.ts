@@ -1,6 +1,7 @@
 // An async iterator over herdsman's WebSocket stream, as JSON text frames.
 
 import { HerdsmanError } from "./client";
+import { trimSlashes } from "./url";
 
 export const JSON_SUBPROTOCOL = "herdsman.json";
 export const SESSION_SUBPROTOCOL_PREFIX = "herdsman.session.";
@@ -65,7 +66,7 @@ export function openStream<Out, In>(options: StreamOptions): FrameStream<Out, In
   if (!Number.isFinite(maxOutbound) || maxOutbound < 0) {
     throw new HerdsmanError("invalid_argument", `maxOutbound must be a non-negative finite number: ${maxOutbound}`);
   }
-  const url = options.baseUrl.replace(/\/+$/, "").replace(/^http/i, "ws") + STREAM_PATH;
+  const url = trimSlashes(options.baseUrl).replace(/^http/i, "ws") + STREAM_PATH;
   const dial = options.webSocket ?? ((target, protocols) => new WebSocket(target, protocols) as unknown as WebSocketLike);
 
   const frames: In[] = [];

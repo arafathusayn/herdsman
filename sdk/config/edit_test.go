@@ -434,6 +434,19 @@ func TestReplacingATableForgetsItsSources(t *testing.T) {
 	}
 }
 
+// A repository's file may hold a key of megabytes.
+func TestALongKeyGetsNoSuggestionAndNoTable(t *testing.T) {
+	md := (&configv1.Merge{}).ProtoReflect().Descriptor()
+	long := strings.Repeat("a", 1<<20)
+	var got string
+	if n := testing.AllocsPerRun(1, func() { got = suggest(long, md) }); n > 0 || got != "" {
+		t.Fatalf("suggested %q with %v allocations", got, n)
+	}
+	if s := suggest("lnad", md); s != "land" {
+		t.Fatalf("suggested %q for a typo", s)
+	}
+}
+
 func TestSuggestionsAndWarningText(t *testing.T) {
 	w := Warning{Key: "a.b", Suggestion: "c"}
 	if w.String() != "unknown key a.b (did you mean c?)" {

@@ -148,22 +148,25 @@ func Load(opts Options) (*Result, error) {
 		}
 	}
 	if projectPath != "" {
+		named := opts.ConfigPath != "" || lookupEnv(environ, envConfigPath) != ""
 		layer, err := readLayer(projectPath, rep)
 		if err != nil {
+			if file, ok := errors.AsType[*fileError](err); ok {
+				file.found = !named
+			}
 			return nil, err
 		}
-		named := opts.ConfigPath != "" || lookupEnv(environ, envConfigPath) != ""
 		if err := checkUsageSource(projectPath, layer, named); err != nil {
 			return nil, err
 		}
 		result.ProjectPath = projectPath
 		if err := mergeProject(merged, layer, sources); err != nil {
-			path := projectPath
+			file := &fileError{path: projectPath, err: err}
 			var side *sideError
 			if errors.As(err, &side) && side.source == SourceUser {
-				path = userPath
+				file.path = userPath
 			}
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, file
 		}
 	}
 	if err := applyEnvironment(merged, environ, md, rep, sources); err != nil {
@@ -177,10 +180,9 @@ func Load(opts Options) (*Result, error) {
 			return nil, err
 		}
 	}
-	for _, key := range usageKeys(merged) {
-		if source := sources[key]; source == SourceEnv || source == SourceFlag {
-			return nil, fmt.Errorf("%s: the environment and flags cannot set it; [usage] counts only in your own configuration file", key)
-		}
+	// Each file was checked by itself, and two of them can still disagree.
+	if err := checkUsage(merged); err != nil {
+		return nil, err
 	}
 	msg := &configv1.Config{}
 	if err := bindMessage(merged, msg.ProtoReflect(), ""); err != nil {
@@ -299,7 +301,7 @@ func readLayer(path string, rep *report) (*tree.Node, error) {
 	}
 	layer, err := decodeLayer(format, data, rep)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, &fileError{path: path, err: err}
 	}
 	return layer, nil
 }
@@ -377,7 +379,7 @@ func checkSchemaVersion(node *tree.Node) error {
 		return fmt.Errorf("schema.version: %q is not SemVer", node.Str)
 	}
 	if known, _ := parseVersion(SchemaVersion); numbers[0] > known[0] {
-		return fmt.Errorf("schema.version: the file needs %s, this binary knows %s; upgrade herdsman", node.Str, SchemaVersion)
+		return &mistake{key: "schema.version", reason: fmt.Sprintf("the file needs %s, this binary knows %s; upgrade herdsman", node.Str, SchemaVersion)}
 	}
 	return nil
 }
@@ -518,7 +520,11 @@ func applyEnvironment(merged *tree.Node, environ []string, md protoreflect.Messa
 		resolved, err := resolveParts(rest, parts, md, envFieldName)
 		if err != nil {
 			if rep.strict || inSafetySection(parts, md, envFieldName) {
-				return fmt.Errorf("%s: %w", name, err)
+				err = fmt.Errorf("%s: %w", name, err)
+				if envFieldName(parts[0]) == usageSection {
+					err = &usageVariable{err}
+				}
+				return err
 			}
 			rep.warnings = append(rep.warnings, Warning{Key: name})
 			continue
@@ -544,6 +550,9 @@ func applyFlags(merged *tree.Node, flags map[string]string, md protoreflect.Mess
 }
 
 func applyText(merged *tree.Node, resolved *resolved, value, source string, sources map[string]string) error {
+	if resolved.segments[0] == usageSection { // Before the value is read, or an error could quote it.
+		return &mistake{key: strings.Join(resolved.segments, "."), reason: notFromHere}
+	}
 	node, err := textNode(resolved, value)
 	if err != nil {
 		return err
@@ -688,7 +697,16 @@ type Edit struct {
 
 // EditFile sets a key and reports the old and new value. With appendItem the
 // value is added, as one item, to the end of a list held in the file.
-func EditFile(path, key, value string, appendItem bool) (Edit, error) {
+func EditFile(path, key, value string, appendItem bool) (edit Edit, err error) {
+	err = locked(path, func() error {
+		edit, err = editFile(path, key, value, appendItem)
+		return err
+	})
+	return edit, err
+}
+
+// editFile is EditFile for a caller that has the lock.
+func editFile(path, key, value string, appendItem bool) (Edit, error) {
 	resolved, err := resolveKey(key, configDescriptor())
 	if err != nil {
 		return Edit{}, err
@@ -798,7 +816,16 @@ func editYAML(data []byte, edit func(*yaml.Document) error, whole func() ([]byte
 }
 
 // UnsetFile removes one key from a file and reports whether it was there.
-func UnsetFile(path, key string) (bool, error) {
+func UnsetFile(path, key string) (removed bool, err error) {
+	err = locked(path, func() error {
+		removed, err = unsetFile(path, key)
+		return err
+	})
+	return removed, err
+}
+
+// unsetFile is UnsetFile for a caller that has the lock.
+func unsetFile(path, key string) (bool, error) {
 	resolved, err := resolveKey(key, configDescriptor())
 	if err != nil {
 		return false, err
@@ -916,6 +943,10 @@ func schemaOutdated(root *tree.Node) bool {
 // that have them, and a key it does not recognize stays. Two spellings of one
 // key are refused, since keeping either would lose the other.
 func UpdateFile(path string) error {
+	return locked(path, func() error { return updateFile(path) })
+}
+
+func updateFile(path string) error {
 	format, data, root, err := readForEdit(path)
 	if err != nil {
 		return err
@@ -1014,13 +1045,20 @@ func InitFile(path, format string) error {
 	if err != nil {
 		return err
 	}
-	file, err := openNew(path)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return err
-	}
-	return file.Close()
+	return writeNew(path, data)
+}
+
+// writeNew makes a file, and never replaces one.
+func writeNew(path string, data []byte) error {
+	return locked(path, func() error {
+		file, err := openNew(path)
+		if err != nil {
+			return err
+		}
+		if _, err := file.Write(data); err != nil {
+			file.Close()
+			return err
+		}
+		return file.Close()
+	})
 }

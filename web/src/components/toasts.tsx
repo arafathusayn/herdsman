@@ -57,3 +57,11 @@ export function toast(message: string, kind: "ok" | "error" = "ok"): void {
   );
   later(() => setItems((current) => current.filter((item) => item.id !== id)), kind === "error" ? 6400 : 3400);
 }
+
+/** For tests: take every toast away, with the timers that would still change it. */
+export function clearToasts(): void {
+  disposeHost();
+  disposeHost = () => {};
+  host = null;
+  setItems([]);
+}

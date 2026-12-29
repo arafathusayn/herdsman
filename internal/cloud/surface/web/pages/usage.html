@@ -1,0 +1,53 @@
+{{define "usage"}}{{template "head"}}<title>Usage - Herdsman Cloud</title>
+{{template "top" "usage"}}<h1>Usage</h1>
+<nav class="tabs" aria-label="Kinds of usage">
+<a href="/usage"{{if eq .At "/usage"}} aria-current="page"{{end}}>Your own</a>
+{{if .Admin}}<a href="/usage/people"{{if eq .At "/usage/people"}} aria-current="page"{{end}}>People</a>
+{{end}}<a href="/usage/projects"{{if eq .At "/usage/projects"}} aria-current="page"{{end}}>Projects</a>
+</nav>
+{{if and .About (ne .At "/usage")}}<p>Only <strong>{{.About}}</strong>{{if .AboutID}} <code class="note">{{.AboutID}}</code>{{end}}. <a href="{{.Path}}">Show all</a></p>
+{{end}}<form class="days" method="get" action="{{.Path}}">
+{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+{{end}}<p><label for="first">First day</label><input id="first" type="date" name="first" value="{{.First}}" required></p>
+<p><label for="last">Last day</label><input id="last" type="date" name="last" value="{{.Last}}" required></p>
+<button>Show</button>
+</form>
+<p class="quick">{{range .Quick}}<a href="{{.Href}}">{{.Text}}</a> {{end}}</p>
+{{if .Empty}}<p class="empty">{{if .Later}}There is nothing more.{{else}}There is no usage in these days that you may see.{{end}}</p>
+{{end}}{{if .Total}}<h2>All together</h2>
+{{template "uses" .Total}}{{end}}{{range .People}}<section>
+<h2>{{.Name}}</h2>
+{{template "id" .ID}}<p class="note">Used on {{.Days}} {{if eq .Days 1}}day{{else}}days{{end}}.</p>
+{{template "one" .}}{{if .Limits}}<h3>Limits of the accounts</h3>
+<div class="wide" role="region" aria-label="Limits of {{.Name}}" tabindex="0"><table>
+<thead><tr><th scope="col">Limit</th><th scope="col">Used</th><th scope="col">Starts again</th></tr></thead>
+<tbody>
+{{range .Limits}}<tr><th scope="row">{{.Service}}, {{.Account}}{{if .Name}}, {{.Name}}{{end}}{{if .Window}}, {{.Window}}{{end}}</th><td>{{.Used}}</td><td>{{if .Resets}}{{.Resets}}{{else}}not given{{end}}</td></tr>
+{{end}}</tbody>
+</table></div>
+{{end}}</section>
+{{end}}{{range .Projects}}<section>
+<h2>{{if .Href}}<a href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</h2>
+{{with .Total}}<h3>The whole project{{if .Since}}, since you are its admin ({{.Since}}){{end}}</h3>
+{{if .Uses}}{{template "uses" .Uses}}{{else}}<p class="note">Nothing in these days.</p>
+{{end}}{{end}}{{range .People}}<h3>{{.Name}}</h3>
+{{template "id" .ID}}{{template "one" .}}{{end}}</section>
+{{end}}{{if or .Later .Next}}<nav class="pages" aria-label="More usage">{{if .Later}}<a href="{{.FirstPage}}">First page</a>{{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</nav>
+{{end}}<p class="note">{{if eq .At "/usage/projects"}}This is the work that people did in repositories of a project. It is not added to what is reported about people.{{else}}This is what the computers reported about people, for all work. It names no project.{{end}} All numbers are tokens, and are what the person's computer said. Days are in UTC.</p>
+{{template "end"}}{{end}}
+
+{{define "id"}}{{if .}}<p class="note"><code>{{.}}</code></p>
+{{end}}{{end}}
+
+{{define "one"}}{{if .Uses}}{{template "uses" .Uses}}{{end}}{{if .SetAside}}<p class="note">{{.SetAside}} {{if eq .SetAside 1}}series contradicts itself and is{{else}}series contradict themselves and are{{end}} in no number.</p>
+{{end}}{{end}}
+
+{{define "uses"}}<div class="wide" role="region" aria-label="Tokens" tabindex="0"><table>
+<thead><tr><th scope="col">AI tool, account</th><th scope="col">Total</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache read</th><th scope="col">Cache write</th></tr></thead>
+<tbody>
+{{range .}}<tr><th scope="row">{{.Service}}, {{.Account}}{{if .Partly}} <span class="tag">Incomplete</span>{{end}}</th>{{template "number" .Total}}{{template "number" .Input}}{{template "number" .Output}}{{template "number" .CacheRead}}{{template "number" .CacheWrite}}</tr>
+{{end}}</tbody>
+</table></div>
+{{end}}
+
+{{define "number"}}<td>{{if .}}{{.}}{{else}}<span class="note">not known</span>{{end}}</td>{{end}}

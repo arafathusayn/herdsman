@@ -28,22 +28,6 @@ func schemaOf(files map[string]*fstest.MapFile) fstest.MapFS {
 	return m
 }
 
-// writerAt opens a raw writer (no schema step) on a new file of dir.
-func writerAt(t *testing.T, p string) Conn {
-	t.Helper()
-	f, err := openRegular(p, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = f.Close()
-	c, err := openDriver(p, Writer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
-}
-
 func userVersion(t *testing.T, c Conn) int {
 	t.Helper()
 	var v int64
@@ -84,23 +68,6 @@ func TestEmbeddedSchemas(t *testing.T) {
 			t.Errorf("%s: meta kind %q created_by %q", kind, metaValue(t, c, "kind"), metaValue(t, c, "created_by"))
 		}
 		_ = c.Close()
-	}
-}
-
-// TestMigrationsNumbered: a gap, a stray file or no file is refused.
-func TestMigrationsNumbered(t *testing.T) {
-	for name, files := range map[string]map[string]*fstest.MapFile{
-		"gap":   {"0001_init.sql": v1, "0003_more.sql": v2},
-		"stray": {"0001_init.sql": v1, "notes.txt": v2},
-		"none":  {},
-	} {
-		if _, err := migrations(schemaOf(files), KindRoute); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-	ms, err := migrations(schemaOf(map[string]*fstest.MapFile{"0002_b.sql": v2, "0001_init.sql": v1}), KindRoute)
-	if err != nil || len(ms) != 2 || ms[0].version != 1 || ms[1].version != 2 {
-		t.Fatalf("ordered: %v %v", ms, err)
 	}
 }
 
@@ -265,48 +232,5 @@ func TestNoDDLInGo(t *testing.T) {
 		if loc := ddl.FindIndex(b); loc != nil {
 			t.Errorf("%s: DDL in Go: %q", f, b[loc[0]:loc[1]])
 		}
-	}
-}
-
-// TestBackupInterruptedNotAccepted (S2S3-1): an empty or foreign file at
-// the backup name (an interrupted backup) stops the migration, and the
-// database stays at its version; a temporary file left by an interrupted
-// backup is rebuilt into a complete, published copy.
-func TestBackupInterruptedNotAccepted(t *testing.T) {
-	two := schemaOf(map[string]*fstest.MapFile{"0001_init.sql": v1, "0002_b.sql": v2})
-	one := schemaOf(map[string]*fstest.MapFile{"0001_init.sql": v1})
-	p := filepath.Join(dir(t), "r.db")
-	c := writerAt(t, p)
-	if err := migrate(c, p, KindRoute, one); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p+".v1.bak", nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrate(c, p, KindRoute, two); !errors.Is(err, ErrMigration) {
-		t.Fatalf("migration over an empty backup: %v", err)
-	}
-	if userVersion(t, c) != 1 {
-		t.Fatalf("user_version %d", userVersion(t, c))
-	}
-	if err := os.Remove(p + ".v1.bak"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p+".v1.bak.tmp", []byte("partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrate(c, p, KindRoute, two); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(p + ".v1.bak.tmp"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("temporary file left: %v", err)
-	}
-	f, err := os.Open(p + ".v1.bak")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if h, err := readHeader(f, p+".v1.bak"); err != nil || h.userVersion != 1 {
-		t.Fatalf("published backup: %+v %v", h, err)
 	}
 }

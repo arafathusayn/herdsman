@@ -52,30 +52,31 @@ func TestRequests(t *testing.T) {
 		status                   int
 		got                      string
 	}{
-		{"a line", "POST", "/u/good/line", "{}", nil, nil, 200, "line good 2"},
-		{"metrics", "POST", "/u/good/v1/metrics", "{}", json, nil, 200, "metrics good 2"},
-		{"packed", "POST", "/u/good/v1/metrics", packed(100), map[string]string{"Content-Type": "application/json", "Content-Encoding": "gzip"}, nil, 200, "metrics good 100"},
-		{"the largest", "POST", "/u/good/line", strings.Repeat("x", receiver.MaxBody), nil, nil, 200, fmt.Sprintf("line good %d", receiver.MaxBody)},
-		{"too large", "POST", "/u/good/line", strings.Repeat("x", receiver.MaxBody+1), nil, nil, 413, ""},
-		{"too large unpacked", "POST", "/u/good/line", packed(receiver.MaxBody + 1), map[string]string{"Content-Encoding": "gzip"}, nil, 413, ""},
-		{"not gzip", "POST", "/u/good/line", "{}", map[string]string{"Content-Encoding": "gzip"}, nil, 400, ""},
-		{"another packing", "POST", "/u/good/line", "{}", map[string]string{"Content-Encoding": "br"}, nil, 415, ""},
-		{"protobuf", "POST", "/u/good/v1/metrics", "x", map[string]string{"Content-Type": "application/x-protobuf"}, nil, 415, ""},
-		{"an unknown secret", "POST", "/u/bad/line", "{}", nil, nil, 404, ""},
-		{"an unknown secret, GET", "GET", "/u/bad/line", "", nil, nil, 404, ""},
-		{"no secret", "POST", "/line", "{}", nil, nil, 404, ""},
-		{"another path", "POST", "/u/good/v1/logs", "{}", json, nil, 404, ""},
-		{"GET", "GET", "/u/good/line", "", nil, nil, 405, ""},
-		{"a web page", "POST", "/u/good/line", "{}", map[string]string{"Origin": "null"}, nil, 403, ""},
-		{"malformed", "POST", "/u/good/line", "{}", nil, &usage.BadMessageError{Err: errors.New("no")}, 400, "line good 2"},
-		{"it ended", "POST", "/u/good/line", "{}", nil, usage.ErrUnknown, 404, "line good 2"},
-		{"no store", "POST", "/u/good/line", "{}", nil, errors.New("disk"), 503, "line good 2"},
-		{"a fault", "POST", "/u/good/line", "{}", nil, errors.New("panic"), 500, "line good 2"},
+		{"a line", "POST", "/line", "{}", nil, nil, 200, "line good 2"},
+		{"metrics", "POST", "/v1/metrics", "{}", json, nil, 200, "metrics good 2"},
+		{"packed", "POST", "/v1/metrics", packed(100), map[string]string{"Content-Type": "application/json", "Content-Encoding": "gzip"}, nil, 200, "metrics good 100"},
+		{"the largest", "POST", "/line", strings.Repeat("x", receiver.MaxBody), nil, nil, 200, fmt.Sprintf("line good %d", receiver.MaxBody)},
+		{"too large", "POST", "/line", strings.Repeat("x", receiver.MaxBody+1), nil, nil, 413, ""},
+		{"too large unpacked", "POST", "/line", packed(receiver.MaxBody + 1), map[string]string{"Content-Encoding": "gzip"}, nil, 413, ""},
+		{"not gzip", "POST", "/line", "{}", map[string]string{"Content-Encoding": "gzip"}, nil, 400, ""},
+		{"another packing", "POST", "/line", "{}", map[string]string{"Content-Encoding": "br"}, nil, 415, ""},
+		{"protobuf", "POST", "/v1/metrics", "x", map[string]string{"Content-Type": "application/x-protobuf"}, nil, 415, ""},
+		{"an unknown secret", "POST", "/line", "{}", map[string]string{receiver.SessionHeader: "bad"}, nil, 404, ""},
+		{"an unknown secret, GET", "GET", "/line", "", map[string]string{receiver.SessionHeader: "bad"}, nil, 404, ""},
+		{"no secret", "POST", "/line", "{}", map[string]string{receiver.SessionHeader: ""}, nil, 404, ""},
+		{"another path", "POST", "/v1/logs", "{}", json, nil, 404, ""},
+		{"GET", "GET", "/line", "", nil, nil, 405, ""},
+		{"a web page", "POST", "/line", "{}", map[string]string{"Origin": "null"}, nil, 403, ""},
+		{"malformed", "POST", "/line", "{}", nil, &usage.BadMessageError{Err: errors.New("no")}, 400, "line good 2"},
+		{"it ended", "POST", "/line", "{}", nil, usage.ErrUnknown, 404, "line good 2"},
+		{"no store", "POST", "/line", "{}", nil, errors.New("disk"), 503, "line good 2"},
+		{"a fault", "POST", "/line", "{}", nil, errors.New("panic"), 500, "line good 2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, logged := &sink{answer: c.answer}, ""
 			h := receiver.Handler(s, func(format string, args ...any) { logged += fmt.Sprintf(format, args...) })
 			req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+			req.Header.Set(receiver.SessionHeader, "good")
 			for k, v := range c.header {
 				req.Header.Set(k, v)
 			}
@@ -91,13 +92,37 @@ func TestRequests(t *testing.T) {
 	}
 }
 
+// Two sessions in one request, or none, belong to nobody.
+func TestExactlyOneSecret(t *testing.T) {
+	for _, secrets := range [][]string{nil, {"good", "good"}, {"good", "bad"}} {
+		s := &sink{}
+		req := httptest.NewRequest("POST", receiver.LinePath, strings.NewReader("{}"))
+		req.Header[receiver.SessionHeader] = secrets
+		w := httptest.NewRecorder()
+		receiver.Handler(s, t.Logf).ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound || len(s.got) != 0 {
+			t.Errorf("%q: %d, %q", secrets, w.Code, s.got)
+		}
+	}
+}
+
+// post sends a line of the session good.
+func post(address string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodPost, address, strings.NewReader("{}"))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(receiver.SessionHeader, "good")
+	return http.DefaultClient.Do(req)
+}
+
 func TestListenOnlyOnThisMachineAndOnlyOnce(t *testing.T) {
 	s, err := receiver.Listen(0, &sink{}, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := fmt.Sprintf("http://%s:%d/u/good/line", receiver.Host, s.Port())
-	res, err := http.Post(address, "application/json", strings.NewReader("{}"))
+	address := fmt.Sprintf("http://%s:%d%s", receiver.Host, s.Port(), receiver.LinePath)
+	res, err := post(address)
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("%v, %v", res, err)
 	}
@@ -109,7 +134,7 @@ func TestListenOnlyOnThisMachineAndOnlyOnce(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := http.Post(address, "application/json", nil); err == nil {
+	if res, err := post(address); err == nil {
 		_ = res.Body.Close()
 		t.Error("it still answers")
 	}
@@ -122,7 +147,7 @@ func TestCloseLeavesNoRequestBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		if res, err := http.Post(fmt.Sprintf("http://%s:%d/u/good/line", receiver.Host, s.Port()), "application/json", strings.NewReader("{}")); err == nil {
+		if res, err := post(fmt.Sprintf("http://%s:%d%s", receiver.Host, s.Port(), receiver.LinePath)); err == nil {
 			_ = res.Body.Close()
 		}
 	}()
@@ -147,4 +172,21 @@ func (s *slowSink) Line(string, []byte) error {
 	close(s.inside)
 	<-s.release
 	return nil
+}
+
+// The port is free when Close returns, also when the server had no time to begin.
+func TestAPortIsFreeAfterClose(t *testing.T) {
+	first, err := receiver.Listen(0, nil, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := first.Port()
+	_ = first.Close()
+	for range 200 {
+		s, err := receiver.Listen(port, nil, t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = s.Close()
+	}
 }

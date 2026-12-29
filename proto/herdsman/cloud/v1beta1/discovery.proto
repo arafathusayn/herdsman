@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package herdsman.cloud.v1beta1;
+
+option go_package = "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1;cloudv1beta1";
+
+// DiscoveryService says what is at an address, before anybody signs in.
+service DiscoveryService {
+  // Describe says which Cloud this is and how to sign in to it. It says nothing about
+  // people or projects.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+}
+
+message DescribeRequest {}
+
+message DescribeResponse {
+  // Names the installation. It stays when the server moves to another address.
+  string installation_id = 1;
+  // The Cloud's address in its own settings, in its one spelling: https://host in lower
+  // case, with :port when that is not the usual one. A computer that asked another address
+  // does not sign in.
+  string address = 2;
+  // The build of the server.
+  string version = 3;
+  SignInSettings sign_in = 4;
+  // What is switched on: "usage" for the reports about a person, "project_usage" for
+  // records of work in projects. Ignore a name that you do not know.
+  repeated string parts = 5;
+}
+
+// SignInSettings is what a computer needs to sign in at the identity provider.
+message SignInSettings {
+  string issuer = 1;
+  // The client for programs on a computer. If the provider demands a secret with it,
+  // SessionService.BeginSignIn gives that to whoever asks, when the server has it.
+  // Otherwise the person gets it from an admin. It is never in this answer.
+  string client_id = 2;
+  // The organisation's domain at the provider.
+  string domain = 3;
+}

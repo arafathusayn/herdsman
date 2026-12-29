@@ -37,7 +37,11 @@ func (d *Daemon) openOps() error {
 	d.mu.Lock()
 	shared := newSerialConn(c)
 	d.acctDB = shared
-	d.recovery = ops.NewRecovery(ops.RecoveryOptions{StateDir: d.cfg.PrivateHome, Retention: d.cfg.Retention, Policy: d.cfg.RetentionPolicy, Quiesce: d.quiesce,
+	policy := d.cfg.RetentionPolicy
+	if policy != nil {
+		policy = d.readRetention
+	}
+	d.recovery = ops.NewRecovery(ops.RecoveryOptions{StateDir: d.cfg.PrivateHome, Retention: d.cfg.Retention, Policy: policy, Quiesce: d.quiesce,
 		Log: func(format string, args ...any) { d.logf("retention: "+format, args...) }})
 	effects := d.recovery.Effects()
 	maps.Copy(effects, d.operationEffects(shared))
@@ -57,6 +61,7 @@ func (d *Daemon) closeOps() {
 	if cancel != nil {
 		cancel()
 	}
+	d.retentionSettings.close() // Whoever still reads them is cancelled anyway.
 	d.bg.Wait()
 	if c != nil {
 		_ = c.Close()
@@ -104,6 +109,7 @@ var inspectProcedures = map[string]bool{
 	rpc.Path(configv1.ConfigServiceName, "Show"):     true,
 	rpc.Path(configv1.ConfigServiceName, "Validate"): true,
 	rpc.Path(daemonv1.EventServiceName, "Wait"):      true,
+	rpc.Path(daemonv1.UsageServiceName, "Show"):      true,
 }
 
 // inspectNeedsRoute are the reads that only a running route can answer: they

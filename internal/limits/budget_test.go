@@ -192,7 +192,7 @@ func writeSummary(t *testing.T, dir string, sum JobSummary) {
 	if err := os.WriteFile(filepath.Join(dir, "job-summary.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A same-named repeat file in each job directory must not collide during recursion.
+	// A same-named repeat file in each run directory must not collide during recursion.
 	if err := os.WriteFile(filepath.Join(dir, "repeat-0.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -237,9 +237,9 @@ func TestBuildBudgetsFromArtifacts(t *testing.T) {
 		writeSummary(t, filepath.Join(short, "job-"+string(rune('a'+i))), makeSummary("short-"+strconv.Itoa(i), cp[i], peak[i], "ubuntu/24.04", "go1.27.5"))
 	}
 	if _, err := BuildFromArtifacts(short); err == nil {
-		t.Error("BuildFromArtifacts accepted only 4 jobs")
-	} else if !strings.Contains(err.Error(), "need 5 baseline jobs") {
-		t.Errorf("4-job error = %v; want need 5 baseline jobs", err)
+		t.Error("BuildFromArtifacts accepted only 4 runs")
+	} else if !strings.Contains(err.Error(), "need 5 baseline runs") {
+		t.Errorf("4-run error = %v; want need 5 baseline runs", err)
 	}
 
 	dup := t.TempDir()
@@ -477,9 +477,9 @@ func TestBuildFromArtifactsErrorPaths(t *testing.T) {
 		return root
 	}
 	if _, err := BuildFromArtifacts(one(t, func(*JobSummary) {})); err == nil {
-		t.Error("one job accepted")
-	} else if !strings.Contains(err.Error(), "need 5 baseline jobs") {
-		t.Errorf("one job error = %v", err)
+		t.Error("one run accepted")
+	} else if !strings.Contains(err.Error(), "need 5 baseline runs") {
+		t.Errorf("one run error = %v", err)
 	}
 	if _, err := BuildFromArtifacts(one(t, func(s *JobSummary) { s.OS = "" })); err == nil {
 		t.Error("incomplete fingerprint accepted")
@@ -539,7 +539,7 @@ func TestBuildFromArtifactsNoRunIDAndSortKeys(t *testing.T) {
 	}
 
 	// Different keys exercise every comparison in the key sort before the
-	// five-jobs check fails.
+	// five-runs check fails.
 	sortRoot := t.TempDir()
 	specs := []struct {
 		os, arch, command, scenario string
@@ -553,8 +553,8 @@ func TestBuildFromArtifactsNoRunIDAndSortKeys(t *testing.T) {
 		sum.Scenarios[0].Command, sum.Scenarios[0].Scenario = sp.command, sp.scenario
 		writeSummary(t, filepath.Join(sortRoot, "job-"+string(rune('a'+i))), sum)
 	}
-	if _, err := BuildFromArtifacts(sortRoot); err == nil || !strings.Contains(err.Error(), "need 5 baseline jobs") {
-		t.Errorf("sort-key error = %v; want need 5 baseline jobs", err)
+	if _, err := BuildFromArtifacts(sortRoot); err == nil || !strings.Contains(err.Error(), "need 5 baseline runs") {
+		t.Errorf("sort-key error = %v; want need 5 baseline runs", err)
 	}
 }
 

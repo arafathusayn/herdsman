@@ -25,6 +25,11 @@ import (
 
 func newCoreHarness(t *testing.T) (*harness, *coretest.World) {
 	t.Helper()
+	return newCoreHarnessWith(t, func(*Config) {})
+}
+
+func newCoreHarnessWith(t *testing.T, edit func(cfg *Config)) (*harness, *coretest.World) {
+	t.Helper()
 	// A config that a test names with -c takes the place of the one that chooses
 	// core, so the installation has it as its default on every machine.
 	oldBackend := store.NewBackend
@@ -38,6 +43,7 @@ func newCoreHarness(t *testing.T) (*harness, *coretest.World) {
 		cfg.Core = CoreConfig{Socket: w.Core.Socket, App: coretest.AppRunner{W: w}, AppHome: w.AppHome, Procs: w.Procs, Peer: w.Peer,
 			Environ:  []string{"PATH=/usr/bin:/bin", "HOME=" + filepath.Join(dir, "h"), "HERDR_PANE_ID=p9", "LANG=C"},
 			Timeouts: core.Timeouts{Register: 5 * time.Second, Ready: 5 * time.Second, Visibility: 300 * time.Millisecond, Poll: 10 * time.Millisecond}, NoReconcile: true}
+		edit(cfg)
 	})
 	optInCore(t, h)
 	// The inbox's setup proof needs a sandbox policy file to prove.

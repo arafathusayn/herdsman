@@ -153,9 +153,14 @@ func TestDiagnosticVerbsNeedNoKeychain(t *testing.T) {
 	if out, _, code := call(t, "doctor-like"); code != 0 || !strings.Contains(out, "text") {
 		t.Fatalf("%d %q", code, out)
 	}
-	for _, verb := range []string{"doctor", "daemon"} {
+	for _, verb := range []string{"doctor", "daemon", "cloud"} {
 		if !rawOutputVerbs[verb] {
 			t.Errorf("%s must keep its real streams", verb)
+		}
+	}
+	for verb, raw := range map[string]bool{"init": true, "serve": true, "login": false, "whoami": false, "logout": false} {
+		if rawOutput([]string{"cloud", verb}) != raw {
+			t.Errorf("cloud %s keeps its real streams: %v", verb, !raw)
 		}
 	}
 }

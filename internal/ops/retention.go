@@ -135,6 +135,14 @@ func tookTree(owner *snapshot.Owner, folder string) bool {
 	return owner != nil && gitrefs.Identity{RootID: owner.RootID}.IsRoot(folder)
 }
 
+// RetentionError is a value of [retention] that cannot be used. Only Value is from the
+// settings.
+type RetentionError struct{ Key, Value, Want string }
+
+func (e *RetentionError) Error() string {
+	return fmt.Sprintf("retention %s %q: want %s", e.Key, e.Value, e.Want)
+}
+
 // ParseRetention reads the two [retention] values. An empty value leaves that
 // limit at its default.
 func ParseRetention(undo, capacity string) (Retention, error) {
@@ -162,7 +170,7 @@ func parseAge(value string) (time.Duration, error) {
 		var n int64
 		if n, err = strconv.ParseInt(days, 10, 64); err == nil {
 			if n <= 0 || n > math.MaxInt64/int64(24*time.Hour) {
-				return 0, fmt.Errorf("retention undo %q: want a positive duration, as \"720h\" or \"30d\"", value)
+				return 0, &RetentionError{Key: "undo", Value: value, Want: `a positive duration, as "720h" or "30d"`}
 			}
 			age = time.Duration(n) * 24 * time.Hour
 		}
@@ -170,7 +178,7 @@ func parseAge(value string) (time.Duration, error) {
 		age, err = time.ParseDuration(value)
 	}
 	if err != nil || age <= 0 {
-		return 0, fmt.Errorf("retention undo %q: want a positive duration, as \"720h\" or \"30d\"", value)
+		return 0, &RetentionError{Key: "undo", Value: value, Want: `a positive duration, as "720h" or "30d"`}
 	}
 	return age, nil
 }
@@ -184,7 +192,7 @@ func parseSize(value string) (int64, error) {
 	}
 	n, err := strconv.ParseInt(number, 10, 64)
 	if err != nil || n <= 0 || n > math.MaxInt64>>shift {
-		return 0, fmt.Errorf("retention cap %q: want a positive size, as \"20GiB\"", value)
+		return 0, &RetentionError{Key: "cap", Value: value, Want: `a positive size, as "20GiB"`}
 	}
 	return n << shift, nil
 }

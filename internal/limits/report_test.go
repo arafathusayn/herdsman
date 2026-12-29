@@ -21,7 +21,7 @@ func TestArtifactJSONSchema(t *testing.T) {
 		Schema: 1, GeneratedAt: time.Unix(0, 0).UTC(), Command: "wait", Scenario: "idle", Repeat: 0,
 		OS: "linux", Arch: "amd64", OSVersion: "test-os", Kernel: "test-kernel", GoVersion: "go1.27.5",
 		GOMAXPROCS: 4, PageSizeBytes: 4096, BinarySHA256: "abc", BinaryBytes: 123,
-		CPUModel: "cpu", CPUCount: 4, MemTotalBytes: 1024, Runner: limits.Runner{Label: "local", ImageOS: "linux"},
+		CPUModel: "cpu", CPUCount: 4, MemTotalBytes: 1024, Runner: limits.Runner{Label: "local"},
 		PinnedEnv: map[string]string{"TMPDIR": "/tmp"},
 		WarmupS:   5, WindowS: 20, SampleHz: 1,
 		Samples: []limits.SampleJSON{{TMS: 0, CPUS: 0.1, RSSBytes: 10, PeakRSSBytes: 20, PrivateBytes: 5, FDs: 3, Children: 0}},

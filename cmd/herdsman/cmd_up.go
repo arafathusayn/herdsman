@@ -71,6 +71,8 @@ core once (waiting_for_visibility), and for each harness's start line, which
 a person submits in the agent's pane (needs_attention). Then run up
 --continue. The restricted profile runs only Codex, the harness it can
 confine.
+When usage is reported and nobody is signed in for an organisation, a warning
+names it and the sign-in command. The start goes on.
 
 exit codes:
   0  the route is up, --dry-run printed the plan, or the form was canceled
@@ -98,7 +100,7 @@ func (s stepFlag) String() string { return "" }
 
 func (s stepFlag) Set(v string) error {
 	n, verdict, ok := strings.Cut(v, "=")
-	step, err := strconv.Atoi(n)
+	step, err := strconv.ParseInt(n, 10, 32) // a step is an int32 in the request
 	if !ok || err != nil || (verdict != "done" && verdict != "rerun") {
 		return errors.New("want <n>=done or <n>=rerun")
 	}
@@ -261,6 +263,9 @@ func runUp(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		AdjutantKind: f.adjutantKind, OrchestratorKind: f.orchestratorKind, NoAdjutant: f.noAdjutant, ConfigPath: f.config,
 		HerdrSocket: socket, PairManual: upPairMode(f, repo) == "manual", SecretRefs: os.Getenv(secrets.RefsVariable), DryRun: f.dryRun, Continue: f.resume, Verdicts: f.steps,
 		Caller: upCaller(), Kinds: kinds, Date: now().Format("2006-01-02"), Backend: f.backend,
+	}
+	if !f.dryRun {
+		warn(stderr, missingSignIns())
 	}
 	res, err := sdk.Route.Up(ctx, req)
 	if err != nil {

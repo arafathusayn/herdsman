@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/coreview"
 	"github.com/arafathusayn/herdsman/internal/launch"
 	"github.com/arafathusayn/herdsman/internal/profile"
+	"github.com/arafathusayn/herdsman/internal/usage/attach"
+	"github.com/arafathusayn/herdsman/internal/usage/toolfiles"
 )
 
 func init() {
@@ -68,6 +71,35 @@ func runLaunch(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, launchHelp)
 		return launch.ExitUsage
 	}
-	w := &launch.Wrapper{Socket: *socket, Intent: *intent, Stderr: stderr, VerifySandbox: profile.CheckCoreLaunch}
+	w := &launch.Wrapper{Socket: *socket, Intent: *intent, Stderr: stderr, VerifySandbox: profile.CheckCoreLaunch, Report: reportUsage}
 	return w.Main(context.Background())
+}
+
+// reportUsage joins what the person has in the tool's own files with where the
+// session reports to, and writes the settings that the tool starts with.
+func reportUsage(to launch.Reporting, cwd string, args, env []string) (launch.Prepared, error) {
+	found, err := toolfiles.System().Find(to.Service, cwd, env)
+	if err != nil {
+		return launch.Prepared{}, err
+	}
+	read := func(name string) ([]byte, error) {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(cwd, name)
+		}
+		return toolfiles.Read(name)
+	}
+	s, err := attach.Attach(to.Service, attach.Start{Args: args, Env: env}, found, attach.Target{URL: to.URL, File: to.File}, read)
+	if err != nil {
+		return launch.Prepared{}, err
+	}
+	ready := launch.Prepared{Start: func(secret string) ([]string, []string) {
+		return s.Args, attach.WithSecret(to.Service, s.Env, secret)
+	}}
+	if s.Settings != nil {
+		if err := toolfiles.Write(to.File, s.Settings); err != nil {
+			return launch.Prepared{}, err
+		}
+		ready.Discard = func() { _ = os.Remove(to.File) }
+	}
+	return ready, nil
 }

@@ -7,7 +7,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       name="description"
-      content="herdsman runs a whole team of coding agents from one conversation, inside herdr. Install it, run a route, and watch and steer the team from a browser."
+      content="herdsman runs a whole team of coding agents from one conversation. Install it, run a route, keep each task in its own worktree, and watch the team from a browser."
     />
     <title>herdsman docs</title>
     <link rel="icon" type="image/svg+xml" href="../logo.svg" />
@@ -91,22 +91,30 @@
             <p class="nav-head">Concepts</p>
             <a href="#team">The team</a>
             <a href="#route">How a route runs</a>
+            <a href="#backends">Where agents run</a>
             <a href="#pairing">Pairing and security</a>
           </div>
           <div class="nav-group">
             <p class="nav-head">Use</p>
             <a href="#commands">Skill commands</a>
+            <a href="#up">Routes from the terminal</a>
+            <a href="#worktrees">Tasks and worktrees</a>
             <a href="#checkpointer">Checkpointer</a>
+            <a href="#configuration">Configuration</a>
             <a href="#cli">CLI commands</a>
-            <a href="#daemon">Message channel daemon</a>
+            <a href="#daemon">The daemon</a>
             <a href="#web-app">Web app</a>
             <a href="#hosts">Phones and other hosts</a>
             <a href="#options">Web app options</a>
+            <a href="#usage-reports">Usage reports</a>
+            <a href="#cloud">Herdsman Cloud</a>
           </div>
           <div class="nav-group">
             <p class="nav-head">Help</p>
             <a href="#troubleshooting">Troubleshooting</a>
             <a href="#requirements">Requirements</a>
+            <a href="#upgrade">Upgrade</a>
+            <a href="#limits">Promise and limits</a>
           </div>
         </div>
         <div class="nav-foot">
@@ -118,7 +126,7 @@
       <main id="content" class="content">
         <!-- Overview -->
         <section id="overview" class="hero">
-          <p class="eyebrow">A skill for coding agents, and a web app to watch them</p>
+          <p class="eyebrow">A skill, a command and a web app for a team of coding agents</p>
           <h1>Run a whole team of coding agents from one conversation.</h1>
           <p class="lead">
             You talk to one agent: the orchestrator, or an adjutant that relays your briefs and answers to it. The
@@ -163,7 +171,9 @@
                   <path d="M22 21a7 7 0 0 0-4-6.3" /></svg
               ></span>
               <span class="path-title">Run a route</span>
-              <span class="path-text">Install the skill, start the orchestrator in herdr, and give it the tasks.</span>
+              <span class="path-text"
+                >Install the command and the skill, start the orchestrator in herdr, and give it the tasks.</span
+              >
             </a>
             <a class="path" href="#web-app">
               <span class="path-icon"
@@ -185,7 +195,9 @@
                   <path d="M12 17h.01" /></svg
               ></span>
               <span class="path-title">Fix a problem</span>
-              <span class="path-text">Cannot reach a host, a code that expired, an untrusted tap.</span>
+              <span class="path-text"
+                >A host that cannot be reached, a start that waits for you, an untrusted tap.</span
+              >
             </a>
           </div>
         </section>
@@ -194,14 +206,12 @@
         <section id="quick-start">
           <h2>Quick start</h2>
           <p>
-            Two parts work together. The skill runs the team. The
-            <code>herdsman</code> command serves a browser app that shows the team and lets you steer it. You can use
-            the skill alone.
+            The skill runs the team. It runs every step through the <code>herdsman</code> command, which also has the
+            web app, the worktree commands and the daemon inside. Install both, from the same release.
           </p>
-
           <div class="split">
             <div class="card">
-              <p class="card-kicker">The skill</p>
+              <p class="card-kicker">Run a team</p>
               <ol class="steps">
                 <li>
                   <p>
@@ -209,6 +219,12 @@
                     <a href="https://github.com/herdrdev/herdr" rel="noopener">herdr</a>
                     and the coding-agent harnesses you want for each role.
                   </p>
+                </li>
+                <li>
+                  <p>Install the command with Homebrew.</p>
+                  <pre><code>brew tap arafathusayn/tap
+brew trust arafathusayn/tap
+brew install --cask arafathusayn/tap/herdsman</code></pre>
                 </li>
                 <li>
                   <p>Install the skill for the orchestrator's harness. Claude Code:</p>
@@ -223,16 +239,10 @@
               </ol>
             </div>
             <div class="card">
-              <p class="card-kicker">The web app</p>
+              <p class="card-kicker">Watch it in a browser</p>
               <ol class="steps">
                 <li>
-                  <p>Install the command with Homebrew.</p>
-                  <pre><code>brew tap arafathusayn/tap
-brew trust arafathusayn/tap
-brew install --cask arafathusayn/tap/herdsman</code></pre>
-                </li>
-                <li>
-                  <p>Start it on the machine that runs herdr.</p>
+                  <p>Start the web app on the machine that runs herdr.</p>
                   <pre><code>herdsman web --open</code></pre>
                 </li>
                 <li>
@@ -296,7 +306,8 @@ ln -s "$PWD/herdsman/skills/herdsman" &lt;harness skills folder&gt;/herdsman</co
           </p>
 
           <h3 id="install-cli">The herdsman command</h3>
-          <p>One Go binary with the web app inside. Nothing else runs on your machine.</p>
+          <p>One Go binary with the web app inside, for macOS and Linux. Releases are signed.</p>
+
           <div class="tabs" data-tabs>
             <div class="tab-list" role="tablist" aria-label="Install method" hidden>
               <button role="tab" type="button" aria-selected="true" aria-controls="ins-brew" id="ins-brew-tab">
@@ -339,13 +350,18 @@ brew install --cask arafathusayn/tap/herdsman</code></pre>
               </p>
               <pre><code>brew uninstall --cask herdsman
 brew install --cask arafathusayn/tap/herdsman@preview</code></pre>
+              <p>
+                The skill installs from the latest full release. With a release candidate, add
+                <code>--pin v&lt;version&gt;</code> to <code>gh skill install</code>, with the version of the binary.
+              </p>
             </div>
             <div class="tab-panel" role="tabpanel" id="ins-release" aria-labelledby="ins-release-tab">
               <p class="tab-title">Release archive</p>
               <p>
                 Download the archive for macOS or Linux from
                 <a href="https://github.com/arafathusayn/herdsman/releases" rel="noopener">Releases</a>, then put
-                <code>herdsman</code> on your <code>PATH</code>.
+                <code>herdsman</code> on your <code>PATH</code>. Later, <code>herdsman update</code> installs the latest
+                release over it, after it checked the signature. A copy from Homebrew is left to Homebrew.
               </p>
             </div>
             <div class="tab-panel" role="tabpanel" id="ins-source" aria-labelledby="ins-source-tab">
@@ -362,6 +378,11 @@ make build</code></pre>
           <p>Check it, then check that this machine can run a route:</p>
           <pre><code>herdsman version
 herdsman doctor</code></pre>
+          <p>
+            Install the <a href="#daemon">daemon</a> too if you start routes from the terminal, keep projects and tasks,
+            or want to undo a cleanup. The skill's own routes work without it.
+          </p>
+          <pre><code>herdsman daemon install</code></pre>
         </section>
 
         <!-- Team -->
@@ -495,6 +516,59 @@ herdsman doctor</code></pre>
               >
             </p>
           </div>
+        </section>
+
+        <!-- Backends -->
+        <section id="backends">
+          <h2>Where agents run</h2>
+          <p>herdsman can start agents in two places. A route keeps the one that it started on.</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>herdr-core</th>
+                  <th>Herdr TUI</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>What it is</td>
+                  <td>Herdr's terminal server. The native herdr app shows its terminals</td>
+                  <td>Herdr in your terminal, with tabs and panes</td>
+                </tr>
+                <tr>
+                  <td>Runs on</td>
+                  <td>Macs with Apple silicon</td>
+                  <td>macOS and Linux</td>
+                </tr>
+                <tr>
+                  <td>Agents</td>
+                  <td>Claude Code and Codex</td>
+                  <td>Every coding agent that herdr can start and recognize</td>
+                </tr>
+                <tr>
+                  <td>How agents get instructions</td>
+                  <td>They pull them with <code>herdsman notice</code>. No automation types into their terminals</td>
+                  <td>herdsman sends them to the pane</td>
+                </tr>
+                <tr>
+                  <td>Used by</td>
+                  <td><code>herdsman up</code>, by default on a new installation on a Mac with Apple silicon</td>
+                  <td>The skill, always. <code>herdsman up</code> by default on Linux and Intel Macs</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <pre><code><span class="c"># Which one would a route here use, and why?</span>
+herdsman runtime doctor
+
+<span class="c"># Change the default of this installation</span>
+herdsman runtime default herdr-tui</code></pre>
+          <p>
+            <code>--backend</code> chooses for one new route. On herdr-core, some steps need a person, such as
+            submitting an agent's start line; <code>herdsman up</code> names them before it starts.
+          </p>
         </section>
 
         <!-- Pairing -->
@@ -632,6 +706,105 @@ herdsman doctor</code></pre>
 /herdsman status</code></pre>
         </section>
 
+        <!-- Up -->
+        <section id="up">
+          <h2>Routes from the terminal</h2>
+          <p>
+            <code>herdsman up</code> starts a route in one command: the workspace, a private inbox, both coordinators,
+            their pair and the first brief. It needs the <a href="#daemon">daemon</a>. Look at the plan first:
+          </p>
+          <pre><code>herdsman up login-fix -p "Fix issues 12 and 14, one pull request each" \
+  -a "claude --model &lt;model&gt;" -o "claude --model &lt;model&gt;" --dry-run</code></pre>
+          <p>
+            <code>-a</code> and <code>-o</code> are the commands that start the adjutant's and the orchestrator's
+            harness. Without arguments, <code>herdsman up</code> opens a form. If a start stops part way or waits for
+            you, <code>herdsman up --continue</code> goes on.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Command</th>
+                  <th>What it does</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>pause &lt;route&gt;</code></td>
+                  <td>Interrupts the agents and holds the messages. Every pane stays open</td>
+                </tr>
+                <tr>
+                  <td><code>resume &lt;route&gt;</code></td>
+                  <td>Continues a paused route, or starts a stopped one again from its record</td>
+                </tr>
+                <tr>
+                  <td><code>stop &lt;route&gt;</code></td>
+                  <td>Asks each agent for its report, then closes the panes. The work stays on disk</td>
+                </tr>
+                <tr>
+                  <td><code>delete &lt;route&gt;</code></td>
+                  <td>
+                    Removes the route folder and the inbox after a verified snapshot, so <code>herdsman undo</code> can
+                    bring them back
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Each of them shows what it would do with <code>--dry-run</code>.</p>
+        </section>
+
+        <!-- Worktrees -->
+        <section id="worktrees">
+          <h2>Tasks and worktrees</h2>
+          <p>Each task can have its own branch and git worktree. These commands work by the name of the task:</p>
+          <pre><code><span class="c"># Make a branch and a worktree from the fetched base, then enter it</span>
+herdsman new login-fix
+herdsman go login-fix
+
+<span class="c"># See the changes and commit them</span>
+herdsman diff login-fix
+herdsman commit
+
+<span class="c"># Stop what the task runs, then free what it holds</span>
+herdsman down login-fix</code></pre>
+          <p><code>go</code> can change your shell's folder after <code>herdsman config shell install</code>.</p>
+          <ul class="facts">
+            <li>
+              <b>A snapshot comes first.</b> <code>clean</code>, <code>down</code> and <code>prune</code> remove a
+              worktree only after a verified snapshot. It keeps ignored files too, but leaves out what can be built
+              again, such as <code>node_modules</code>. <code>herdsman undo &lt;snapshot&gt;</code> restores it, with
+              the daemon.
+            </li>
+            <li>
+              <b>Stopping is careful.</b> <code>teardown</code> and <code>down</code> signal only what the task alone
+              owns, and check it again right before.
+            </li>
+            <li>
+              <b>Installs need one approval.</b> <code>new</code> runs the project's install command, such as
+              <code>npm ci</code>, only after you approved it for the project:
+              <code>herdsman hook setup --approve</code>. Hooks work the same way.
+            </li>
+            <li>
+              <b>Only a person approves.</b> An approval shows the exact text and takes a typed <code>yes</code> at a
+              terminal. A changed command asks again.
+            </li>
+            <li>
+              <b>A pull request's worktree stays quiet.</b> <code>herdsman go pr:&lt;number&gt;</code> runs no hook and
+              no install there and copies no private file. Read the changes first, then run what you need.
+            </li>
+          </ul>
+          <p>
+            <b>Submodules are the exception.</b> No snapshot holds unsaved or unpushed work inside a submodule. herdsman
+            names those that have some.
+          </p>
+          <p>
+            <code>herdsman project</code> and <code>herdsman task</code> keep projects, their repositories and their
+            tasks in the daemon. <code>herdsman export</code> copies the whole account to a folder, and
+            <code>herdsman import</code> rebuilds it.
+          </p>
+        </section>
+
         <!-- Checkpointer -->
         <section id="checkpointer">
           <h2>Checkpointer</h2>
@@ -683,16 +856,54 @@ herdsman doctor</code></pre>
           </div>
         </section>
 
+        <!-- Configuration -->
+        <section id="configuration">
+          <h2>Configuration</h2>
+          <p>Settings are optional. They are in TOML, YAML or JSON.</p>
+          <pre><code><span class="c"># Make a file, change one key, then see every value and where it came from</span>
+herdsman config init
+herdsman config set --user runtime.backend herdr-tui
+herdsman config show</code></pre>
+          <ul class="facts">
+            <li>
+              <b>Two files.</b> Your own file holds your defaults. A project's file,
+              <code>herdsman.config.toml</code> in the repository or in the folder beside it, ranks above it.
+              <code>-c</code> or <code>HERDSMAN_CONFIG</code> names another one instead of the project's.
+            </li>
+            <li>
+              <b>A repository cannot decide everything.</b> Its own file cannot choose which herdr-core or app is used.
+              Its worktree path and the private files to copy count only after you approve them.
+            </li>
+          </ul>
+          <p>
+            <b>Not everything is enforced.</b> The reference marks such keys with "Not enforced yet", and
+            <code>herdsman doctor</code> names those in your files.
+          </p>
+          <p>
+            Every key is in the
+            <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/config.md" rel="noopener"
+              >configuration reference</a
+            >.
+          </p>
+        </section>
+
         <!-- CLI -->
         <section id="cli">
           <h2>CLI commands</h2>
           <p>
-            Besides <code>web</code>, the <code>herdsman</code> command holds the tools the skill runs. Each one reads
-            strict settings, stops with exit code 2 and the setting's name when one is wrong, and prints its usage and
-            its exit codes with <code>--help</code>. Most print JSON with <code>--json</code>.
+            Each command prints its usage and its exit codes with <code>--help</code>, and most print JSON with
+            <code>--json</code>. A wrong setting stops a command with exit code 2 and the setting's name.
           </p>
           <pre><code>herdsman help
 herdsman &lt;command&gt; --help</code></pre>
+          <p>
+            The
+            <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/commands/index.md" rel="noopener"
+              >command reference</a
+            >
+            has a page for each one.
+          </p>
+          <h3 id="cli-routes">Routes</h3>
           <div class="table-wrap">
             <table>
               <thead>
@@ -703,133 +914,305 @@ herdsman &lt;command&gt; --help</code></pre>
               </thead>
               <tbody>
                 <tr>
-                  <td><code>wait</code></td>
                   <td>
-                    Waits for the next event of the loop: a report, a review, a blocked or stalled agent, a health flag.
-                    Prints <code>TICK</code> when none comes before the deadline.
+                    <code>up</code>, <code>pause</code>, <code>resume</code>, <code>stop</code>, <code>delete</code>
+                  </td>
+                  <td>Start and manage a route. See <a href="#up">Routes from the terminal</a></td>
+                </tr>
+                <tr>
+                  <td><code>runtime</code></td>
+                  <td>
+                    <code>runtime doctor</code> says where a route's agents run and why, <code>runtime ls</code> lists
+                    them, <code>runtime default</code> reads or sets the default, <code>runtime show</code> brings an
+                    agent's terminal forward, and <code>runtime submit</code> types one line as a person
                   </td>
                 </tr>
                 <tr>
-                  <td><code>watch</code></td>
+                  <td><code>web</code></td>
+                  <td>Serves the <a href="#web-app">web app</a></td>
+                </tr>
+                <tr>
+                  <td><code>trace</code></td>
                   <td>
-                    Watches the implementers, the reviewer or pull requests:
-                    <code>implementers|reviewer|prs</code>. <code>prs</code> returns on the first pull request change,
-                    or with a <code>TICK</code>.
+                    Shows a route's git commands, hooks, checks and reviews with their times, or sends them to an
+                    OpenTelemetry collector
                   </td>
                 </tr>
                 <tr>
-                  <td><code>status</code></td>
-                  <td>A health snapshot of every agent in <code>HERDSMAN_STATUS_SPECS</code> and of the machine.</td>
+                  <td><code>cost</code></td>
+                  <td>Reports measured tokens. Nothing in herdsman records them yet, so the report is empty</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <h3 id="cli-tasks">Tasks and worktrees</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Command</th>
+                  <th>What it does</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>new</code>, <code>go</code>, <code>ls</code></td>
+                  <td>Make, enter and list worktrees</td>
                 </tr>
                 <tr>
-                  <td><code>route</code></td>
+                  <td><code>diff</code>, <code>commit</code>, <code>each</code></td>
                   <td>
-                    <code>route check</code> prints an <code>ok</code> or <code>MISSING</code> line per item of a route
-                    folder at a stage (<code>plan</code>, <code>launch</code> or <code>close</code>);
-                    <code>route log</code> appends a dated run-state line.
+                    Show a worktree's changes, commit them with a Conventional Commits message, or run a command in
+                    every worktree
                   </td>
                 </tr>
                 <tr>
-                  <td><code>checkpointer</code></td>
+                  <td><code>hook</code></td>
+                  <td>Shows, approves or runs a worktree hook</td>
+                </tr>
+                <tr>
+                  <td><code>teardown</code></td>
+                  <td>Stops what a task runs and keeps what it holds</td>
+                </tr>
+                <tr>
+                  <td><code>clean</code>, <code>down</code>, <code>prune</code></td>
                   <td>
-                    The checkpointer loop (<code>TARGET=&lt;pane&gt;</code>), one checkpoint (<code>--once</code>) or a
-                    probe of the context size (<code>--probe</code>).
-                    <code>checkpointer guard &lt;name&gt; &lt;pane&gt;</code> checks, in adjutant mode, that the
-                    approved registry still names that pane as the orchestrator.
+                    Free a worktree after a verified snapshot. <code>down</code> stops its processes first, and
+                    <code>prune</code> takes only integrated ones past a minimum age
                   </td>
                 </tr>
                 <tr>
-                  <td><code>message</code></td>
-                  <td>
-                    The adjutant message channel: <code>status</code>, <code>wait</code>, <code>read</code>,
-                    <code>release</code>, <code>ack</code>, <code>send</code>, <code>hold</code> and
-                    <code>unhold</code>, and its services <code>register</code>, <code>courier</code>,
-                    <code>card-watch</code>, <code>resume-goal</code>, <code>authority</code> and
-                    <code>leak-gate</code>. For a route the daemon owns (<code>--route</code>, or
-                    <code>HERDSMAN_ROUTE</code>), the same actions go through the daemon, plus <code>enroll</code>
-                    <span class="muted">(next release)</span>.
-                  </td>
+                  <td><code>undo</code></td>
+                  <td>Restores a snapshot</td>
                 </tr>
                 <tr>
-                  <td><code>daemon</code><br /><span class="muted">next release</span></td>
-                  <td>
-                    The per-user message channel daemon: <code>run</code>, <code>install</code>, <code>uninstall</code>,
-                    <code>start</code>, <code>stop</code>, <code>restart</code>, <code>status</code>,
-                    <code>route</code>, <code>setup</code>, <code>pair</code> and <code>credential</code>. See
-                    <a href="#daemon">Message channel daemon</a>.
-                  </td>
+                  <td><code>resource</code></td>
+                  <td>Records a resource that a task created</td>
                 </tr>
                 <tr>
-                  <td><code>approval-gate</code></td>
-                  <td>
-                    Binds a relayed go to one effect before it runs (<code>consume</code>), and records its outcome
-                    (<code>complete</code>).
-                  </td>
+                  <td><code>project</code>, <code>task</code></td>
+                  <td>Keep projects, their repositories and their tasks</td>
                 </tr>
+              </tbody>
+            </table>
+          </div>
+          <h3 id="cli-setup">Setup</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
                 <tr>
-                  <td><code>transcript-audit</code></td>
-                  <td>
-                    Audits a Claude or Codex transcript for writes outside the allowed roots: <code>GAP</code>,
-                    <code>FLAG</code> and <code>AUDIT</code> lines.
-                  </td>
+                  <th>Command</th>
+                  <th>What it does</th>
                 </tr>
-                <tr>
-                  <td><code>run-check</code></td>
-                  <td>
-                    Runs one heavy check at a time on this machine, under a shared lock, behind a load gate, at a lower
-                    priority. <code>--publish &lt;hours&gt;</code> writes the machine's load reading for the gate.
-                  </td>
-                </tr>
+              </thead>
+              <tbody>
                 <tr>
                   <td><code>doctor</code></td>
                   <td>
-                    Checks that this machine can run a route: herdr, gh, the binary, the inbox, the sandbox, the load.
+                    Checks that this machine can run a route, and lists settings that are deprecated or not enforced
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>config</code></td>
+                  <td>
+                    Reads and changes the <a href="#configuration">configuration</a>, and installs the shell integration
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>daemon</code></td>
+                  <td>Runs and manages <a href="#daemon">the daemon</a></td>
+                </tr>
+                <tr>
+                  <td><code>auth</code>, <code>usage</code> <span class="tag">next release</span></td>
+                  <td>
+                    Set up <a href="#usage-reports">usage reports</a> to your organisation, sign you in, and show what
+                    is sent
                   </td>
                 </tr>
                 <tr>
                   <td><code>models</code></td>
                   <td>
-                    Probes each installed harness for its version, models, efforts and default effort as it reports
-                    them. <code>models last</code> and <code>models save</code> keep your last pick for each role.
+                    Lists the models and efforts of each installed harness, as it reports them.
+                    <code>models last</code> and <code>models save</code> keep your last pick for each role
                   </td>
                 </tr>
                 <tr>
-                  <td><code>afk</code></td>
+                  <td><code>export</code>, <code>import</code></td>
+                  <td>Copy the whole account to a folder, and rebuild it from one</td>
+                </tr>
+                <tr>
+                  <td><code>suggest</code></td>
                   <td>
-                    How long you have been away: the machine's idle time or your newest message, whichever is newer.
+                    Searches a catalog of tips and tools, ranked for this machine and project. <code>recommend</code> is
+                    the same
                   </td>
                 </tr>
                 <tr>
-                  <td><code>review</code></td>
+                  <td><code>update</code>, <code>version</code></td>
+                  <td>Install the latest signed release, and print the version</td>
+                </tr>
+                <tr>
+                  <td><code>spec</code>, <code>mcp</code></td>
                   <td>
-                    <code>review start --worktree &lt;path&gt; --head &lt;commit&gt;</code>
-                    prepares a clean, detached worktree for a reviewer, with its own build caches.
+                    Print the contracts, and serve the daemon to agents as MCP tools. See the
+                    <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/sdk.md" rel="noopener">SDK</a>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p>The commands marked <i>next release</i> are on <code>main</code>; build from source to use them now.</p>
+          <details class="fold" id="cli-skill">
+            <summary>Commands that the skill and the agents run</summary>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Command</th>
+                    <th>What it does</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>wait</code></td>
+                    <td>
+                      Waits for the next event of the loop: a report, a review, a blocked or stalled agent, a health
+                      flag. Prints <code>TICK</code> when none comes before the deadline
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>watch</code></td>
+                    <td>
+                      Watches the implementers, the reviewer or pull requests: <code>implementers|reviewer|prs</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>status</code></td>
+                    <td>A health snapshot of every agent in <code>HERDSMAN_STATUS_SPECS</code> and of the machine</td>
+                  </tr>
+                  <tr>
+                    <td><code>route</code></td>
+                    <td>
+                      <code>route check</code> prints an <code>ok</code> or <code>MISSING</code> line per item of a
+                      route folder at a stage (<code>plan</code>, <code>launch</code> or <code>close</code>);
+                      <code>route log</code> appends a dated run-state line
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>checkpointer</code></td>
+                    <td>
+                      The checkpointer loop (<code>TARGET=&lt;pane&gt;</code>), one checkpoint (<code>--once</code>) or
+                      a probe of the context size (<code>--probe</code>).
+                      <code>checkpointer guard &lt;name&gt; &lt;pane&gt;</code> checks that the approved registry still
+                      names that pane as the orchestrator
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>message</code></td>
+                    <td>
+                      The adjutant message channel: <code>status</code>, <code>wait</code>, <code>read</code>,
+                      <code>release</code>, <code>ack</code>, <code>send</code>, <code>hold</code> and
+                      <code>unhold</code>, and its services. For a route that the daemon owns (<code>--route</code>, or
+                      <code>HERDSMAN_ROUTE</code>), the same actions go through the daemon, plus <code>enroll</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>notice</code></td>
+                    <td>
+                      An agent on herdr-core pulls its instructions with it: <code>notice wait</code>,
+                      <code>notice read</code> and <code>notice ack</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>launch</code></td>
+                    <td>herdr-core runs it to start an agent in its terminal</td>
+                  </tr>
+                  <tr>
+                    <td><code>approval-gate</code></td>
+                    <td>
+                      Binds a relayed go to one effect before it runs (<code>consume</code>), and records its outcome
+                      (<code>complete</code>)
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>transcript-audit</code></td>
+                    <td>
+                      Audits a Claude or Codex transcript for writes outside the allowed folders: <code>GAP</code>,
+                      <code>FLAG</code> and <code>AUDIT</code> lines
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>run-check</code></td>
+                    <td>
+                      Runs one heavy check at a time on this machine, under a shared lock, behind a load gate, at a
+                      lower priority
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>review</code></td>
+                    <td>
+                      <code>review start --worktree &lt;path&gt; --head &lt;commit&gt;</code> prepares a clean, detached
+                      worktree for a reviewer
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>afk</code></td>
+                    <td>
+                      How long you have been away: the machine's idle time or your newest message, whichever is newer
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
+          <p>
+            <code>herdsman eval</code> is
+            <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/experimental.md" rel="noopener"
+              >experimental</a
+            >. <code>herdsman plugin</code> refuses every verb, because herdsman does not run plugins.
+          </p>
         </section>
 
         <!-- Daemon -->
         <section id="daemon">
-          <h2>Message channel daemon</h2>
+          <h2>The daemon</h2>
           <p>
-            Without the daemon, each route with an adjutant runs its own courier and watcher as
-            <code>herdsman message</code> services. <code>herdsman daemon</code> is one process per user that can own a
-            route's channel instead: it serves the message commands over a local socket, imports the route into a SQLite
-            database with a journal and crash replay, and file-mode writers refuse an inbox it owns.
+            <code>herdsman daemon</code> is one process per user. It keeps routes, projects, tasks and snapshots in
+            SQLite databases, serves the commands over a local socket, and can carry a route's messages.
           </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Needs the daemon</th>
+                  <th>Works without it</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <code>up</code>, <code>pause</code>, <code>resume</code>, <code>stop</code>, <code>delete</code>,
+                    <code>runtime</code>, <code>project</code>, <code>task</code>, <code>teardown</code>,
+                    <code>down</code>, <code>undo</code>, <code>export</code>, <code>suggest</code>, <code>trace</code>,
+                    and agents on herdr-core
+                  </td>
+                  <td>
+                    The skill's own routes, <code>new</code>, <code>go</code>, <code>ls</code>, <code>diff</code>,
+                    <code>commit</code>, <code>each</code>, <code>clean</code>, <code>prune</code>,
+                    <code>config</code> and <code>web</code>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <p class="note">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z" />
               <path d="M12 8h.01" />
-              <path d="M11 12h1v5h1" />
-            </svg>
-            <span
-              >The daemon is on <code>main</code> and comes with the next release. The skill's routes still start the
-              file-mode services, so moving a route to the daemon is a step you run by hand.</span
+              <path d="M11 12h1v5h1" /></svg
+            ><span
+              >Without the daemon, each route with an adjutant runs its own courier and watcher as
+              <code>herdsman message</code> services. The skill's routes still start those, so moving such a route to
+              the daemon is a step you run by hand.</span
             >
           </p>
           <pre><code><span class="c"># Install the LaunchAgent (macOS) or the systemd user unit (Linux), then check it</span>
@@ -846,8 +1229,9 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
           <ul class="facts">
             <li>
               <b>Private home.</b> Its files live where no sandboxed agent can reach: <code>--private-home</code>, else
-              <code>HERDSMAN_PRIVATE_HOME</code>, else <code>~/.herdsman-private</code>. The route databases are SQLite
-              files under <code>daemon/routes/</code> there, and its socket is <code>run/daemon.sock</code>.
+              <code>HERDSMAN_STATE_DIR</code>, else <code>HERDSMAN_PRIVATE_HOME</code>, else
+              <code>~/.herdsman-private</code>. The route databases are SQLite files under
+              <code>daemon/routes/</code> there, and its socket is <code>run/daemon.sock</code>.
             </li>
             <li>
               <b>Routes.</b> <code>route create</code> makes a new route. <code>route adopt</code> moves an existing
@@ -875,7 +1259,8 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
             <li>
               <b>Supervisor.</b> <code>start</code>, <code>stop</code> and <code>restart</code> go through the
               LaunchAgent or unit; a stopped daemon stays stopped until <code>start</code>. <code>uninstall</code> stops
-              it and removes the unit. Only one daemon runs per account.
+              it and removes the unit. Only one daemon runs per account. After an upgrade, <code>install</code> or
+              <code>restart</code> names each route whose setup proof is stale, with the command that renews it.
             </li>
             <li>
               <b>What changes for a route.</b> Once the daemon owns a route's inbox, <code>herdsman message</code> takes
@@ -884,7 +1269,7 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
             </li>
             <li>
               <b>Exit codes.</b> <code>0</code> done; <code>1</code> the daemon is down or degraded
-              (<code>status</code>), or no answer within 10 s (<code>start</code>, <code>stop</code>,
+              (<code>status</code>), or no answer within 10 s, on macOS 30 s (<code>start</code>, <code>stop</code>,
               <code>restart</code>, <code>uninstall</code>); <code>2</code> usage, a refusal, another daemon of this
               account running, or no attended terminal; <code>3</code> the human boundary; <code>75</code> retryable:
               busy, the route is unowned, herdr is unreachable, or the daemon is not answering.
@@ -979,17 +1364,29 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
             <span>Press <kbd>⌘K</kbd> or <kbd>Ctrl+K</kbd> anywhere in the app to open the command palette.</span>
           </p>
 
+          <p>
+            With the daemon running, on this computer only, the app also has pages for projects, tasks, worktrees,
+            suggestions, traces and a route's agents. A page says when the herdsman on a host is too old for it.
+          </p>
+          <h3 id="which-server">Which terminals it shows <span class="tag">next release</span></h3>
+          <p>
+            In 0.8.0 the app shows the terminals of the Herdr TUI. From the next release, <code>herdsman web</code> asks
+            at a terminal whether to show herdr-core or the Herdr TUI, and <code>--backend</code> answers the question.
+            On herdr-core the app shows each terminal's status and text, but does not type into it or open, rename or
+            close one. <b>New route</b> in the sidebar then previews a route and shows the
+            <code>herdsman up</code> command that starts it, with the daemon and a server that listens on this computer
+            only.
+          </p>
           <h3 id="new-route">Create a route</h3>
           <p>
-            <b>New route</b> beside the Workspaces heading in the sidebar, or <code>Route: New route…</code> in the
-            palette, opens a form. It first offers the recommended setup, or a custom one. Each role then offers your
-            previous choice of harness, model and effort; <b>Choose again</b> reads the harness lists afresh. Pick a
-            folder, type the request, confirm the GitHub account that can read the repository, and press
-            <b>Start route</b>. The app opens a herdr tab named <code>&lt;project&gt;-orchestrator</code>, starts the
-            harness, model and effort you chose through herdr, sends <code>/herdsman run "&lt;request&gt;"</code> (<code
-              >$herdsman</code
-            >
-            for Codex), and splits a <code>checkpointer</code> pane beside it.
+            <b>New route</b> in the sidebar, or <code>Route: New route…</code> in the command palette, opens a form that
+            starts a route for you. From the next release, only the command palette opens it, on the Herdr TUI. It first
+            offers the recommended setup, or a custom one. Each role then offers your previous choice of harness, model
+            and effort; <b>Choose again</b> reads the harness lists afresh. Pick a folder, type the request, confirm the
+            GitHub account that can read the repository, and press <b>Start route</b>. The app opens a herdr tab named
+            <code>&lt;project&gt;-orchestrator</code>, starts the harness, model and effort you chose through herdr,
+            sends <code>/herdsman run "&lt;request&gt;"</code> (<code>$herdsman</code> for Codex), and splits a
+            <code>checkpointer</code> pane beside it.
           </p>
           <p>
             Models and efforts come from each installed harness, as it reports them, newest first; the same probe runs
@@ -1140,9 +1537,14 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
                   <td>A route folder to show first (repeatable)</td>
                 </tr>
                 <tr>
+                  <td><code>--backend &lt;name&gt;</code><br /><span class="muted">next release</span></td>
+                  <td>asked at a terminal</td>
+                  <td>The server whose terminals to show: <code>herdr-core</code> or <code>herdr-tui</code></td>
+                </tr>
+                <tr>
                   <td><code>--session &lt;name&gt;</code></td>
                   <td><code>HERDR_SESSION</code></td>
-                  <td>The herdr session</td>
+                  <td>The herdr session. With <code>--backend</code>, the session of that server</td>
                 </tr>
                 <tr>
                   <td><code>--open</code>, <code>--no-qr</code></td>
@@ -1152,6 +1554,86 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
               </tbody>
             </table>
           </div>
+        </section>
+
+        <!-- Usage reports -->
+        <section id="usage-reports">
+          <h2>Usage reports <span class="tag">next release</span></h2>
+          <p>
+            An organisation can see on which days its people start agents, and how close its Claude accounts are to
+            their limits. This is off until you set it up, and herdsman works without it and without a sign-in. There is
+            no central herdsman server: the reports go only to the addresses that you name.
+          </p>
+          <pre><code><span class="c"># Set it up in one line, and sign in with your work account</span>
+herdsman auth setup --domain example.org --client-id &lt;client id&gt; \
+  --endpoint https://otel.example.org --company-accounts claude:&lt;organisation id&gt;
+
+<span class="c"># See what waits to be sent, whether it arrives, and what is in the way</span>
+herdsman usage show
+herdsman usage status
+herdsman usage doctor</code></pre>
+          <ul class="facts">
+            <li>
+              <b>What is sent.</b> Under your work sign-in: the days, in UTC, on which you start a session of a service
+              that the organisation tracks, and how much of the limits of its listed Claude accounts is used. The day
+              counts with your own account too, but the report does not say which tool or account it was. No prompts,
+              code or file names.
+            </li>
+            <li>
+              <b>Your own account.</b> Its token counts for each session and day, with the plan when available and the
+              time of the last use, are sent only after you say yes at a terminal with
+              <code>herdsman usage personal on &lt;service&gt;</code>. For Claude, this covers every identified account
+              outside the configured company lists. Codex and Antigravity do not say which account they use, so for them
+              the yes covers every session that reports. <code>off</code> takes the yes back and deletes such reports
+              that wait; the days are still sent.
+            </li>
+            <li>
+              <b>The sign-in.</b> <code>auth setup</code> asks for a required option that is missing. It works with
+              Google and with other OpenID Connect providers. The sign-in is kept in the system's keychain.
+              <code>herdsman auth login</code> signs you in again, and <code>herdsman auth logout</code> signs you out
+              and deletes the reports that wait.
+            </li>
+            <li>
+              <b>Several organisations.</b> Run <code>auth setup</code> once for each. Each has its own sign-in,
+              accounts and addresses. Then <code>login</code>, <code>logout</code> and <code>personal on</code> need
+              <code>--org &lt;name&gt;</code>. <code>personal off</code> without it applies to all of them.
+            </li>
+            <li>
+              <b>For the organisation.</b> The addresses are those of an OpenTelemetry Collector that you run. It has to
+              check the token of each request itself, with the domain in it. The
+              <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/usage-collector.md" rel="noopener"
+                >guide for the server</a
+              >
+              has tested settings. <code>herdsman usage report</code> makes a weekly report from the Collector's file
+              and a staff list.
+            </li>
+            <li>
+              <b>What is not counted.</b> Agents in a container, Claude Code and Codex in the Herdr TUI, agents under
+              the <code>restricted</code> profile, and sessions that the web app or you yourself start.
+              <code>herdsman usage status</code> says what is not counted. Codex sends its metrics to one place, so
+              OpenAI gets none from a session that reports.
+            </li>
+          </ul>
+        </section>
+
+        <!-- Herdsman Cloud -->
+        <section id="cloud">
+          <h2>Herdsman Cloud <span class="tag">beta</span></h2>
+          <p>
+            A server that an organisation runs for itself. People sign in with their work accounts at Google, and admins
+            look after people and projects. herdsman works without it, and nothing starts it or talks to it until you
+            give the command.
+          </p>
+          <pre><code><span class="c"># Sign in to the Cloud of your organisation</span>
+herdsman cloud login --url https://cloud.example.com
+herdsman cloud whoami</code></pre>
+          <p>
+            The
+            <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/cloud.md" rel="noopener"
+              >guide for Herdsman Cloud</a
+            >
+            says how to set one up, what it keeps, and what it does not do: there is no backup yet.
+          </p>
         </section>
 
         <!-- Troubleshooting -->
@@ -1208,6 +1690,35 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
               </p>
             </details>
             <details class="fold">
+              <summary><code>herdsman up</code> says that it waits for a person</summary>
+              <p>
+                On herdr-core, a person opens the herdr app once and submits each agent's start line. Do the step that
+                it names, then run <code>herdsman up --continue</code>.
+              </p>
+            </details>
+            <details class="fold">
+              <summary><code>herdsman new</code> did not install the packages</summary>
+              <p>
+                The project's install command needs your approval once. Read it, type <code>yes</code>, and later
+                worktrees run it by themselves:
+              </p>
+              <pre><code>herdsman hook setup --approve</code></pre>
+            </details>
+            <details class="fold">
+              <summary>A command says that the daemon is not running</summary>
+              <p>Install it, or start it again. Then look at its health:</p>
+              <pre><code>herdsman daemon install
+herdsman daemon status</code></pre>
+            </details>
+            <details class="fold">
+              <summary><code>daemon status</code> shows <code>setup-proof-stale</code></summary>
+              <p>
+                A route's setup proof is tied to the version, so an upgrade makes it stale.
+                <code>herdsman daemon restart</code> prints the <code>herdsman daemon setup</code> command for each
+                route. Run it at a terminal.
+              </p>
+            </details>
+            <details class="fold">
               <summary>A message or daemon command exits 75</summary>
               <p>
                 It is retryable: the daemon is busy or not answering, the route is unowned, or herdr is unreachable. Run
@@ -1233,13 +1744,17 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
                   <td>
                     <a href="https://github.com/herdrdev/herdr" rel="noopener">herdr</a>
                   </td>
-                  <td>Runs every agent in its own pane.</td>
+                  <td>
+                    Runs every agent in its own terminal. The skill needs the Herdr TUI. Agents on herdr-core also need
+                    the native herdr app and a Mac with Apple silicon.
+                  </td>
                 </tr>
                 <tr>
                   <td>The <code>herdsman</code> binary</td>
                   <td>
                     On <code>PATH</code>, for macOS or Linux (the Homebrew cask or a release archive). The skill runs
-                    every command through it; no <code>jq</code> or <code>nc</code> needed. A browser for the web app.
+                    every command through it; no <code>jq</code> or <code>nc</code> needed. macOS 13 or later on Apple
+                    silicon or Intel; Linux on x86-64 or ARM. There is no Windows build.
                   </td>
                 </tr>
                 <tr>
@@ -1256,6 +1771,13 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
                     Runs the route folder's one-line <code>run-check.sh</code> wrapper (<code
                       >exec herdsman run-check "$@"</code
                     >), which every check goes through. The macOS default shell works.
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>lsof</code></td>
+                  <td>
+                    The commands that stop or free a task find its processes and ports with it. macOS has it; on Linux
+                    it can be a package to install.
                   </td>
                 </tr>
                 <tr>
@@ -1278,9 +1800,90 @@ herdsman daemon pair approve &lt;route&gt; &lt;sha256&gt;</code></pre>
               ><code>gh skill install</code> takes the skill from the latest release. Keep the skill and the
               <code>herdsman</code> binary on the same release: <code>gh skill update</code> for the skill,
               <code>brew upgrade --cask herdsman</code> for the binary. A skill linked from a clone of
-              <code>main</code> needs a <code>herdsman</code> built from <code>main</code>. The daemon is on
-              <code>main</code> and comes with the next release.</span
+              <code>main</code> needs a <code>herdsman</code> built from <code>main</code>.</span
             >
+          </p>
+        </section>
+
+        <!-- Upgrade -->
+        <section id="upgrade">
+          <h2>Upgrade</h2>
+          <p>The latest release is 0.8.0. From 0.6.0:</p>
+          <pre><code>brew update &amp;&amp; brew upgrade --cask herdsman
+gh skill update
+herdsman daemon install</code></pre>
+          <p>
+            If you used a preview of 0.7.0, also look at what it approved, because the previews did not ask at a
+            terminal:
+          </p>
+          <pre><code>herdsman config approvals list
+herdsman daemon automations list</code></pre>
+          <p>
+            An older herdsman refuses databases that a newer one has opened. To be able to go back, run
+            <code>herdsman export &lt;folder&gt;</code> before an upgrade from 0.7 or later. The
+            <a href="https://github.com/arafathusayn/herdsman/releases" rel="noopener">release notes</a> say what
+            changed.
+          </p>
+        </section>
+
+        <!-- Limits -->
+        <section id="limits">
+          <h2>Promise and limits</h2>
+          <p>
+            herdsman is before 1.0. From 1.0 on, a released command, option, exit code, JSON field, setting or contract
+            can gain things but not lose or change them.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Limit today</th>
+                  <th>What it means</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>No merging</td>
+                  <td>No herdsman command merges a change.</td>
+                </tr>
+                <tr>
+                  <td>No spending or agent limits</td>
+                  <td>You can write them under <code>[policy]</code>, but they are not enforced yet.</td>
+                </tr>
+                <tr>
+                  <td>No costs</td>
+                  <td>
+                    herdsman does not measure costs itself. The usage reports do not fill <code>herdsman cost</code>.
+                  </td>
+                </tr>
+                <tr>
+                  <td>No plugins</td>
+                  <td>The contract exists, but herdsman does not run plugins.</td>
+                </tr>
+                <tr>
+                  <td>No independent attack test</td>
+                  <td>
+                    The approval rules are tested, but nobody independent has tried to break them yet. Read a stranger's
+                    pull request before you run anything in its worktree.
+                  </td>
+                </tr>
+                <tr>
+                  <td>Experimental parts</td>
+                  <td>Automations, <code>herdsman eval</code> and the plugin contract can change between releases.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>
+            The
+            <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/threat-model.md" rel="noopener"
+              >threat model</a
+            >
+            says what herdsman defends against and what it leaves to you. The
+            <a href="https://github.com/arafathusayn/herdsman/blob/main/docs/adr/README.md" rel="noopener"
+              >design decisions</a
+            >
+            say why it works as it does.
           </p>
         </section>
 

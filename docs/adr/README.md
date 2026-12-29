@@ -43,3 +43,26 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0037](0037-the-web-app-s-http-api-is-internal.md) | The web app's HTTP API is internal |
 | [0038](0038-usage-reports-go-only-where-the-owner-says.md) | Usage reports go only where the owner says |
 | [0039](0039-the-web-app-shows-one-chosen-server.md) | The web app shows one chosen server |
+| [0040](0040-the-daemon-owns-the-sign-in.md) | The daemon owns the sign-in |
+| [0041](0041-usage-is-reported-to-each-organisation-by-itself.md) | Usage is reported to each organisation by itself |
+| [0042](0042-how-usage-reports-are-sent.md) | How usage reports are sent |
+| [0043](0043-what-a-browser-can-ask-of-the-daemon.md) | What a browser can ask of the daemon |
+| [0044](0044-the-checks-run-before-a-push.md) | The checks run before a push |
+| [0046](0046-the-cloud-s-rights-are-one-table.md) | The Cloud's rights are one table |
+| [0047](0047-what-is-a-plugin-in-the-cloud.md) | What is a plugin in the Cloud |
+| [0048](0048-how-the-cloud-keeps-its-data.md) | How the Cloud keeps its data |
+| [0049](0049-how-people-sign-in-to-the-cloud.md) | How people sign in to the Cloud |
+| [0050](0050-what-counts-as-usage-in-the-cloud.md) | What counts as usage in the Cloud |
+| [0051](0051-the-contract-of-the-cloud.md) | The contract of the Cloud |
+| [0052](0052-where-the-keys-of-the-cloud-are.md) | Where the keys of the Cloud are |
+| [0053](0053-how-a-server-of-the-cloud-starts.md) | How a server of the Cloud starts, and who gets through |
+| [0054](0054-how-a-call-to-the-cloud-gets-its-answer.md) | How a call to the Cloud gets its answer |
+| [0055](0055-the-daemon-keeps-the-sign-in-at-a-cloud.md) | The daemon keeps the sign-in at a Cloud |
+| [0057](0057-calls-to-a-cloud-go-through-the-daemon.md) | Calls to a Cloud go through the daemon in the Cloud's own contract |
+| [0061](0061-how-a-browser-signs-in-to-the-cloud.md) | How a browser signs in to the Cloud |
+| [0063](0063-an-ai-tool-has-a-sign-in-of-its-own.md) | An AI tool has a sign-in of its own |
+| [0064](0064-how-a-cloud-is-backed-up.md) | How a Cloud is backed up and comes back |
+| [0065](0065-an-admin-registers-the-ai-tools.md) | An admin registers the AI tools |
+| [0066](0066-how-a-person-lets-an-ai-tool-in.md) | How a person lets an AI tool in |
+| [0067](0067-what-an-ai-tool-can-ask.md) | What an AI tool can ask, and how |
+| [0068](0068-the-cloud-can-give-the-secret-of-its-desktop-client.md) | The Cloud can give the secret of its Desktop client |

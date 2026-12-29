@@ -19,6 +19,9 @@ An "inactive" line names each configuration file that sets a key herdsman does
 not enforce yet, with the keys.
 A "setup" line names each route whose setup proof is stale, as it is after a
 change of version, with the command a person runs to renew it.
+A "usage" line names each organisation whose usage is not recorded because
+nobody is signed in for it, with the command to sign in. It appears only when
+usage is reported and the daemon answers.
 --json prints one object {"ok": bool, "checks": [{"level","check","detail"}]};
 a deprecated check adds "deprecation": {"kind","name","replacement","since","fix"}
 and a setup check adds "setup": {"route","command","note"}.

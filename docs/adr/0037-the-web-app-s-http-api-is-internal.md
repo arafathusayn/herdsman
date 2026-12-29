@@ -1,6 +1,6 @@
 # 0037: The web app's HTTP API is internal
 
-Status: accepted; amends 0004 and 0014
+Status: accepted; amends 0004 and 0014; amended by 0043
 
 ## Context
 

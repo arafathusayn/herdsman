@@ -44,6 +44,9 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	if os.Getenv(testIgnoredInt) == "" {
+		heedIgnoredSignals()
+	}
 	os.Exit(agenttest.Main(m))
 }
 
@@ -113,7 +116,7 @@ func TestGateSignalReleasesItsLocks(t *testing.T) {
 		t.Run(sig.String(), func(t *testing.T) {
 			cmd, apr, locks := startHeldGate(t)
 			_ = cmd.Process.Signal(sig)
-			err := cmd.Wait()
+			err := waitSignalled(t, cmd)
 			if code := cmd.ProcessState.ExitCode(); code != 128+int(sig) {
 				t.Errorf("exit %d (%v), want %s", code, err, strconv.Itoa(128+int(sig)))
 			}
@@ -138,7 +141,7 @@ func endsOnTERMOnly(t *testing.T, cmd *exec.Cmd) {
 	_ = cmd.Process.Signal(syscall.SIGHUP)
 	time.Sleep(300 * time.Millisecond)
 	_ = cmd.Process.Signal(syscall.SIGTERM)
-	err := cmd.Wait()
+	err := waitSignalled(t, cmd)
 	if code := cmd.ProcessState.ExitCode(); code != 128+int(syscall.SIGTERM) {
 		t.Errorf("exit %d (%v), want %d", code, err, 128+int(syscall.SIGTERM))
 	}

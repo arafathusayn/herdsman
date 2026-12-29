@@ -244,13 +244,23 @@ func toJSON(value any) (string, error) {
 	return string(data), nil
 }
 
+// longestTypo is the longest name that is compared with others, in bytes. A
+// repository chooses both names, and comparing takes the product of their lengths.
+const longestTypo = 128
+
 // nearest returns the candidate closest to name, or "" when none is close
 // enough to be what was meant. A tie goes to the first in byte order.
 func nearest(name string, candidates []string) string {
 	sorted := slices.Sorted(slices.Values(candidates))
+	if len(name) > longestTypo {
+		return ""
+	}
 	limit := max(2, utf8.RuneCountInString(name)/3)
 	best, bestDistance := "", limit+1
 	for _, candidate := range sorted {
+		if len(candidate) > longestTypo {
+			continue
+		}
 		if distance := editDistance(name, candidate); distance < bestDistance {
 			best, bestDistance = candidate, distance
 		}

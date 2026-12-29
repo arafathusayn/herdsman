@@ -133,6 +133,14 @@ func (w *World) SetProcess(pane string, shellPID int, foreground ...int) {
 	w.process[pane] = map[string]any{"pane_id": pane, "shell_pid": shellPID, "tty": "/dev/ttys-fake", "foreground_processes": procs}
 }
 
+// SetProgram is SetProcess with one program in the foreground, and its command line.
+func (w *World) SetProgram(pane string, pid int, argv ...string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.process[pane] = map[string]any{"pane_id": pane, "shell_pid": 1, "tty": "/dev/ttys-fake",
+		"foreground_processes": []map[string]any{{"pid": pid, "name": argv[0], "argv": argv}}}
+}
+
 func str(p map[string]any, key string) string {
 	v, _ := p[key].(string)
 	return v
