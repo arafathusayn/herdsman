@@ -89,7 +89,9 @@ const cloudProjectsOptions = `
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
       command with its id. The Cloud does an order once, however often it comes,
-      for the person and the computer that began it, and others are refused
+      for the person and the computer that began it, and others are refused.
+      Give the id whole: without the part from the @ on nobody checks who began
+      it, and for somebody else the Cloud would do it anew
   --json
       prints the result as one JSON object
 
