@@ -117,6 +117,32 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		"POST /sign-out":        "page: a session can be ended by whoever has it, also when it is over",
 		"GET /signed-out":       "page: it says only that this browser is not signed in",
 		"GET /style.css":        "page: it is the same for everybody",
+
+		"GET /people":                "browser: person.read, rights.read",
+		"GET /people/person":         "browser: person.read, rights.read",
+		"GET /people/confirm":        "browser: person.read, rights.read",
+		"POST /people/end-access":    "browser: person.end_access",
+		"POST /people/remove":        "browser: person.remove",
+		"POST /people/take-back":     "browser: person.restore",
+		"POST /people/make-admin":    "browser: platform_admin.grant",
+		"POST /people/dismiss-admin": "browser: platform_admin.revoke",
+
+		"GET /projects":                        "browser: project.read",
+		"GET /projects/project":                "browser: project.read, member.read, person.read, repository.read",
+		"GET /projects/member":                 "browser: project.read, member.read, person.read",
+		"GET /projects/confirm":                "browser: project.read, member.read, person.read, repository.read",
+		"POST /projects/create":                "browser: project.create",
+		"POST /projects/rename":                "browser: project.change",
+		"POST /projects/members/add":           "browser: member.add, person.read",
+		"POST /projects/members/remove":        "browser: member.remove",
+		"POST /projects/members/make-admin":    "browser: project_admin.appoint",
+		"POST /projects/members/dismiss-admin": "browser: project_admin.remove",
+		"POST /projects/repositories/add":      "browser: repository.add",
+		"POST /projects/repositories/remove":   "browser: repository.remove",
+
+		"GET /usage":          "browser: usage.read, usage.total, person.read, rights.read",
+		"GET /usage/people":   "browser: usage.read, usage.total, person.read, rights.read",
+		"GET /usage/projects": "browser: usage.read, usage.total, person.read, rights.read, project.read",
 	})
 	if got := rules(browsers); !maps.Equal(got, want) {
 		t.Errorf("with browsers the routes are %v, want %v", got, want)

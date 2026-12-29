@@ -713,16 +713,16 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
 	if browsers != nil {
-		routes = append(routes, cloudPages(signIns, answers, log)...)
+		routes = append(routes, cloudPages(signIns, answers, things, used, log)...)
 	}
 	options := guard.Options{SignIns: signIns, Rights: rights, Address: settings.Address, Log: log, Missing: rpc.Missing}
 	g, err := guard.New(options, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)
 	return g, signIns, err
 }
 
-func cloudPages(signIns *people.Service, answers *directory.Directory, log *slog.Logger) []guard.Route {
+func cloudPages(signIns *people.Service, answers *directory.Directory, things *projects.Projects, used *figures.Figures, log *slog.Logger) []guard.Route {
 	return web.Routes(web.Options{
-		SignIns: signIns, People: answers,
+		SignIns: signIns, People: answers, Projects: things, Figures: used, Full: sqlite.ErrFull,
 		Refused: func(why people.Reason) { log.Info("a sign-in with a browser was refused", "why", string(why)) },
 		Trouble: func(err error) {
 			if setup, ok := errors.AsType[googleid.SetupError](err); ok {

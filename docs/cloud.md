@@ -107,7 +107,13 @@ The list shows you with `yes` under ADMIN. Make a second person an admin soon. T
 
 ### 7. Let people sign in with a browser
 
-This is off, and you can leave it out. So far a browser shows only that you are signed in, and until when.
+This is off, and you can leave it out. With it, people can do this in a browser:
+
+- **People.** See whom they may see. An admin of the Cloud can end access, remove somebody, take them back, and make or dismiss admins.
+- **Projects.** See their projects with members and repositories. Whoever may change a project with the command line can do it here too.
+- **Usage.** See their own, that of a project they are the admin of, and as an admin of the Cloud that of everybody.
+
+The rights are the same as those of the commands, and a page offers only what its reader may do. A change that takes something away or makes somebody an admin has a page that names the person or the project and asks first. To purge a person, use the command line.
 
 1. In Google's console make a second client in the same project, of the type **Web application**. Its authorised redirect URI is the address of your Cloud with `/sign-in/callback` behind it, such as `https://cloud.example.com/sign-in/callback`.
 2. Download its JSON file to the server, outside the folder of the installation, and run `chmod 600` on it. The server reads this secret at each start and stores it nowhere. The client for the terminals cannot do this job.
@@ -165,6 +171,7 @@ Decide between these two first:
 | Every sign-in at the Cloud | ends at once, on all computers | ends at once, on all computers |
 | Signing in again | possible at once | refused until `take-back` |
 | **Their usage reports** | **stop only until Google gives their computer a newer token.** That takes minutes, or about an hour | **stop for good**, until `take-back` |
+| Their projects and admin roles | stay | **end for good.** `take-back` does not bring them back |
 | Name and records | stay | stay |
 | For | a lost computer, or a sign-in on a wrong one | somebody who leaves |
 
@@ -198,6 +205,8 @@ This gives a person whom you removed their access back:
 herdsman cloud people take-back bob@example.com
 ```
 
+They are in no project then and an admin of nothing. Add them to their projects again, and give them their admin roles again if they should have them.
+
 ### Admins of the Cloud
 
 ```sh
@@ -218,7 +227,7 @@ herdsman cloud repositories add git@git.example.com:team/website.git --project "
 ```
 
 - **Who may do it.** Only an admin of the Cloud makes and renames projects and names their admins. An admin of a project adds and takes out its people and repositories.
-- **People have to be known.** A person can be added after their first sign-in. An admin of a project may not see people outside it. Then they add them by the id, which an admin of the Cloud can look up.
+- **People have to be known.** A person can be added after their first sign-in or their first usage report. An admin of a project may not see people outside it. Then they add them by the id, which an admin of the Cloud can look up.
 - **Repositories.** The Cloud gets the host and the path, and no name, password or port. If your address has a short name from your ssh settings, write the real host.
 - **To see and to undo.** `herdsman cloud projects`, `members --project <name>` and `repositories` show lists. `members dismiss-admin`, `members remove`, `repositories remove` and `projects rename` change things back. No command deletes a project.
 

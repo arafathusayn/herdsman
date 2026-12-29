@@ -38,9 +38,11 @@ for its admins.
   end-access     ends every sign-in that the person has now, on all computers.
                  They are not locked out: they can sign in again at once
   remove         ends every sign-in too, and the person cannot sign in again
-                 until take-back. Their name and records stay
-  take-back      lets a removed person sign in again. It brings back nothing
-                 that was purged
+                 until take-back. They are taken out of all projects and lose
+                 every admin role for good. Their name and records stay
+  take-back      lets a removed person sign in again. Their projects and admin
+                 roles have to be given again, and nothing comes back that was
+                 purged
   purge          deletes the usage, the keys, the email and the texts of a
                  person who was removed. Nobody can bring them back. Older
                  backups have them until somebody deletes those

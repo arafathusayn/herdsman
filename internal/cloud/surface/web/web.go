@@ -1,5 +1,9 @@
-// Package web is where people come in with a browser. So far it has only the pages that a
-// sign-in needs. They run no script, and the guard says what a browser may load for them.
+// Package web is where people come in with a browser: to sign in, and to look after the people,
+// projects and usage of their Cloud. The pages run no script, and the guard says what a browser
+// may load for them.
+//
+// They have no rule of their own. What they show comes from the same use cases as the answers
+// to a command, and each change is decided there when it comes, whatever a page showed before.
 package web
 
 import (
@@ -7,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
@@ -34,15 +39,29 @@ type SignIns interface {
 	SignOut(ctx context.Context, secret string) error
 }
 
-// People says who somebody is. *directory.Directory does.
+// People answers about people. *directory.Directory does.
 type People interface {
 	WhoAmI(ctx context.Context, who people.Subject) (directory.Me, error)
+	List(ctx context.Context, who people.Subject, size int, after string) (directory.Page, error)
+	One(ctx context.Context, who people.Subject, person string) (directory.Listed, error)
+	Find(ctx context.Context, who people.Subject, email string) ([]people.Person, error)
+	Emails(ctx context.Context, who people.Subject, ids []string) (map[string]string, error)
+	May(ctx context.Context, who people.Subject, person string) (map[string]bool, error)
+	EndAccess(ctx context.Context, who people.Subject, operation, person string) error
+	Remove(ctx context.Context, who people.Subject, operation, person string) error
+	TakeBack(ctx context.Context, who people.Subject, operation, person string) error
+	Grant(ctx context.Context, who people.Subject, operation, person string) error
+	Revoke(ctx context.Context, who people.Subject, operation, person string) error
 }
 
 // Options is what the pages need. All of it is needed.
 type Options struct {
-	SignIns SignIns
-	People  People
+	SignIns  SignIns
+	People   People
+	Projects Projects
+	Figures  Figures
+	// Full is the error of a store that has no room for new content.
+	Full error
 	// Refused gets why a sign-in was refused. The person does not hear it.
 	Refused func(people.Reason)
 	// Trouble gets an error that nobody at a browser can do anything about.
@@ -56,24 +75,23 @@ func Routes(o Options) []guard.Route {
 		return guard.Route{Method: method, Path: path, Rule: rule, Handler: h, Refuse: refuse}
 	}
 	const before = "it is for somebody who is not signed in yet"
-	return []guard.Route{
-		route(http.MethodGet, home, guard.Browser("person.read", "rights.read"), o.me),
+	return slices.Concat(o.peoplePages(), o.projectPages(), o.usagePages(), []guard.Route{
+		o.page(home, o.me, "person.read", "rights.read"),
 		route(http.MethodGet, signIn, guard.Page(before), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) { show(w, http.StatusOK, "sign-in", nil) }),
 		route(http.MethodPost, signIn, guard.Page(before), o.begin),
 		route(http.MethodGet, Callback, guard.Page("what it takes is the proof itself"), o.finish),
 		route(http.MethodPost, signOut, guard.Page("a session can be ended by whoever has it, also when it is over"), o.end),
 		route(http.MethodGet, signedOut, guard.Page("it says only that this browser is not signed in"), o.out),
 		route(http.MethodGet, style, guard.Page("it is the same for everybody"), showStyle),
-	}
+	})
 }
 
-func (o Options) me(w http.ResponseWriter, r *http.Request, who people.Subject) {
+func (o Options) me(r *http.Request, who people.Subject) (view, error) {
 	me, err := o.People.WhoAmI(r.Context(), who)
-	if err != nil {
-		o.fail(w, err)
-		return
-	}
-	show(w, http.StatusOK, "me", struct{ Email, Ends string }{me.Email, me.Ends.UTC().Format("2006-01-02 15:04 UTC")})
+	return view{"me", struct {
+		Email, Ends string
+		Admin       bool
+	}{me.Email, me.Ends.UTC().Format("2006-01-02 15:04 UTC"), me.PlatformAdmin}}, err
 }
 
 // begin answers with a page that leads on to the provider, and not with a redirect. The rule

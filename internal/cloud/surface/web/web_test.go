@@ -3,9 +3,10 @@ package web_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"html"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,15 +17,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
-	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
-	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
+	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/web"
+	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 )
 
 const session, attempt = "__Host-herdsman-session", "__Host-herdsman-sign-in"
@@ -59,6 +59,14 @@ type site struct {
 	made     func(people.BrowserSession) // Runs before anybody hears of a session.
 	known    func(people.Subject)        // Runs when the pages know whose it is.
 	stays    string                      // The session whose end the store refuses.
+
+	folder   string
+	store    *sqlite.Store
+	work     *usage.Projects
+	dir      *directory.Directory
+	projects *projects.Projects
+	browsers map[string]*browser // by the name of the person
+	ids      map[string]string   // of people, projects and repositories, by name
 }
 
 type answers struct {
@@ -102,38 +110,6 @@ func (i signIns) SignOut(ctx context.Context, secret string) error {
 	return i.Service.SignOut(ctx, secret)
 }
 
-func newSite(t *testing.T) *site {
-	t.Helper()
-	folder, clock := t.TempDir(), &lateClock{}
-	o := sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: 64 << 20, Reserve: 16 << 20}
-	_, err := sqlite.Init(t.Context(), folder, o)
-	ok(t, err)
-	store, err := sqlite.Open(t.Context(), folder, o)
-	ok(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-	ok(t, store.MakeOrganisation(t.Context()))
-	organisation, err := store.Organisation(t.Context())
-	ok(t, err)
-	changes, err := peoplechange.New(store.Joined(), organisation)
-	ok(t, err)
-	admins, err := peoplechange.NewAdmins(store.People(), changes)
-	ok(t, err)
-	s := &site{t: t, log: new(bytes.Buffer)}
-	s.World = peopletest.NewWorld(t, peopletest.Fixture{Store: store.People(), Changes: changes, Rights: store,
-		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
-	clock.World = s.World
-	rights, err := guard.Table()
-	ok(t, err)
-	dir, err := directory.New(t.Context(), rights, store.Directory(), s.Service, admins)
-	ok(t, err)
-	s.guard, err = guard.New(guard.Options{SignIns: s.Service, Rights: rights, Address: s.Home.String(), Log: slog.New(slog.NewJSONHandler(s.log, nil))}, web.Routes(web.Options{
-		SignIns: signIns{s.Service, s}, People: answers{dir, s},
-		Refused: func(r people.Reason) { s.reasons = append(s.reasons, r) }, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
-	})...)
-	ok(t, err)
-	return s
-}
-
 // browser keeps cookies as a browser does.
 type browser struct {
 	s       *site
@@ -144,7 +120,15 @@ func (s *site) browser() *browser { return &browser{s, map[string]string{}} }
 
 func (b *browser) send(method, target string, header http.Header) *http.Response {
 	b.s.t.Helper()
-	r := httptest.NewRequest(method, target, nil)
+	return b.sendForm(method, target, header, nil)
+}
+
+func (b *browser) sendForm(method, target string, header http.Header, form url.Values) *http.Response {
+	b.s.t.Helper()
+	r := httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
+	if form != nil {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
 	maps.Copy(r.Header, header)
 	for _, name := range slices.Sorted(maps.Keys(b.cookies)) {
 		r.AddCookie(&http.Cookie{Name: name, Value: b.cookies[name]})
@@ -183,6 +167,26 @@ func (b *browser) post(target string) *http.Response {
 	return b.send("POST", target, http.Header{"Origin": {b.s.Home.String()}})
 }
 
+// mark ties a form to the sign-in that this browser has now, as a page would.
+func (b *browser) mark() string {
+	who, err := b.s.AuthenticateBrowser(b.s.t.Context(), b.cookies[session])
+	if err != nil {
+		return "nobody"
+	}
+	sum := sha256.Sum256([]byte("a form of the sign-in " + who.Computer()))
+	return hex.EncodeToString(sum[:16])
+}
+
+// submit sends a form of a page of this Cloud.
+func (b *browser) submit(target string, form url.Values) *http.Response {
+	b.s.t.Helper()
+	if order := form["operation"]; len(order) == 1 && !strings.Contains(order[0], ".") {
+		form = maps.Clone(form)
+		form.Set("operation", b.mark()+"."+order[0])
+	}
+	return b.sendForm("POST", target, http.Header{"Origin": {b.s.Home.String()}}, form)
+}
+
 func text(res *http.Response) string {
 	var b bytes.Buffer
 	_, _ = b.ReadFrom(res.Body)
@@ -208,7 +212,8 @@ func callback(b people.Back) string {
 
 func (b *browser) signIn(subject string) {
 	b.s.t.Helper()
-	back, _ := b.begin(subject)
+	back, v := b.begin(subject)
+	v.Proof.Email = emailOf(subject)
 	if res := b.get(back); res.StatusCode != 303 || res.Header.Get("Location") != "/" || b.cookies[session] == "" || b.cookies[attempt] != "" {
 		b.s.t.Fatalf("%d %v %s", res.StatusCode, res.Header, text(res))
 	}
@@ -620,22 +625,32 @@ func TestThePagesHaveNoScriptAndEscapeWhatTheyShow(t *testing.T) {
 	if res := b.get(back); res.StatusCode != 303 {
 		t.Fatal(res.StatusCode)
 	}
-	all := []string{text(b.get("/"))}
+	all := []string{text(b.get("/")), text(b.get("/people"))}
 	if !strings.Contains(all[0], "&lt;script&gt;") {
 		t.Error(all[0])
+	}
+	if !strings.Contains(all[1], "&lt;script&gt;") {
+		t.Error(all[1])
 	}
 	for _, path := range []string{"/sign-in", web.Callback} {
 		all = append(all, text(b.get(path)))
 	}
 	all = append(all, text(s.browser().get("/signed-out")))
 	for _, page := range append(all, text(b.post("/sign-in"))) {
-		low := strings.ToLower(page)
-		if strings.Contains(low, "<script") || strings.Contains(low, "javascript:") || strings.Contains(low, " style=") || strings.Contains(low, "<style") || regexp.MustCompile(`\son\w+=`).MatchString(low) ||
-			!strings.Contains(low, `name="viewport"`) || !strings.Contains(low, "<title>") || !strings.Contains(low, `lang="en"`) || !strings.HasSuffix(strings.TrimSpace(low), "</html>") {
-			t.Error(page)
-		}
+		isPlainPage(t, page)
 	}
 	if res := b.get("/style.css"); res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/css") {
 		t.Error(res.StatusCode, res.Header)
+	}
+}
+
+// isPlainPage holds a page to what all of them have to keep.
+func isPlainPage(t *testing.T, page string) {
+	t.Helper()
+	low := strings.ToLower(page)
+	tags := regexp.MustCompile(`"[^"]*"`).ReplaceAllString(low, `""`) // Text in quotes ends no tag.
+	if strings.Contains(low, "<script") || strings.Contains(low, "javascript:") || strings.Contains(low, " style=") || strings.Contains(low, "<style") || regexp.MustCompile(`<[^>]*\son\w+=`).MatchString(tags) ||
+		!strings.Contains(low, `name="viewport"`) || !strings.Contains(low, "<title>") || !strings.Contains(low, `lang="en"`) || !strings.HasSuffix(strings.TrimSpace(low), "</html>") || strings.Count(low, "<h1>") != 1 {
+		t.Error(page)
 	}
 }
