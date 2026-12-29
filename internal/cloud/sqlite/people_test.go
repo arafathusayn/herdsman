@@ -123,7 +123,7 @@ func (c *signIns) Do(ctx context.Context, o people.Order, e people.Ending) (peop
 }
 
 func (c *signIns) note(ctx context.Context, line string) error {
-	return c.s.Joined().Change(ctx, false, func(tx change.Tx) error {
+	return c.s.Joined().Look(ctx, func(tx change.Tx) error {
 		return tx.(peopleTx).run("INSERT INTO line(text) VALUES (?)", line)
 	})
 }
@@ -601,7 +601,7 @@ func TestAStoreWithoutTheChangesOfPeople(t *testing.T) {
 		t.Errorf("no receipt yet: %v", err)
 	}
 	must(t, s.Close())
-	if _, err := peoplechange.New(change.Changes{}, home); err == nil {
+	if _, err := peoplechange.New(change.Joined{}, home); err == nil {
 		t.Error("a port without a store")
 	}
 
@@ -921,7 +921,7 @@ func TestAJoinedChangeIsPartOfItsTransaction(t *testing.T) {
 	node := func(id string) func(change.Tx) error {
 		return func(tx change.Tx) error { return tx.(peopleTx).AddNode(graph.Node{ID: id, Kind: "project"}) }
 	}
-	join := site.s.Joined()
+	join := joined{site.s}
 	if err := join.Change(t.Context(), false, node("p1")); !errors.Is(err, ErrOutside) {
 		t.Errorf("outside: %v", err)
 	}

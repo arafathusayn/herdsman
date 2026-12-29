@@ -105,10 +105,30 @@ func (a Actions) Has(names ...string) error {
 	return nil
 }
 
-// Changes makes changes in a store with the actions that it was opened with.
+// Changes makes changes in a store with the actions that it was opened with. Do is the only
+// way to one, so that none is without its receipt.
 type Changes struct {
-	Store
-	Actions
+	store   Store
+	actions Actions
+}
+
+// In gives the changes that these actions make in a store.
+func (a Actions) In(store Store) Changes { return Changes{store, a} }
+
+// Has reports ErrUnknownAction for a name that is not there.
+func (s Changes) Has(names ...string) error { return s.actions.Has(names...) }
+
+// Joined are the changes for the port of a domain. They take part in a transaction of its
+// store, and Look lets the port ask that transaction something.
+type Joined struct{ Changes }
+
+// JoinedIn gives the changes for the port of a domain. store finds the transaction in the
+// context.
+func (a Actions) JoinedIn(store Store) Joined { return Joined{a.In(store)} }
+
+// Look runs fn in the transaction that the context carries.
+func (s Joined) Look(ctx context.Context, fn func(Tx) error) error {
+	return s.store.Change(ctx, false, fn)
 }
 
 func pair(c receipt.Change) graph.Pair {
@@ -128,9 +148,9 @@ func (s Changes) Do(ctx context.Context, op operation.Operation, c receipt.Chang
 	if err := s.Has(c.Action); err != nil {
 		return Result{}, err
 	}
-	action := s.byName[c.Action]
+	action := s.actions.byName[c.Action]
 	var result Result
-	err := s.Change(ctx, action.Restricts, func(tx Tx) error {
+	err := s.store.Change(ctx, action.Restricts, func(tx Tx) error {
 		c := c
 		c.At = tx.At()
 		c.Marks = append([]receipt.Mark(nil), c.Marks...)

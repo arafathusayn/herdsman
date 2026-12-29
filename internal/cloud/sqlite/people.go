@@ -67,9 +67,7 @@ type running struct {
 
 // Joined makes changes inside the transaction that the context carries, and reports
 // ErrOutside without one. The Tx that it gives has the queries of every domain.
-func (s *Store) Joined() change.Changes {
-	return change.Changes{Store: joined{s}, Actions: s.actions}
-}
+func (s *Store) Joined() change.Joined { return s.actions.JoinedIn(joined{s}) }
 
 type joined struct{ s *Store }
 

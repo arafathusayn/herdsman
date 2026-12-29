@@ -131,17 +131,14 @@ func first(t change.Things, c *receipt.Change) error {
 
 // Port implements people.Changes and people.Admins.
 type Port struct {
-	joined       change.Changes
+	joined       change.Joined
 	organisation string
 }
 
 // New makes a Port. joined takes part in the transaction of the context that it gets, and
 // organisation is the id of the one that the Cloud is for. It refuses a store that was
 // opened without Actions.
-func New(joined change.Changes, organisation string) (*Port, error) {
-	if joined.Store == nil {
-		return nil, errors.New("peoplechange: the store is missing")
-	}
+func New(joined change.Joined, organisation string) (*Port, error) {
 	for _, a := range Actions() {
 		if err := joined.Has(a.Name); err != nil {
 			return nil, err
@@ -182,7 +179,7 @@ func (p *Port) MakeFirst(ctx context.Context, who people.Person, _ time.Time) er
 
 // MayGo implements people.Admins. Somebody who was removed does not count as an admin.
 func (p *Port) MayGo(ctx context.Context, person string) error {
-	return p.joined.Change(ctx, false, func(t change.Tx) error {
+	return p.joined.Look(ctx, func(t change.Tx) error {
 		tx, err := rowsOf(t)
 		if err != nil {
 			return err

@@ -208,9 +208,7 @@ func (s *Store) emptyLog() {
 
 // Changes is the way to change links and to remove and purge people, with the actions that
 // the store was opened with. Each change has its receipt.
-func (s *Store) Changes() change.Changes {
-	return change.Changes{Store: changeStore{s}, Actions: s.actions}
-}
+func (s *Store) Changes() change.Changes { return s.actions.In(changeStore{s}) }
 
 type changeStore struct{ s *Store }
 

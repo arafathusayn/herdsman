@@ -37,7 +37,7 @@ func (d decisions[V]) Read(ctx context.Context, fn func(V) error) error {
 }
 
 func (d decisions[V]) Joined(ctx context.Context, fn func(V) error) error {
-	return d.s.Joined().Change(ctx, false, func(t change.Tx) error {
+	return d.s.Joined().Look(ctx, func(t change.Tx) error {
 		tx, ok := t.(peopleTx)
 		if !ok {
 			return errors.New("this transaction does not know the people")

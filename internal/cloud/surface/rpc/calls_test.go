@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,6 +158,47 @@ func TestNobodyIsAnAdminAlone(t *testing.T) {
 	if code, _ := s.change("lead", "RemovePerson", cloud.NewOperation(), s.ids["lead"]); code != cloud.LastPlatformAdmin {
 		t.Error("an admin who was removed counts:", code)
 	}
+}
+
+// Two admins who remove each other at the same moment have both passed the door. The second
+// one is refused because their own access is gone, not because nobody would be left.
+func TestTwoAdminsRemoveEachOtherAtOnce(t *testing.T) {
+	s := full(t)
+	organisation, err := s.store.Organisation(t.Context())
+	noError(t, err)
+	s.link("platform_admin_of", "lead", organisation)
+	s.link("platform_admin_of", "member", organisation) // Somebody is always left.
+	pair := []string{"admin", "lead"}
+	var who []people.Subject
+	for _, name := range pair {
+		subject, err := s.Authenticate(t.Context(), s.tokens[name].Access)
+		noError(t, err)
+		who = append(who, subject)
+	}
+	before := len(s.audit())
+	start, errs := make(chan struct{}), make([]error, 2)
+	var both sync.WaitGroup
+	for i := range who {
+		both.Go(func() {
+			<-start
+			errs[i] = s.answers.Remove(t.Context(), who[i], cloud.NewOperation(), s.ids[pair[1-i]])
+		})
+	}
+	close(start)
+	both.Wait()
+	first := slices.Index(errs, nil)
+	if first < 0 || !errors.Is(errs[1-first], people.ErrNotSignedIn) {
+		t.Fatalf("want one removal and one refusal of the sign-in: %v", errs)
+	}
+	lines := s.audit()
+	if len(lines) != before+1 || lines[0].Actor != s.ids[pair[first]] || lines[0].Object != s.ids[pair[1-first]] {
+		t.Errorf("%d entries, the last one %+v", len(lines)-before, lines[0])
+	}
+	if _, err := s.page(pair[first], 0, ""); err != nil {
+		t.Error("whoever was first is out too:", err)
+	}
+	_, err = s.page(pair[1-first], 0, "")
+	wantCode(t, "whoever was second", err, cloud.NotSignedIn)
 }
 
 // trouble is a store that fails where a test says so.
