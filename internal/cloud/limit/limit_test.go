@@ -51,3 +51,49 @@ func TestVeryManyCallers(t *testing.T) {
 		t.Error("they are not forgotten:", len(l.callers))
 	}
 }
+
+// The callers who are not known are many, and the ones without a name are one. Neither takes
+// anything from the other, whoever comes first.
+func TestAReservedCallerSharesWithNobody(t *testing.T) {
+	const own = "no name"
+	flood := func(l *Limit) {
+		for i := range 2 * mostCallers {
+			l.Take(strconv.Itoa(i))
+		}
+		if l.Take("one more") {
+			t.Fatal("the new ones have a count of their own, so this shows nothing")
+		}
+	}
+	empty := func(l *Limit) {
+		for i := range 5 {
+			if got := l.Take(own); got != (i < 3) {
+				t.Error("without a name, call", i, got)
+			}
+		}
+	}
+	now := time.Unix(1000, 0)
+	for name, first := range map[string]func(*Limit){"it comes last": flood, "it was idle and full again": func(l *Limit) {
+		empty(l)
+		now = now.Add(time.Minute)
+		flood(l)
+	}} {
+		l := New(3, 1, func() time.Time { return now })
+		l.Reserve(own)
+		first(l)
+		if len(l.callers) > mostCallers+1 {
+			t.Error(name, len(l.callers), "callers are remembered")
+		}
+		empty(l)
+	}
+	l := New(3, 1, func() time.Time { return now })
+	l.Reserve(own)
+	empty(l)
+	for i := range mostCallers - 1 {
+		l.Take(strconv.Itoa(i))
+	}
+	for i := range 5 {
+		if got := l.Take("new " + strconv.Itoa(i)); got != (i < 3) {
+			t.Error("behind the one without a name, new caller", i, got)
+		}
+	}
+}

@@ -320,9 +320,27 @@ Two limits hold back whoever asks too often. Each allows 100 requests at once, a
 - **For the requests of tools that want to be let in or want tokens,** each address that calls has its own.
 - **For the reading,** each person has one, for all their tools together.
 
-With `--behind-proxy` the server takes the address of the caller from `X-Forwarded-For`, and the proxy has to add it there itself. Without the option every request seems to come from the proxy, so everybody shares one limit, and one busy tool can hold up all the others. Use the option only when nothing but the proxy can reach the server: anybody else could write any address into that header.
+With `--behind-proxy` the server takes the address of the caller from `X-Forwarded-For`: the last one there, which the proxy has to add itself. Without `--behind-proxy` every request seems to come from the proxy. Then all callers share one limit for each machine of the proxy, and one busy tool can hold up all the others. Use `--behind-proxy` only when nothing but the proxy can reach the server: anybody else could write any address into that header.
 
-Without the option nothing of this can be reached, and a tool that was let in before reads nothing.
+Some proxies put the address of one of their own machines last, and it changes from request to request. Then nobody is ever held back. When such a proxy also writes the address of the caller into a header of its own, name that header, for example `--behind-proxy --caller-header X-Real-IP`. The server then looks at nothing else. The proxy has to set the header itself, to exactly one address, and throw away what a caller sends in it: otherwise callers choose who they are. All requests without one address in the header share one limit. The log says so at the first one, and then at most once an hour with their number.
+
+Test the limit at your own proxy, and again when you change something there. This sends 250 requests with made-up addresses. For about 20 seconds it can hold up the tools in the network that you are in:
+
+```sh
+seq 250 | xargs -P 25 -I '{}' curl -s -o /dev/null -w '%{http_code}\n' \
+  -H 'X-Forwarded-For: 2001:db8:{}::1' -H 'X-Real-IP: 2001:db8:{}::1' \
+  https://cloud.example.com/oauth/authorize | sort | uniq -c
+```
+
+If you named another header, write that one in the place of `X-Real-IP`.
+
+- **A bit more than 100 times `400`, and `429` for the rest:** the limit holds. The `400` is right, because these requests name no tool.
+- **No `429`:** each request seems to come from somebody else, or they came too slowly. Try once more with `-P 50`. If there still is none, the server does not get the address of the caller where it looks for it.
+- **`404`:** the server runs without `--mcp`.
+
+Then run it again with `seq 3000`, and while it runs, open the same address from another network, for example on a phone without Wi-Fi. The page has to say `This tool is not known here`. If it says `Too many questions at one time`, all callers share one limit.
+
+Without `--mcp` nothing of this can be reached, and a tool that was let in before reads nothing.
 
 ### Register a tool
 
@@ -403,7 +421,7 @@ herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
 
 1. **Stop the old server for good,** if there still is one, and the job that makes backups. Two servers of one Cloud would each take reports and orders, and nothing joins them again.
 2. **Choose the admin who will repeat what is missing.** It has to be somebody who is an admin of the whole Cloud now, and who was one when the backup was made.
-3. Make the new folder. Its disk needs room for twice the backup and 128 MiB more:
+3. Make the new folder. Its disk needs room for twice the backup and 128 MiB more. If the command is killed, a hidden folder `.herdsman-cloud-restore-*` stays beside the new one, with the data without encryption. The next restore in the same place names such a folder, but does not remove it, because another restore can still work in it. Remove it yourself when none does:
 
    ```sh
    herdsman cloud restore --from cloud-2026-12-29-1200.backup --folder cloud-new \

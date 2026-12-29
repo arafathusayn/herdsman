@@ -470,6 +470,58 @@ func TestARestoreOfAnOlderBackupNeedsNoMoreRoom(t *testing.T) {
 	}
 }
 
+// Restore is of use without the folder around it too, so it cleans up by itself. The copy from
+// before the upgrade has everything in it, without encryption.
+func TestARestoreOfAnOlderBackupThatFailsLeavesNothing(t *testing.T) {
+	old := options(t)
+	old.schema, old.tables = withFiles(t, ""), register
+	from := t.TempDir()
+	_, err := Init(t.Context(), from, old)
+	must(t, err)
+	installation, err := InstallationIn(from)
+	must(t, err)
+	made := copyOf(t, from, old)
+
+	path := t.TempDir()
+	db := filepath.Join(path, "db")
+	backup := fmt.Sprintf("all.db.v%d.bak", ownFiles(t))
+	why := errors.New("the disk is away")
+	full := optionsAt(t, 50)
+	real := dropBackups
+	defer func() { dropBackups = real }()
+	for name, c := range map[string]struct {
+		from io.Reader
+		drop func(string, sqlitefile.Schema) error
+		want error
+	}{
+		"behind the upgrade": {bytes.NewReader(made), func(string, sqlitefile.Schema) error {
+			_, err := os.Lstat(filepath.Join(db, backup))
+			return errors.Join(why, err)
+		}, why},
+		"in the middle of the copy": {io.MultiReader(bytes.NewReader(made), readerOf(func() error {
+			return errors.Join(why, os.WriteFile(filepath.Join(db, backup+".tmp"), []byte("a part"), 0o600))
+		})), real, why},
+	} {
+		dropBackups = c.drop
+		if _, err := Restore(t.Context(), path, installation, c.from, full); !errors.Is(err, c.want) || errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if left, err := os.ReadDir(path); err != nil || slices.ContainsFunc(left, func(e os.DirEntry) bool { return e.Name() != "lock" }) {
+			in, _ := os.ReadDir(db)
+			t.Fatalf("%s: it leaves %v with %v (%v)", name, left, in, err)
+		}
+	}
+	dropBackups = real
+	if _, err := Restore(t.Context(), path, installation, bytes.NewReader(made), full); err != nil {
+		t.Errorf("once more in the same folder: %v", err)
+	}
+}
+
+// readerOf is a reader that only fails.
+type readerOf func() error
+
+func (r readerOf) Read([]byte) (int, error) { return 0, r() }
+
 // Only the main file is taken, so all has to be in it, and a copy that somebody has open is
 // refused.
 func TestAFinishedCopyIsInOneFile(t *testing.T) {

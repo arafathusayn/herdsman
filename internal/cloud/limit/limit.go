@@ -25,11 +25,21 @@ type Limit struct {
 type count struct {
 	left float64
 	at   time.Time
+	// kept is never forgotten.
+	kept bool
 }
 
 // New makes a Limit.
 func New(atOnce, perSecond int, now func() time.Time) *Limit {
 	return &Limit{atOnce: float64(atOnce), perSecond: float64(perSecond), now: now, callers: map[string]*count{}}
+}
+
+// Reserve gives a caller a count that nobody else ever shares, also when there are too many
+// callers for that.
+func (l *Limit) Reserve(caller string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.callers[caller] = &count{left: l.atOnce, at: l.now(), kept: true}
 }
 
 // Take says whether this caller may ask now, and counts it.
@@ -68,7 +78,7 @@ func (l *Limit) sweep(now time.Time) {
 	}
 	l.swept = now
 	for name, c := range l.callers {
-		if l.filled(c, now) >= l.atOnce {
+		if !c.kept && l.filled(c, now) >= l.atOnce {
 			delete(l.callers, name)
 		}
 	}

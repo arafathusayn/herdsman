@@ -770,3 +770,44 @@ func TestARestoredInstallationIsClosedUntilSomebodyOpensIt(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestWhatLooksLikeAnotherRestore(t *testing.T) {
+	dir, err := privatefile.Resolve(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(name string) string { return filepath.Join(dir, name) }
+	one, two, link := at(restoreHead+"1"), at(restoreHead+"2"), at("link")
+	if err := errors.Join(os.Mkdir(two, 0o700), os.Mkdir(one, 0o755), os.Mkdir(at("other"), 0o700), os.Mkdir(at("x"+restoreHead+"3"), 0o700), os.MkdirAll(filepath.Join(at("other"), restoreHead+"4"), 0o700),
+		os.Symlink(at("other"), at(restoreHead+"link")), os.Symlink(one, link)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, at(restoreHead+"file"), "mine", 0o600)
+	t.Chdir(dir)
+	for to, want := range map[string][]string{
+		at("new"):               {one, two},
+		at("new") + "/":         {one, two},
+		"new":                   {one, two},
+		at("other"):             {one, two},
+		one:                     {two},
+		one + "/":               {two},
+		link:                    {one, two}, // The link is asked for, and not what it leads to.
+		at(restoreHead + "new"): {one, two},
+		at("none/new"):          nil,
+		at("other/new"):         {at("other/" + restoreHead + "4")},
+	} {
+		if got := Folder(to).Restores(); !slices.Equal(got, want) {
+			t.Errorf("beside %s: %v, want %v", to, got, want)
+		}
+	}
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o700) }()
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("this user can list every folder")
+	}
+	if got := Folder(at("new")).Restores(); got != nil {
+		t.Errorf("in a folder that nobody can list: %v", got)
+	}
+}

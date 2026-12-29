@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -159,7 +160,15 @@ reports get a 503, so that the computers keep them. herdsman cloud open ends it.
       allow an address that is not a loopback one. The server speaks plain
       HTTP, so use this only when a proxy with HTTPS is in front of it and
       nothing else can reach it. With --mcp the proxy has to add the address of
-      the caller to X-Forwarded-For, for the limits of calls
+      the caller to X-Forwarded-For, for the limits of calls. The last address
+      there counts
+  --caller-header <name>
+      takes the address of the caller from this header instead, like X-Real-IP.
+      It is for a proxy that puts another address behind the one of the caller.
+      It matters only with --mcp, and needs --behind-proxy. The proxy has to set
+      the header itself, to one address, and throw away what a caller sends in
+      it. Otherwise each caller chooses who they are. Requests without one
+      address in it share one limit, and the log says so
 
 exit codes:
   0  stopped
@@ -258,7 +267,9 @@ take reports and orders, and nothing joins them again.
   --folder <new folder>
       where to make the installation. The folder above it has to be there. Its
       disk needs room for twice the backup and 128 MiB more. If the program is
-      killed, a folder .herdsman-cloud-restore-* stays beside it: remove it
+      killed, a folder .herdsman-cloud-restore-* stays beside it, with the data
+      without encryption. The next restore there names such a folder and
+      removes nothing: do that when no restore uses it
   --admin <email>
       who can sign in while it is closed. It has to be somebody who was an
       admin of the whole Cloud when the backup was made, and still may be one
@@ -444,7 +455,7 @@ Take it to another disk or computer: here it is lost together with the installat
 	return err
 }
 
-func cloudRestore(args []string, _ io.Reader, stdout, _ io.Writer) error {
+func cloudRestore(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	fs, folder, receipts := cloudFlags("restore")
 	var key installation.Key
 	fs.StringVar(&key.File, "backup-key-file", "", "")
@@ -467,7 +478,10 @@ func cloudRestore(args []string, _ io.Reader, stdout, _ io.Writer) error {
 	}
 	ctx, stop := signalContext()
 	defer stop()
+	nameRestores := cloudRestores(installation.Folder(*folder), stderr)
+	nameRestores()
 	r, err := installation.Folder(*folder).Restore(ctx, *receipts, key, cloudStore(clock), *from, *admin)
+	nameRestores() // Another one can have ended meanwhile.
 	if err != nil {
 		return err
 	}
@@ -490,6 +504,20 @@ Everybody has to sign in again. Never start a server on the old folder again.
 Then make a backup of the new folder and try it with herdsman cloud restore, before you delete an older one.
 `, *folder, r.Made.Format(time.DateTime+" UTC"), r.LastChange.Format(time.DateTime+" UTC"), r.LastReceipt)
 	return err
+}
+
+// cloudRestores gives a function that names what other restores have left beside the folder,
+// each one once.
+func cloudRestores(folder installation.Folder, stderr io.Writer) func() {
+	named := map[string]bool{}
+	return func() {
+		for _, path := range folder.Restores() {
+			if !named[path] {
+				named[path] = true
+				fmt.Fprintf(stderr, "%q may contain unencrypted Cloud data. Remove it only after confirming that it belongs to an abandoned restore and is no longer in use.\n", path)
+			}
+		}
+	}
 }
 
 func cloudOpen(args []string, _ io.Reader, stdout, _ io.Writer) error {
@@ -568,6 +596,7 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	fs.StringVar(&files.terminals, "terminal-client-file", "", "")
 	fs.StringVar(&files.browsers, "web-client-file", "", "")
 	mcp := fs.Bool("mcp", false, "")
+	callerHeader := fs.String("caller-header", "", "")
 	if err := parseCloud(fs, args, folder, key); err != nil {
 		return err
 	}
@@ -577,9 +606,12 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	if *mcp && files.browsers == "" {
 		return badArgument("--mcp needs --web-client-file, because a person lets an AI tool in with a browser")
 	}
+	if err := checkCallerHeader(fs, *callerHeader, *proxy); err != nil {
+		return err
+	}
 	ctx, stop := signalContext()
 	defer stop()
-	return serveCloud(ctx, installation.Folder(*folder), *key, files, cloudTools{on: *mcp, behindProxy: *proxy}, slog.New(slog.NewJSONHandler(stderr, nil)), func(closed bool) (net.Listener, error) {
+	return serveCloud(ctx, installation.Folder(*folder), *key, files, cloudTools{on: *mcp, behindProxy: *proxy, callerHeader: *callerHeader}, slog.New(slog.NewJSONHandler(stderr, nil)), func(closed bool) (net.Listener, error) {
 		ln, err := server.Listen(*listen, *proxy)
 		if errors.Is(err, server.ErrListen) || errors.Is(err, server.ErrPlain) {
 			return nil, badArgument("%v", err)
@@ -607,6 +639,23 @@ func namedFiles(fs *flag.FlagSet, options ...string) (err error) {
 		}
 	})
 	return err
+}
+
+// checkCallerHeader refuses a header that would tell nobody apart. An empty name counts as
+// given: it can come from a variable that is not set.
+func checkCallerHeader(fs *flag.FlagSet, name string, behindProxy bool) error {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "caller-header" })
+	if !given {
+		return nil
+	}
+	if err := server.CheckCallerHeader(name); err != nil {
+		return badArgument("--caller-header: %v", err)
+	}
+	if !behindProxy {
+		return badArgument("--caller-header needs --behind-proxy, because without a proxy the callers write the header themselves")
+	}
+	return nil
 }
 
 const cloudClosed = `IT IS CLOSED after a restore: only the admin that was named there can sign in, and usage reports have to wait.
@@ -665,7 +714,22 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 }
 
 // cloudTools says whether AI tools can read here, and how their callers are told apart.
-type cloudTools struct{ on, behindProxy bool }
+type cloudTools struct {
+	on, behindProxy bool
+	callerHeader    string
+}
+
+// callers tells apart who calls without a sign-in, and gives the limit of each.
+func (ai cloudTools) callers(now func() time.Time, log *slog.Logger) (*limit.Limit, func(*http.Request) string) {
+	calls := limit.New(callsAtOnce, callsPerSecond, now)
+	if ai.callerHeader == "" {
+		return calls, server.Caller(ai.behindProxy)
+	}
+	calls.Reserve(server.Unnamed)
+	return calls, server.CallerIn(ai.callerHeader, server.Seldom(time.Hour, now, func(count int) {
+		log.Warn("the header of --caller-header did not hold one address, and all such requests share one limit", "requests", count)
+	}))
+}
 
 // cloudBrowsers is Google for sign-ins in a browser, or nil without the file of a client.
 func cloudBrowsers(folder installation.Folder, settings installation.Settings, file string, keys *googleid.Keys, now people.Time) (people.Site, error) {
@@ -779,7 +843,8 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 			pages.Tools = waiting
 			asks := cloudToolAccess(log)
 			asks.Address, asks.SignIns, asks.Grants, asks.Clients, asks.People, asks.Projects = settings.Address, signIns, allowed, tools, answers, things
-			asks.Waiting, asks.Calls, asks.Caller = waiting, limit.New(callsAtOnce, callsPerSecond, now.Now), server.Caller(ai.behindProxy)
+			asks.Waiting = waiting
+			asks.Calls, asks.Caller = ai.callers(now.Now, log)
 			calls := cloudToolCalls(log)
 			calls.People, calls.Projects, calls.Calls = answers, things, limit.New(callsAtOnce, callsPerSecond, now.Now)
 			routes = slices.Concat(routes, oauth.Routes(asks), mcp.Routes(calls))

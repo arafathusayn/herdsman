@@ -149,6 +149,31 @@ type Restored struct {
 	Made time.Time
 }
 
+// restoreHead begins the name of the private folder that a restore works in.
+const restoreHead = ".herdsman-cloud-restore-"
+
+// Restores gives the folders beside this one that look like those of a restore. One that was
+// killed leaves such a folder, with the data in plain text. But a restore can still work in
+// it, or it is of somebody else, so nothing here removes it. This folder itself is never one
+// of them. When nobody can look there, there is none.
+func (f Folder) Restores() (paths []string) {
+	to, parent, err := f.beside()
+	if err != nil {
+		return nil
+	}
+	own, _ := os.Lstat(to)
+	all, _ := os.ReadDir(parent)
+	for _, e := range all {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), restoreHead) { // A link is no folder here.
+			continue
+		}
+		if info, err := e.Info(); err == nil && !os.SameFile(info, own) {
+			paths = append(paths, filepath.Join(parent, e.Name()))
+		}
+	}
+	return paths
+}
+
 // Restore puts a backup into a new folder. Only a name that is not there yet will do, so
 // nothing is mixed or lost. The receipts are checked with receipts, their key.
 //
@@ -161,7 +186,7 @@ func (f Folder) Restore(ctx context.Context, receipts, key Key, o sqlite.Options
 	if err != nil {
 		return r, err
 	}
-	made, err := os.MkdirTemp(parent, ".herdsman-cloud-restore-")
+	made, err := os.MkdirTemp(parent, restoreHead)
 	if err != nil {
 		return r, err
 	}
@@ -183,14 +208,21 @@ func (f Folder) Restore(ctx context.Context, receipts, key Key, o sqlite.Options
 	return r, syncFolder(parent)
 }
 
-// newName gives the real name of a folder that is not there yet, and the folder above it.
-func (f Folder) newName() (to, parent string, err error) {
+// beside gives the real name of a folder that need not be there, and the folder above it.
+func (f Folder) beside() (to, parent string, err error) {
 	name := strings.TrimRight(string(f), "/")
 	cut := strings.LastIndexByte(name, '/') + 1
 	if parent, err = privatefile.Resolve(cmp.Or(name[:cut], ".")); err != nil {
 		return "", "", err
 	}
-	to = filepath.Join(parent, name[cut:])
+	return filepath.Join(parent, name[cut:]), parent, nil
+}
+
+// newName is beside for a folder that is not there yet.
+func (f Folder) newName() (to, parent string, err error) {
+	if to, parent, err = f.beside(); err != nil {
+		return "", "", err
+	}
 	if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
 		return "", "", errors.Join(fmt.Errorf("%w: %s. A restore makes a new folder", ErrExists, to), err)
 	}
