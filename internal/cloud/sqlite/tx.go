@@ -1,16 +1,22 @@
 package sqlite
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/audit"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/operation"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -25,7 +31,8 @@ type View struct {
 // goes through change.Actions, with a receipt.
 type Tx struct {
 	View
-	at int64
+	at   int64
+	loss *people.Loss // what this transaction took from whom
 }
 
 // At is the date of what this transaction writes, in milliseconds since 1970. See
@@ -178,8 +185,46 @@ func (t changeTx) free(where, kind string, nodes ...any) (generation int64, err 
 	return generation, err
 }
 
+// lose notes who can read less without the live links that where picks. Every end of a link
+// comes by here, so no change can forget to say whom it is about. It has to be called before
+// the end, while those in a project are still known.
+func (t changeTx) lose(where string, args ...any) error {
+	var ending []ontology.Link
+	err := t.c.Query("SELECT kind, src, dst FROM link WHERE to_at IS NULL AND "+where, args, func(r sqlitefile.Row) error {
+		ending = append(ending, ontology.Link{Kind: ontology.Kind(r.Text(0)), From: r.Text(1), To: r.Text(2)})
+		return nil
+	})
+	projects := map[string]bool{}
+	for _, l := range ending {
+		switch access.LostWith(l.Kind) {
+		case access.ThatPerson:
+			t.loss.People = append(t.loss.People, l.From)
+		case access.TheProject:
+			projects[l.To] = true
+		default:
+			t.loss.Everyone = true
+		}
+	}
+	for project := range projects {
+		err = errors.Join(err, t.loseIn(project))
+	}
+	return err
+}
+
+// loseIn notes everybody who is in a project.
+func (t changeTx) loseIn(project string) error {
+	return t.c.Query("SELECT DISTINCT src FROM link WHERE to_at IS NULL AND dst = ? AND kind IN (?, ?)",
+		[]any{project, string(ontology.ProjectAdmin), string(ontology.ProjectMember)}, func(r sqlitefile.Row) error {
+			t.loss.People = append(t.loss.People, r.Text(0))
+			return nil
+		})
+}
+
 // EndLink implements change.Things.
 func (t changeTx) EndLink(p graph.Pair) error {
+	if err := t.lose("kind = ? AND src = ? AND dst = ?", p.Kind, p.From, p.To); err != nil {
+		return err
+	}
 	n, err := t.c.Exec("UPDATE link SET to_at = ? WHERE kind = ? AND src = ? AND dst = ? AND to_at IS NULL", t.at, p.Kind, p.From, p.To)
 	if err == nil && n == 0 {
 		err = fmt.Errorf("a live %s: %w", p.Kind, graph.ErrUnknown)
@@ -189,6 +234,9 @@ func (t changeTx) EndLink(p graph.Pair) error {
 
 // EndLinks implements change.Things.
 func (t changeTx) EndLinks(node string) error {
+	if err := t.lose("(src = ? OR dst = ?)", node, node); err != nil {
+		return err
+	}
 	_, err := t.c.Exec("UPDATE link SET to_at = ? WHERE (src = ? OR dst = ?) AND to_at IS NULL", t.at, node, node)
 	return err
 }
@@ -202,8 +250,10 @@ func (t changeTx) Block(issuer, subject string) error {
 	return err
 }
 
-// Purge implements change.Things.
+// Purge implements change.Things. Nobody loses a right by it, but an answer under way can
+// still have what is to be gone.
 func (t changeTx) Purge(person string) ([]receipt.Mark, error) {
+	t.loss.Everyone = true
 	var marks []receipt.Mark
 	for _, table := range t.s.tables {
 		found, err := table.purge(t.c, person)
@@ -237,6 +287,10 @@ func (t changeTx) Note(e audit.Entry) error {
 // AddReceipt implements change.Tx.
 func (t changeTx) AddReceipt(c receipt.Change) (receipt.Receipt, error) {
 	c.At = t.at
+	if c.Request != nil {
+		r := t.s.keyed(operation.Operation(*c.Request))
+		c.Request = &r
+	}
 	last, err := t.last()
 	if err != nil {
 		return receipt.Receipt{}, err
@@ -265,11 +319,33 @@ func (t Tx) Operation(o operation.Operation) (digest []byte, results []string, e
 	if err != nil || !found {
 		return nil, nil, err
 	}
+	if hmac.Equal(digest, t.s.keyed(o).Digest) {
+		digest = o.Digest
+	}
 	return digest, results, json.Unmarshal([]byte(list), &results)
 }
 
 // KeepOperation implements operation.Log.
 func (t Tx) KeepOperation(o operation.Operation, results []string) error {
+	return t.keepRequest(t.s.keyed(o), results)
+}
+
+// keyed is o as it is stored, in the table and in a receipt. The digest that it came with
+// would tell whoever has a copy of the two whether they guessed a text right. This one tells
+// it only to whoever has the key too, and nobody sees that two requests were alike.
+func (s *Store) keyed(o operation.Operation) receipt.Request {
+	h := hmac.New(sha256.New, s.requestKey)
+	for _, part := range [][]byte{[]byte(o.Person), []byte(o.Computer), []byte(o.ID), o.Digest} {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(part))))
+		h.Write(part)
+	}
+	r := receipt.Request(o)
+	r.Digest = h.Sum(nil)
+	return r
+}
+
+// keepRequest stores a request with the digest that its receipt has.
+func (t Tx) keepRequest(o receipt.Request, results []string) error {
 	list, err := json.Marshal(results)
 	if err != nil {
 		return err

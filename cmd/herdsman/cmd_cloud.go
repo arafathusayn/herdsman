@@ -14,13 +14,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/arafathusayn/herdsman/internal/cloud/adapter/systemclock"
-	"github.com/arafathusayn/herdsman/internal/cloud/graph"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
+	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/installation"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
+	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
 	"github.com/arafathusayn/herdsman/internal/sys"
 )
 
@@ -29,13 +34,17 @@ const cloudBeta = "herdsman: Herdsman Cloud is a beta (cloud/0.1.0) and can chan
 
 const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
        herdsman cloud serve --folder <folder> [options]
+       herdsman cloud export --folder <folder> --out <new file> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
-beta: it can change between minor releases. Nothing else in herdsman starts it
-or needs it.
+beta: it can change between minor releases. People can sign in with Google, and
+an admin can look after them with herdsman cloud people. The server takes no
+usage and does not answer for projects. Nothing else in herdsman starts it or
+needs it.
 
-  init   makes an installation in an empty folder
-  serve  runs the server until it is stopped
+  init    makes an installation in an empty folder
+  serve   runs the server until it is stopped
+  export  writes the definitions of an installation into a new file
 
 exit codes:
   0  done, or stopped
@@ -103,13 +112,35 @@ exit codes:
   2  bad usage
 `
 
+const cloudExportHelp = `usage: herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>
+
+Writes the definitions of an installation (beta) as JSON: its projects, its
+repositories and the links between them. They name no people and hold no
+secrets. They are for a person who has to set up a new installation by hand:
+no command reads them, so this is not a backup.
+
+It cannot run beside a server, because one process at a time can use an
+installation. Stop herdsman cloud serve first, and start it again afterwards.
+
+  --folder <folder>
+      folder of the installation
+` + cloudKeyHelp + `  --out <new file>
+      where to write. It has to lie outside the folder of the installation, and
+      nothing with this name may be there. Only you can read the new file
+
+exit codes:
+  0  the file is written
+  1  it did not work; the message says why
+  2  bad usage
+`
+
 func init() {
 	register(withCloudThings(withCloudLink(command{name: "cloud", summary: "Sign in to a Herdsman Cloud, or run one (beta).", help: cloudHelp,
-		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp}, run: runCloud})))
+		subHelp: map[string]string{"init": cloudInitHelp, "serve": cloudServeHelp, "export": cloudExportHelp}, run: runCloud})))
 }
 
 func runCloud(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	verbs := map[string]func([]string, io.Reader, io.Writer, io.Writer) error{"init": cloudInit, "serve": cloudServe}
+	verbs := map[string]func([]string, io.Reader, io.Writer, io.Writer) error{"init": cloudInit, "serve": cloudServe, "export": cloudExport}
 	if len(args) == 0 || verbs[args[0]] == nil {
 		fmt.Fprint(stderr, cloudHelp)
 		return 2
@@ -170,17 +201,47 @@ func cloudInit(args []string, stdin io.Reader, stdout, _ io.Writer) error {
 	if _, err := s.Checked(); err != nil {
 		return badArgument("%v", err)
 	}
-	options, _, err := cloudStore()
+	clock, _, err := cloudOutside()
 	if err != nil {
 		return err
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	st, err := installation.Folder(*folder).Make(ctx, s, *key, options)
+	st, err := installation.Folder(*folder).Make(ctx, s, *key, cloudStore(clock))
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "The installation is made in %s.\n%s\nKeep the receipt key: without it the installation cannot be opened.\nNothing runs yet. Start the server with herdsman cloud serve.\n", *folder, st.Recovery)
+	_, err = fmt.Fprintf(stdout, `The installation is made in %s.
+%s
+Write out its definitions from time to time while the server is stopped, and keep them elsewhere:
+  herdsman cloud export --folder <folder> --receipt-key-file <path> --out <new file>
+Keep the receipt key: without it the installation cannot be opened.
+Nothing runs yet. Start the server with herdsman cloud serve.
+`, *folder, st.Recovery)
+	return err
+}
+
+func cloudExport(args []string, _ io.Reader, stdout, _ io.Writer) error {
+	fs, folder, key := cloudFlags("export")
+	out := fs.String("out", "", "")
+	if err := parseCloud(fs, args, folder, key); err != nil {
+		return err
+	}
+	if *out == "" {
+		return badArgument("--out is needed")
+	}
+	clock, _, err := cloudOutside()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	options := cloudStore(clock)
+	options.Wait = 2 * time.Second // A server does not end by itself, and a short command does.
+	if err := installation.Folder(*folder).Export(ctx, *key, options, *out); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "The definitions are in %s. They are not a backup.\n", *out)
 	return err
 }
 
@@ -218,16 +279,14 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 	return nil
 }
 
-// noKinds is for a store whose links nothing uses yet.
-type noKinds struct{}
-
-func (noKinds) Node(string) bool               { return false }
-func (noKinds) Link(string) (graph.Ends, bool) { return graph.Ends{}, false }
-
-func cloudStore() (sqlite.Options, people.Clock, error) {
-	clock, err := systemclock.New()
-	return sqlite.Options{Kinds: noKinds{}, Clock: clock, Program: cmp.Or(version, "dev"), Wait: 30 * time.Second}, clock, err
+func cloudStore(clock people.Clock) sqlite.Options {
+	return sqlite.Options{
+		Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock,
+		Program: cloudVersion(), Wait: 30 * time.Second,
+	}
 }
+
+func cloudVersion() string { return cmp.Or(version, "dev") }
 
 func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	fs, folder, key := cloudFlags("serve")
@@ -250,14 +309,15 @@ func cloudServe(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	})
 }
 
-// serveCloud joins the parts of the Cloud. It listens last, when everything is checked.
+// serveCloud joins the parts of the Cloud. It listens last: whatever has to be settled before
+// the first call stands between the check of the health and the guard.
 func serveCloud(ctx context.Context, folder installation.Folder, key installation.Key, log *slog.Logger, listen func() (net.Listener, error)) (err error) {
-	options, clock, err := cloudStore()
+	clock, keys, err := cloudOutside()
 	if err != nil {
 		return err
 	}
 	rightTime := people.WatchClock(clock)
-	_, store, err := folder.Open(ctx, key, options)
+	settings, store, err := folder.Open(ctx, key, cloudStore(clock))
 	if err != nil {
 		return err
 	}
@@ -269,7 +329,7 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	if err := health.Check(ctx); err != nil {
 		return err
 	}
-	g, err := cloudGuard(health, log)
+	g, err := cloudGuard(ctx, settings, store, clock, googleid.NewKeys(keys, clock.Now), health, log)
 	if err != nil {
 		return err
 	}
@@ -280,8 +340,85 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 	return server.Run(ctx, ln, g, health, log)
 }
 
-// cloudGuard has every route of the Cloud. The sign-ins and the rights are not joined yet,
-// so the guard refuses any route that is not open.
-func cloudGuard(health *server.Health, log *slog.Logger) (*guard.Guard, error) {
-	return guard.New(guard.Options{Log: log}, health.Routes()...)
+// cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
+func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, clock people.Clock, keys *googleid.Keys, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
+	organisation, err := store.Organisation(ctx)
+	if errors.Is(err, sqlite.ErrOrganisation) {
+		return nil, fmt.Errorf("%w: an earlier build of this beta made the folder, and people cannot sign in with it; make a new installation in another folder with herdsman cloud init", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	changes, err := peoplechange.New(store.Joined(), organisation)
+	if err != nil {
+		return nil, err
+	}
+	admins, err := peoplechange.NewAdmins(store.People(), changes)
+	if err != nil {
+		return nil, err
+	}
+	signIns, err := cloudSignIns(settings, store, changes, clock, keys)
+	if err != nil {
+		return nil, err
+	}
+	rights, err := guard.Table()
+	if err != nil {
+		return nil, err
+	}
+	answers, err := directory.New(ctx, rights, store.Directory(), signIns, admins)
+	if err != nil {
+		return nil, err
+	}
+	status, err := store.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	routes := rpc.Routes(rpc.Options{
+		About: rpc.About{
+			Installation: status.Installation, Address: settings.Address, Version: cloudVersion(),
+			Issuer: googleid.Issuer, ClientID: settings.ClientID, Domain: settings.Domain,
+		},
+		SignIns: signIns, People: answers, Full: sqlite.ErrFull,
+		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
+	})
+	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(routes, health.Routes()...)...)
 }
+
+// kindOf says what an error is made of. Its text can have parts of a request, so it is not
+// for the log.
+func kindOf(err error) string {
+	kind := fmt.Sprintf("%T", err)
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			kind += " of " + kindOf(inner)
+		}
+	case interface{ Unwrap() []error }:
+		var all []string
+		for _, inner := range e.Unwrap() {
+			all = append(all, kindOf(inner))
+		}
+		kind += " of (" + strings.Join(all, ", ") + ")"
+	}
+	return kind
+}
+
+func cloudSignIns(settings installation.Settings, store *sqlite.Store, changes *peoplechange.Port, clock people.Clock, keys *googleid.Keys) (*people.Service, error) {
+	address, err := origin.Parse(settings.Address)
+	if err != nil {
+		return nil, err
+	}
+	google, err := googleid.New(settings.ClientID, settings.Domain, keys, clock.Now)
+	if err != nil {
+		return nil, err
+	}
+	return people.New(people.Options{
+		Address: address, SignIn: google, Usage: google, Store: store.People(), Changes: changes, Admins: changes,
+		Waiting: nothingWaits{}, Rights: store, Clock: clock, FirstAdminEmail: settings.FirstAdmin,
+	})
+}
+
+// nothingWaits is for a Cloud that stores no work for later yet.
+type nothingWaits struct{}
+
+func (nothingWaits) Stop(context.Context, string) error { return nil }

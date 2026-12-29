@@ -434,15 +434,42 @@ func TestAPauseIsNeverShortened(t *testing.T) {
 	})
 }
 
+// The whole limit can be used, up to the last request and the last point.
+func TestTheWholeLimitCanBeUsed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const requests, points = 1, 2 // which are two connections
+		l := startLimited(t, Limit{Most: 6, Per: time.Minute}, Limit{Most: 14, Per: 2 * time.Minute, Points: true})
+		for n := range 6 {
+			l.want(fmt.Sprint("request ", n+1), requests, "task.read", 0)
+			time.Sleep(time.Second)
+		}
+		// The first one was 6 seconds ago.
+		l.want("one more request", requests, "task.read", 54*time.Second)
+		time.Sleep(54*time.Second - time.Nanosecond)
+		l.want("a moment too early", requests, "task.read", time.Nanosecond)
+		time.Sleep(time.Nanosecond)
+		l.want("in time", requests, "task.read", 0)
+
+		for n, operation := range []string{"task.update", "task.update", "task.read", "task.read", "task.read", "task.read"} {
+			l.want(fmt.Sprint("points ", n+1), points, operation, 0)
+		}
+		time.Sleep(time.Minute) // Now only the points are used up.
+		l.want("one more point", points, "task.read", time.Minute)
+		time.Sleep(time.Minute)
+		l.want("points in time", points, "task.update", 0)
+	})
+}
+
 // The judge knows only when the tool got a request and what it costs. Whatever happens to
-// the requests, no stretch may hold more than the limit.
+// the requests, no stretch may hold more than the limit. Chance decides whether one is ever
+// full, so the test above shows that it can be.
 func TestNoStretchHoldsMoreThanTheLimit(t *testing.T) {
 	const most, points = 6, 14
 	type arrival struct {
 		at   time.Time
 		cost int
 	}
-	full := map[string]bool{}
+	arrived := 0
 	for seed := range uint64(60) {
 		synctest.Test(t, func(t *testing.T) {
 			chance := rand.New(rand.NewPCG(seed, 1))
@@ -513,6 +540,7 @@ func TestNoStretchHoldsMoreThanTheLimit(t *testing.T) {
 				})
 			}
 			all.Wait()
+			arrived += len(got)
 			for i, first := range got {
 				requests, sum := 0, 0
 				for _, a := range got[i:] {
@@ -526,13 +554,11 @@ func TestNoStretchHoldsMoreThanTheLimit(t *testing.T) {
 				if requests > most || sum > points {
 					t.Fatalf("seed %d: %d requests in a minute and %d points in two", seed, requests, sum)
 				}
-				full["requests"] = full["requests"] || requests == most
-				full["points"] = full["points"] || sum == points
 			}
 		})
 	}
-	if !full["requests"] || !full["points"] {
-		t.Error("no stretch was ever full, so this shows nothing:", full)
+	if arrived < 100 { // It is about 500.
+		t.Errorf("only %d requests arrived, so this shows nothing", arrived)
 	}
 }
 

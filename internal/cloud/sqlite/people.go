@@ -67,9 +67,7 @@ type running struct {
 
 // Joined makes changes inside the transaction that the context carries, and reports
 // ErrOutside without one. The Tx that it gives has the queries of every domain.
-func (s *Store) Joined() change.Changes {
-	return change.Changes{Store: joined{s}, Actions: s.actions}
-}
+func (s *Store) Joined() change.Joined { return s.actions.JoinedIn(joined{s}) }
 
 type joined struct{ s *Store }
 
@@ -156,16 +154,20 @@ func (v View) PersonBy(who people.Identity) (people.Person, bool, error) {
 }
 
 func (v View) person(query string, args ...any) (p people.Person, ok bool, err error) {
-	ok, err = v.one(query, args, func(r sqlitefile.Row) {
-		p = people.Person{
-			ID: r.Text(0), Identity: people.Identity{Issuer: r.Text(1), Subject: r.Text(2)}, Email: r.Text(3), Added: timeOf(r, 4),
-			EmailFrom: timeOf(r, 5), Ended: timeOf(r, 6), Undated: r.Int64(7) == 1, Generation: r.Int64(8), State: people.Active,
-		}
-		if !r.Null(9) {
-			p.State = people.Removed
-		}
-	})
+	ok, err = v.one(query, args, func(r sqlitefile.Row) { p = personOf(r) })
 	return p, ok, err
+}
+
+// personOf reads a row of qPerson.
+func personOf(r sqlitefile.Row) people.Person {
+	p := people.Person{
+		ID: r.Text(0), Identity: people.Identity{Issuer: r.Text(1), Subject: r.Text(2)}, Email: r.Text(3), Added: timeOf(r, 4),
+		EmailFrom: timeOf(r, 5), Ended: timeOf(r, 6), Undated: r.Int64(7) == 1, Generation: r.Int64(8), State: people.Active,
+	}
+	if !r.Null(9) {
+		p.State = people.Removed
+	}
+	return p
 }
 
 // Family implements people.View.
@@ -210,6 +212,9 @@ func (t peopleTx) AddMissingNode(n graph.Node) error {
 	}
 	return t.run(qAddNode, n.ID, n.Kind, t.at)
 }
+
+// NewPersonID implements people.Tx.
+func (t peopleTx) NewPersonID(who people.Identity) string { return people.PersonID(t.s.personKey, who) }
 
 // SetFirstAdmin implements people.Tx. A second one is an error.
 func (t peopleTx) SetFirstAdmin(person string) error { return t.run(qSetFirstAdmin, person) }

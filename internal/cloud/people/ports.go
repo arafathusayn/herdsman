@@ -37,6 +37,9 @@ type View interface {
 // Tx reads and changes.
 type Tx interface {
 	View
+	// NewPersonID is the id for somebody who is not here yet. It is PersonID with a key that
+	// belongs to the installation, so it is the same in every copy of it.
+	NewPersonID(Identity) string
 	// SetFirstAdmin fills the FirstAdmin of the installation.
 	SetFirstAdmin(person string) error
 	// SavePerson adds a person or changes the one with this id. An identity belongs to
@@ -80,4 +83,18 @@ type Admins interface {
 type Waiting interface {
 	// Stop ends it. As with Admins, that is a part of the transaction of the context.
 	Stop(ctx context.Context, person string) error
+}
+
+// Loss is who lost a right with one change.
+type Loss struct {
+	People []string
+	// Everyone is true when it can be anybody, such as with a list that left a project.
+	Everyone bool
+}
+
+// Rights tells of lost rights, whatever made the change.
+type Rights interface {
+	// OnLoss asks for a call after each transaction in which somebody lost a right, before
+	// whoever made the change hears that it is made. The call must not use the store.
+	OnLoss(func(Loss))
 }

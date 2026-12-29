@@ -50,6 +50,9 @@ func (f Folder) Make(ctx context.Context, s Settings, key Key, o sqlite.Options)
 	}
 	// The store holds its lock until the settings are there, so only one process writes them.
 	defer func() { err = errors.Join(err, store.Close()) }()
+	if err := store.MakeOrganisation(ctx); err != nil {
+		return st, err
+	}
 	if st, err = store.Status(ctx); err != nil {
 		return st, err
 	}

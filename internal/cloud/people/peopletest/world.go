@@ -30,7 +30,14 @@ type Fixture struct {
 	Restore func(since time.Time)
 	// Changes writes down who ended what.
 	Changes people.Changes
+	// Rights tells of lost rights. Without it a test does that with World.Lose.
+	Rights people.Rights
 }
+
+// losses tells of the losses that a test makes up.
+type losses struct{ tell []func(people.Loss) }
+
+func (l *losses) OnLoss(fn func(people.Loss)) { l.tell = append(l.tell, fn) }
 
 // OnMemory is the fixture for a store in memory.
 func OnMemory(s *memory.Store) Fixture {
@@ -245,6 +252,7 @@ type World struct {
 	Home     origin.Address
 	Computer string // The one that Exchange is for.
 	orders   int
+	losses   losses
 }
 
 // NewWorld makes a world on a store. It is the year 2030 there.
@@ -273,8 +281,19 @@ func (w *World) Restart(on Fixture) {
 
 // Options are those of the Service.
 func (w *World) Options() people.Options {
-	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Store: w.Fixture.Store, Changes: w.Fixture.Changes, Admins: w.Around, Waiting: w.Around,
+	var rights people.Rights = &w.losses
+	if w.Fixture.Rights != nil {
+		rights = w.Fixture.Rights
+	}
+	return people.Options{Address: w.Home, SignIn: w.Verifier, Usage: w.Verifier, Store: w.Fixture.Store, Changes: w.Fixture.Changes, Admins: w.Around, Waiting: w.Around, Rights: rights,
 		Clock: w.Clock, FirstAdminEmail: FirstEmail}
+}
+
+// Lose tells the Service that rights were lost.
+func (w *World) Lose(l people.Loss) {
+	for _, tell := range w.losses.tell {
+		tell(l)
+	}
 }
 
 // Challenge begins a sign-in.
@@ -293,8 +312,8 @@ func (w *World) Exchange(ctx context.Context, challenge, token string) (people.T
 // Order is a new one of an admin, who may do everything.
 func (w *World) Order() people.Order {
 	w.orders++
-	return people.Order{Actor: "admin", Computer: Computer, ID: "order-" + strconv.Itoa(w.orders), Rule: "test",
-		Allowed: func(context.Context) error { return nil }}
+	return people.Order{Actor: "admin", Computer: Computer, ID: "order-" + strconv.Itoa(w.orders),
+		Allowed: func(context.Context) (string, error) { return "test", nil }}
 }
 
 // EndAccess gives an order of its own.

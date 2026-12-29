@@ -1,0 +1,52 @@
+package main
+
+// The tests build the program with this file in the place of cloud_outside.go. It takes
+// the time and the keys of a pretended Google from a folder. No released program has it.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
+	"github.com/arafathusayn/herdsman/internal/cloud/adapter/systemclock"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/idtoken"
+)
+
+func cloudOutside() (people.Clock, googleid.Fetch, error) {
+	clock, err := systemclock.New()
+	folder := os.Getenv("HERDSMAN_CLOUD_TEST")
+	return laterClock{clock, folder}, func(context.Context) (idtoken.KeySet, time.Duration, error) {
+		var set idtoken.KeySet
+		raw, err := os.ReadFile(filepath.Join(folder, "keys.json"))
+		if err != nil {
+			return set, 0, err
+		}
+		return set, time.Hour, json.Unmarshal(raw, &set)
+	}, err
+}
+
+// laterClock is ahead by what the folder says, as if that much time had passed.
+type laterClock struct {
+	people.Clock
+	folder string
+}
+
+func (c laterClock) ahead() time.Duration {
+	raw, err := os.ReadFile(filepath.Join(c.folder, "ahead"))
+	if err != nil {
+		panic(err)
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(string(raw)))
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
+func (c laterClock) Now() time.Time         { return c.Clock.Now().Add(c.ahead()) }
+func (c laterClock) Elapsed() time.Duration { return c.Clock.Elapsed() + c.ahead() }

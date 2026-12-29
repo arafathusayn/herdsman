@@ -33,6 +33,18 @@ func newID(kind string) string {
 	return kind + "_" + base64.RawURLEncoding.EncodeToString(random(16))
 }
 
+// PersonID makes the id of a person from who they are. A copy of the installation that does
+// not know them yet, such as a restored one, gives them the same id again, and with it what
+// was written about them. Nobody can go from an id to the person without the key. The way
+// to it never changes.
+func PersonID(key []byte, who Identity) string {
+	h := hmac.New(sha256.New, key)
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(who.Issuer))))
+	h.Write([]byte(who.Issuer))
+	h.Write([]byte(who.Subject))
+	return "person_" + base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:16])
+}
+
 // isComputer checks the form of an id that a computer made. 22 letters can hold 128 random
 // bits. Nobody can see whether they are random: a long name of these letters passes too.
 // So the id is only a label that the person's own computer chose, and counts for that

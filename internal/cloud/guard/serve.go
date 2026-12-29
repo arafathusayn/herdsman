@@ -7,15 +7,16 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 )
 
-// retryAfter is how many seconds a caller should wait after a trouble that can pass. A
-// sender of usage has to get this number: see docs/adr/0050.
-const retryAfter = "30"
+// RetryAfter is how long a caller should wait after a trouble that can pass. A sender of
+// usage has to get this number: see docs/adr/0050.
+const RetryAfter = 30 * time.Second
 
 // errNoCredential says that a request brings none, or more than one.
 var errNoCredential = errors.New("no single bearer token")
@@ -23,33 +24,71 @@ var errNoCredential = errors.New("no single bearer token")
 // ServeHTTP implements http.Handler. Each request gets one line in the log, with names
 // that are ours: the path, the address and the token of the caller are not in it.
 func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	begun, out := time.Now(), &answer{ResponseWriter: w}
+	begun := time.Now()
 	route, found := g.find(r)
 	line := []any{"request", rand.Text(), "route", "none", "rule", "none"}
 	if found {
 		line = []any{"request", line[1], "route", route.name(), "rule", route.Rule.String()}
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
+	c := &call{who: g.who, ctx: r.Context(), changes: route.Rule.changes(g.rights)}
+	defer c.about(nil)
+	out, more := newAnswer(), []any(nil)
+	if found {
+		out, more = g.answer(c, route, r)
+	} else {
+		http.Error(out, "not found, or not yours", http.StatusNotFound)
+	}
+	whole := false
 	defer func() {
-		if p := recover(); p != nil {
-			line = append(line, g.panicked(out, p)...)
+		if !whole {
+			more = append(more, "cut", true)
 		}
-		g.log.Info("request", append(line, "status", out.status, "ms", time.Since(begun).Milliseconds())...)
-		if out.broken {
-			panic(http.ErrAbortHandler)
+		g.log.Info("request", append(append(line, more...), "status", out.status, "ms", time.Since(begun).Milliseconds())...)
+		if !whole {
+			panic(http.ErrAbortHandler) // Only a cut of the connection shows that it is not whole.
 		}
 	}()
-	out.Header().Set("Cache-Control", "no-store")
-	out.Header().Set("X-Content-Type-Options", "nosniff")
-	r.Body = http.MaxBytesReader(w, r.Body, route.maxBody()) // Only through w it closes the connection.
-	if !found {
-		http.Error(out, "not found, or not yours", http.StatusNotFound)
-	} else if who, err := g.identify(route.Rule, r); err != nil {
-		line = append(line, "refused", reason(err))
-		Refuse(out, err)
-	} else {
-		route.Handler(out, withoutCredential(r), who)
-		out.finish()
+	whole = c.send(w, out)
+}
+
+// aborted stands for the answer of a handler that wants the connection to be cut.
+var aborted = &answer{}
+
+// answer asks the route, and looks at the sign-in before and after it. more is for the log.
+func (g *Guard) answer(c *call, route Route, r *http.Request) (out *answer, more []any) {
+	say := func(err error) *answer {
+		no := newAnswer()
+		refuse(no, route.Refuse, c.refusal(err))
+		c.changes = false // Nothing that this answer says was done.
+		c.about(nil)
+		return no
 	}
+	defer func() {
+		if p := recover(); p == http.ErrAbortHandler {
+			out, more = aborted, []any{"aborted", true}
+		} else if p != nil {
+			// What it said could hold anything, so the log gets its type and the place.
+			out, more = say(people.ErrUnavailable), []any{"panic", fmt.Sprintf("%T", p), slog.String("stack", string(debug.Stack()))}
+		}
+	}()
+	who, err := g.identify(route.Rule, r)
+	if err == nil && route.Rule.kind == signedIn {
+		err = c.follow(who)
+	}
+	if err != nil {
+		return say(err), []any{"refused", reason(err)}
+	}
+	out = newAnswer()
+	route.Handler(out, withoutCredential(r.WithContext(c.context())), who)
+	out.WriteHeader(http.StatusOK) // For a handler that wrote nothing.
+	if out.tooLong {
+		return say(errTooLong), []any{"refused", "too long an answer"}
+	}
+	if err := c.may(out); err != nil {
+		return say(err), []any{"refused", reason(err)}
+	}
+	return out, nil
 }
 
 // find takes a path only in its plain spelling. A proxy in front could read another one as
@@ -60,20 +99,6 @@ func (g *Guard) find(r *http.Request) (Route, bool) {
 	}
 	route, found := g.routes[r.Method+" "+r.URL.Path]
 	return route, found
-}
-
-// panicked answers for a handler that failed. What it said could hold anything, so the log
-// gets its type and the place.
-func (g *Guard) panicked(out *answer, p any) []any {
-	// When the answer has begun, only a cut of the connection shows that it is not whole.
-	out.broken = out.status != 0 || p == http.ErrAbortHandler
-	if p == http.ErrAbortHandler {
-		return []any{"aborted", true}
-	}
-	if !out.broken {
-		Refuse(out, people.ErrUnavailable)
-	}
-	return []any{"panic", fmt.Sprintf("%T", p), slog.String("stack", string(debug.Stack()))}
 }
 
 func (g *Guard) identify(rule Rule, r *http.Request) (people.Subject, error) {
@@ -115,21 +140,32 @@ func withoutCredential(r *http.Request) *http.Request {
 	return r
 }
 
-// Refuse says no to somebody whose sign-in does not count, also when a use case notices
-// that later. Only a certain refusal is one: every other trouble can pass, and a sender
-// that gets a 500 drops what it has.
-func Refuse(w http.ResponseWriter, err error) {
-	if people.ReasonOf(err) == people.PersonRemoved { // Another token would not help.
+// Deny says no to somebody whose sign-in does not count any more, for a use case that
+// notices it behind the guard. It writes a line of text.
+func Deny(w http.ResponseWriter, err error) { refuse(w, nil, err) }
+
+// refuse says no. Only a certain refusal is one: every other trouble can pass, and a
+// sender that gets a 500 drops what it has.
+func refuse(w http.ResponseWriter, as Refuse, err error) {
+	if as == nil && people.ReasonOf(err) == people.PersonRemoved { // Another token would not help.
 		http.Error(w, "no access any more", http.StatusForbidden)
 		return
 	}
+	status := http.StatusServiceUnavailable
 	if errors.Is(err, people.ErrNotSignedIn) || errors.Is(err, people.ErrProofRefused) || errors.Is(err, errNoCredential) {
+		status = http.StatusUnauthorized
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "sign in again", http.StatusUnauthorized)
-		return
+	} else {
+		w.Header().Set("Retry-After", strconv.Itoa(int(RetryAfter.Seconds())))
 	}
-	w.Header().Set("Retry-After", retryAfter)
-	http.Error(w, "not available now, try again later", http.StatusServiceUnavailable)
+	switch {
+	case as != nil:
+		as(w, status)
+	case status == http.StatusUnauthorized:
+		http.Error(w, "sign in again", status)
+	default:
+		http.Error(w, "not available now, try again later", status)
+	}
 }
 
 // reason is a word for the log. The text of an unknown error could hold anything.
@@ -141,38 +177,11 @@ func reason(err error) string {
 		return string(people.ReasonOf(err))
 	case errors.Is(err, people.ErrClock):
 		return "clock"
+	case errors.Is(err, people.ErrRightsLost):
+		return "rights lost"
 	case errors.Is(err, people.ErrUnavailable):
 		return "unavailable"
 	default:
 		return fmt.Sprintf("error %T", err)
 	}
 }
-
-// answer remembers what was sent.
-type answer struct {
-	http.ResponseWriter
-	status int
-	broken bool
-}
-
-func (a *answer) WriteHeader(status int) {
-	if a.status == 0 && status >= 200 {
-		a.status = status
-	}
-	a.ResponseWriter.WriteHeader(status)
-}
-
-// finish is for a handler that wrote nothing, which net/http sends as a 200.
-func (a *answer) finish() {
-	if a.status == 0 {
-		a.status = http.StatusOK
-	}
-}
-
-func (a *answer) Write(b []byte) (int, error) {
-	a.finish()
-	return a.ResponseWriter.Write(b)
-}
-
-// Unwrap lets http.ResponseController reach the connection.
-func (a *answer) Unwrap() http.ResponseWriter { return a.ResponseWriter }

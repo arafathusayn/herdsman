@@ -18,7 +18,10 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 )
 
+// rights are the actions of a test. Those of a change begin with an exclamation mark.
 type rights []string
+
+func (rights) Changes(action string) bool { return strings.HasPrefix(action, "!") }
 
 func (r rights) Known(action string) bool { return slices.Contains(r, action) }
 
@@ -41,7 +44,7 @@ func newCloud(t *testing.T, more ...guard.Route) cloud {
 	t.Helper()
 	w, log := peopletest.NewWorld(t, peopletest.OnMemory(memory.New())), new(bytes.Buffer)
 	routes := append(more, route("/open", guard.Open("a test"), hello), route("/in", guard.SignedIn("project.read"), hello), route("/usage", guard.Usage("usage.add"), hello))
-	g, err := guard.New(guard.Options{SignIns: w.Service, Rights: rights{"project.read", "usage.add"}, Log: slog.New(slog.NewJSONHandler(log, nil))}, routes...)
+	g, err := guard.New(guard.Options{SignIns: w.Service, Rights: rights{"project.read", "!change", "usage.add"}, Log: slog.New(slog.NewJSONHandler(log, nil))}, routes...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,19 +161,26 @@ func TestOnlyTheRightTokenGetsThrough(t *testing.T) {
 	}
 }
 
-// everybody takes any token, so only the form of the header can refuse.
-type everybody struct{}
-
-func (everybody) Authenticate(context.Context, string) (people.Subject, error) {
-	return people.Subject{}, nil
+// everybody takes any token for the same person, so only the form of the header can refuse.
+type everybody struct {
+	*people.Service
+	who people.Subject
 }
+
+func (e everybody) Authenticate(context.Context, string) (people.Subject, error) { return e.who, nil }
 
 func (e everybody) AuthenticateUsage(ctx context.Context, s string) (people.Subject, error) {
 	return e.Authenticate(ctx, s)
 }
 
 func TestTheFormOfTheHeader(t *testing.T) {
-	g, err := guard.New(guard.Options{SignIns: everybody{}, Rights: rights{"x"}, Log: slog.New(slog.DiscardHandler)}, route("/in", guard.SignedIn("x"), hello))
+	real := newCloud(t)
+	access, _ := real.signIn(t)
+	who, err := real.Service.Authenticate(t.Context(), access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := guard.New(guard.Options{SignIns: everybody{real.Service, who}, Rights: rights{"x"}, Log: slog.New(slog.DiscardHandler)}, route("/in", guard.SignedIn("x"), hello))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,25 +264,78 @@ func (failing) Authenticate(context.Context, string) (people.Subject, error) {
 	return people.Subject{}, errors.New("secret text")
 }
 
+func (failing) Follow(context.Context, people.Subject) (*people.Answer, error) {
+	return nil, errors.New("secret text")
+}
+
 func (f failing) AuthenticateUsage(ctx context.Context, s string) (people.Subject, error) {
 	return f.Authenticate(ctx, s)
 }
 
-// When an answer has begun, only a cut shows that it is not whole.
-func TestAPanicInAnAnswerCutsIt(t *testing.T) {
+// A surface can have a form for its refusals. The status and the headers stay ours.
+func TestARouteWritesItsRefusals(t *testing.T) {
+	in := route("/form", guard.SignedIn("project.read"), hello)
+	broken := route("/broken", guard.Open("a test"), func(http.ResponseWriter, *http.Request, people.Subject) { panic("x") })
+	in.Refuse = func(w http.ResponseWriter, status int) { w.WriteHeader(status); _, _ = io.WriteString(w, "form") }
+	broken.Refuse = in.Refuse
+	c := newCloud(t, in, broken)
+	access, _ := c.signIn(t)
+	check := func(path, token string, status int, header string) {
+		t.Helper()
+		w := c.get(path, "Bearer "+token)
+		if w.Code != status || w.Body.String() != "form" || w.Header().Get(header) == "" {
+			t.Errorf("%s: %d %q %v", path, w.Code, w.Body, w.Header())
+		}
+	}
+	check("/form", "x", 401, "WWW-Authenticate")
+	check("/broken", "", 503, "Retry-After")
+	if w := c.get("/in", "Bearer x"); w.Code != 401 || w.Body.String() != "sign in again\n" {
+		t.Errorf("without a form: %d %q", w.Code, w.Body)
+	}
+	c.Clock.Correct(2 * people.Tolerance)
+	check("/form", access, 503, "Retry-After")
+}
+
+func TestTheGuardKnowsTheActionsOfTheTable(t *testing.T) {
+	table, err := guard.Table()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for action, want := range map[string]bool{"person.read": true, "person.fly": false} {
+		_, err := guard.New(guard.Options{SignIns: failing{}, Rights: table, Log: slog.New(slog.DiscardHandler)}, route("/x", guard.SignedIn(action), hello))
+		if (err == nil) != want {
+			t.Errorf("%s: %v", action, err)
+		}
+	}
+}
+
+// Of an answer that a handler could not finish nothing goes out, and of one that is too long
+// neither.
+func TestHalfAnAnswerStaysHere(t *testing.T) {
 	c := newCloud(t, route("/half", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+		w.Header().Set("X-Half", "yes")
 		_, _ = io.WriteString(w, strings.Repeat("x", 10_000))
 		panic("later")
+	}), route("/long", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+		for _, err := w.Write(nil); err == nil; {
+			_, err = w.Write(make([]byte, 64<<10))
+		}
+	}), route("/longer", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+		_, _ = io.WriteString(w, strings.Repeat("x", 4<<20+1))
+	}), route("/gone", guard.Open("a test"), func(w http.ResponseWriter, _ *http.Request, _ people.Subject) {
+		_, _ = io.WriteString(w, "x")
+		panic(http.ErrAbortHandler)
 	}))
+	for _, path := range []string{"/half", "/long", "/longer"} {
+		if w := c.get(path); w.Code != 503 || strings.Contains(w.Body.String(), "x") || w.Header().Get("X-Half") != "" {
+			t.Errorf("%s: %d %.40q %v", path, w.Code, w.Body, w.Header())
+		}
+	}
 	s := httptest.NewServer(c)
 	defer s.Close()
-	resp, err := http.Get(s.URL + "/half")
-	if err == nil {
-		_, err = io.ReadAll(resp.Body)
+	if resp, err := http.Get(s.URL + "/gone"); err == nil {
 		resp.Body.Close()
-	}
-	if err == nil {
-		t.Error("half an answer looks whole")
+		t.Error("an aborted answer has the status", resp.StatusCode)
 	}
 }
 

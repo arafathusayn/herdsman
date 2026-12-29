@@ -8,6 +8,8 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
+	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -113,6 +116,8 @@ type Store struct {
 	held         *os.File
 	installation string
 	receiptKey   []byte
+	personKey    []byte // for the ids of people
+	requestKey   []byte // for the digests of requests
 	kinds        graph.Kinds
 	actions      change.Actions
 	clock        Clock
@@ -133,6 +138,10 @@ type Store struct {
 
 	reading sync.Mutex
 	r       sqlitefile.Conn
+
+	// onLoss are those who want to know who lost a right.
+	telling sync.Mutex
+	onLoss  []func(people.Loss)
 }
 
 // Init makes a new installation in an empty folder and returns its id.
@@ -233,6 +242,13 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 	}()
 	if s.installation, err = f.readMarker(); err != nil {
 		return nil, err
+	}
+	// Whoever restores this installation has the key for its receipts. So no other key has to
+	// be kept, and none can be lost.
+	for purpose, key := range map[string]*[]byte{"ids of people": &s.personKey, "digests of requests": &s.requestKey} {
+		if *key, err = hkdf.Key(sha256.New, s.receiptKey, []byte(s.installation), "herdsman cloud: "+purpose, sha256.Size); err != nil {
+			return nil, err
+		}
 	}
 	if err := f.hasData(); err != nil {
 		return nil, err
@@ -361,7 +377,9 @@ func (s *Store) checkKey() error {
 		return fmt.Errorf("the installation has lost its receipts: %w", receipt.ErrBroken)
 	}
 	before := receipt.Head{Number: rs[0].Number - 1, MAC: rs[0].Before}
-	if _, err := receipt.Check(s.receiptKey, s.installation, before, rs); err != nil {
+	if _, err := receipt.Check(s.receiptKey, s.installation, before, rs); errors.Is(err, receipt.ErrNewer) {
+		return err
+	} else if err != nil {
 		return fmt.Errorf("the key for receipts is not the one of this installation: %w", err)
 	}
 	return nil

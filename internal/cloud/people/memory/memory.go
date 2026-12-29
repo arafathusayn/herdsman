@@ -22,7 +22,7 @@ type Store struct {
 
 // New makes an empty store with an epoch of its own.
 func New() *Store {
-	return &Store{now: state{installation: people.Installation{Epoch: rand.Text()}}}
+	return &Store{now: state{installation: people.Installation{Epoch: rand.Text()}, key: rand.Text()}}
 }
 
 // Restore does what a restore does to the rows here: it starts another epoch.
@@ -51,6 +51,7 @@ func (s *Store) Notes() []string {
 }
 
 type state struct {
+	key          string // for the ids of people
 	installation people.Installation
 	people       map[string]people.Person
 	families     map[string]people.Family
@@ -102,7 +103,7 @@ func (s *Store) Do(ctx context.Context, o people.Order, e people.Ending) (people
 func (s *Store) Write(ctx context.Context, fn func(context.Context, people.Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := state{installation: s.now.installation, people: clone(s.now.people), families: clone(s.now.families),
+	next := state{key: s.now.key, installation: s.now.installation, people: clone(s.now.people), families: clone(s.now.families),
 		credentials: clone(s.now.credentials), spent: clone(s.now.spent), orders: clone(s.now.orders), notes: slices.Clone(s.now.notes)}
 	if err := fn(context.WithValue(ctx, s, &next), &next); err != nil {
 		return err
@@ -153,6 +154,8 @@ func (s *state) Credential(d people.Digest) (people.Credential, bool, error) {
 	c, ok := s.credentials[d]
 	return c, ok, nil
 }
+
+func (s *state) NewPersonID(who people.Identity) string { return people.PersonID([]byte(s.key), who) }
 
 func (s *state) SetFirstAdmin(person string) error { s.installation.FirstAdmin = person; return nil }
 
