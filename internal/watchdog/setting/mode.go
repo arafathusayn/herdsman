@@ -1,4 +1,6 @@
-package watchdog
+// Package setting is HERDSMAN_WATCHDOG and what is said about it. It needs no
+// other package, so that every command can read it.
+package setting
 
 import "fmt"
 

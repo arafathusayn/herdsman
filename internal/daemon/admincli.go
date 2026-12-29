@@ -24,7 +24,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/internal/sys"
-	"github.com/arafathusayn/herdsman/internal/watchdog"
+	"github.com/arafathusayn/herdsman/internal/watchdog/setting"
 )
 
 // AdminEnv is one run of `herdsman daemon ...`.
@@ -63,7 +63,7 @@ type Watch interface {
 	Finish()
 }
 
-const daemonWatchdogHelp = watchdog.HelpText
+const daemonWatchdogHelp = setting.HelpText
 
 // DaemonHelp is `herdsman daemon --help`.
 const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <command> [args]
@@ -326,7 +326,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 
 // run is `herdsman daemon run`: start, serve until a signal, drain.
 func (a *AdminEnv) run(ph, home string) int {
-	if _, err := watchdog.ParseMode(a.env("HERDSMAN_WATCHDOG")); err != nil {
+	if _, err := setting.ParseMode(a.env("HERDSMAN_WATCHDOG")); err != nil {
 		fmt.Fprintf(a.Stderr, "herdsman watchdog: %v\n", err)
 		return settings.ExitInvalid
 	}

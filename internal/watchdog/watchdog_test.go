@@ -462,7 +462,7 @@ func TestImports(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			own := p == internal+"sys" || p == internal+"limits"
+			own := p == internal+"sys" || p == internal+"limits" || p == internal+"watchdog/setting"
 			if strings.Contains(p, ".") && !own || p == "net" || strings.HasPrefix(p, "net/") || p == "os/exec" {
 				t.Errorf("%s imports %s", name, p)
 			}

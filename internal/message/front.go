@@ -6,13 +6,13 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/settings"
-	"github.com/arafathusayn/herdsman/internal/watchdog"
+	"github.com/arafathusayn/herdsman/internal/watchdog/setting"
 )
 
 // Usage is the grammar line of herdsman message.
 const Usage = "message: status|wait|read [claim]|release <claim>|ack <claim> <id> <record>|send <to> <file> <kind> [reply]|hold <name> <reason>|unhold <name>"
 
-const messageWatchdogHelp = watchdog.HelpText
+const messageWatchdogHelp = setting.HelpText
 
 // Help is `herdsman message --help`: the grammar and each command's exit codes.
 const Help = `usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)

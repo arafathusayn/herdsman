@@ -1,4 +1,4 @@
-package watchdog
+package setting
 
 // Version names this experimental surface. It is in the notice on stderr, in
 // each flag file and in the JSON of status.
