@@ -223,6 +223,13 @@ program was killed, the next backup removes it. The disk of that folder needs
 room for twice the data and 128 MiB more, and the disk of the new file for the
 data and 128 MiB more. When it is one disk, the first amount is enough.
 
+Each backup looks for room only for itself. So a second one of the same
+installation is refused while one works. On disks that they share, do not run
+the backups of two installations, or a backup and a restore, at the same time.
+
+There has to be an admin of the whole Cloud, or nobody could put the backup
+back. So the first admin has to sign in once before the first backup.
+
 A backup is tried only by a restore. Keep the last good one until
 herdsman cloud restore has worked with the new one.
 
@@ -557,6 +564,10 @@ command prints from when on.
 
 So the new installation is CLOSED: only the admin that you name can sign in.
 They repeat what is missing, and then herdsman cloud open lets everybody in.
+A backup of a closed installation has a new date and still misses the same.
+
+The service and the job that makes backups have to name the new folder. A job
+with the old one goes on without an error, and saves nothing that is new.
 
 Stop the old server first, for good. Two servers of one installation would each
 take reports and orders, and nothing joins them again.

@@ -118,6 +118,9 @@ const (
 	qActiveAdmin = `SELECT p.id, MAX(p.email_from) FROM person p JOIN link l ON l.src = p.id AND l.kind = ? AND l.to_at IS NULL
 		WHERE lower(p.email) = lower(?) AND p.email <> '' AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.issuer = p.issuer AND b.subject = p.subject)`
 
+	qAnyAdmin = `SELECT 1 FROM link l JOIN person p ON p.id = l.src WHERE l.kind = ? AND l.to_at IS NULL AND p.email <> ''
+		AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.issuer = p.issuer AND b.subject = p.subject) LIMIT 1`
+
 	qAddNode    = `INSERT OR IGNORE INTO node(id, kind, added_at) VALUES (?, ?, ?)`
 	qSavePerson = `INSERT INTO person(id, issuer, subject, email, added_at, email_from, ended_at, undated, generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET email = excluded.email, email_from = excluded.email_from,

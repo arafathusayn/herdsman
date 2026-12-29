@@ -23,6 +23,8 @@ import (
 var (
 	// ErrBackup reports a file that is no backup of this version.
 	ErrBackup = errors.New("this is no backup of Herdsman Cloud, or another version of herdsman made it")
+	// ErrBackingUp reports a second backup at the same time.
+	ErrBackingUp = errors.New("another backup of this installation still works; two at once could fill the disk. Wait until it has ended")
 	// ErrSlow reports a copy that took too long.
 	ErrSlow = errors.New("the copy took too long and was given up, because the server cannot remove purged text from its disk meanwhile")
 )
@@ -49,7 +51,8 @@ type backupHead struct {
 // Backup writes a copy of the installation into a new file, encrypted with key. A server can
 // use the installation meanwhile. No sign-in and no other secret is in the copy.
 //
-// The data lies in plain text in a private folder for temporary files until the end.
+// The data lies in plain text in a private folder for temporary files until the end. A second
+// backup of the installation is refused meanwhile, because each looks for room only for itself.
 func (f Folder) Backup(ctx context.Context, key Key, o sqlite.Options, out string) (err error) {
 	p, err := f.findMade()
 	if err != nil {
@@ -58,6 +61,11 @@ func (f Folder) Backup(ctx context.Context, key Key, o sqlite.Options, out strin
 	if out, err = newOutside(out, string(p)); err != nil {
 		return err
 	}
+	alone, err := p.backUpAlone()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, alone.Close()) }()
 	secret, err := key.read(ctx, backupKey, string(p))
 	if err != nil {
 		return err
@@ -79,6 +87,9 @@ func (f Folder) Backup(ctx context.Context, key Key, o sqlite.Options, out strin
 	if err != nil {
 		return err
 	}
+	if err := sqlite.CanComeBack(ctx, db, o); err != nil {
+		return err
+	}
 	from, err := os.Open(db)
 	if err != nil {
 		return err
@@ -93,6 +104,23 @@ func (f Folder) Backup(ctx context.Context, key Key, o sqlite.Options, out strin
 		return err
 	}
 	return writeNew(out, func(w io.Writer) error { return seal(ctx, w, secret, head, from) })
+}
+
+// backUpAlone locks the folder of the installation, until the file is closed. It writes
+// nothing, and the server has a lock of its own elsewhere.
+func (p place) backUpAlone() (*os.File, error) {
+	dir, err := os.Open(string(p))
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		err = ErrBackingUp
+	}
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	return dir, nil
 }
 
 // sealedSize is more than a backup of so much data takes: each 64 KiB get 16 bytes, and the
@@ -214,6 +242,10 @@ func (p place) restore(ctx context.Context, receipts, key Key, o sqlite.Options,
 	if err := errors.Join(err, store.Close()); err != nil {
 		return r, err
 	}
+	// Nothing gets its name that no start would read.
+	if head.Settings, err = head.Settings.Checked(); err != nil {
+		return r, err
+	}
 	return r, p.writeSettings(head.Installation, head.Settings)
 }
 
@@ -221,7 +253,7 @@ func (p place) restore(ctx context.Context, receipts, key Key, o sqlite.Options,
 // whether the installation was closed. No server may use it meanwhile, because a server
 // reads this once, at its start.
 func (f Folder) LetIn(ctx context.Context, key Key, o sqlite.Options) (closed bool, err error) {
-	_, store, err := f.Open(ctx, key, o)
+	p, s, store, err := f.open(ctx, key, o)
 	if errors.Is(err, sqlite.ErrInUse) {
 		return false, ErrServed
 	}
@@ -229,17 +261,15 @@ func (f Folder) LetIn(ctx context.Context, key Key, o sqlite.Options) (closed bo
 		return false, err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	p, err := f.findMade()
-	if err != nil {
-		return false, err
-	}
-	s, err := p.readSettings() // Again, because the store is locked only now.
-	if err != nil || s.ClosedFor == "" {
-		return false, err
+	if s.ClosedFor == "" {
+		return false, nil
 	}
 	installation, err := sqlite.InstallationIn(p.data())
 	if err != nil {
 		return false, err
+	}
+	if ctx.Err() != nil {
+		return false, context.Cause(ctx)
 	}
 	s.ClosedFor = ""
 	return true, p.replaceSettings(installation, s)

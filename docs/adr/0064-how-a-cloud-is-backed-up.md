@@ -10,17 +10,19 @@ A tool that follows the live file is no way out. Such a tool makes tables of its
 
 ## Decision
 
-**A command makes one copy.** `herdsman cloud backup` writes a new file. When and how often, and where the file goes, is for the operator. It runs beside the server as a process of its own, and only reads: SQLite gives it the state of one moment, and nobody waits for it. It takes no lock and needs no receipt key. It gives up after ten minutes, because the server cannot empty its write-ahead log of purged text while somebody reads.
+**A command makes one copy.** `herdsman cloud backup` writes a new file. When and how often, and where the file goes, is for the operator. It runs beside the server as a process of its own, and only reads: SQLite gives it the state of one moment, and nobody waits for it. It does not take the lock of the store, and needs no receipt key. It gives up after ten minutes, because the server cannot empty its write-ahead log of purged text while somebody reads.
 
 **No secret is in a backup.** The list of tables says which ones have sign-ins or keys, and these are emptied in the copy. A table without an entry stops the backup. A test names every table by hand, so whoever adds one decides whether its rows may leave. To delete is not enough: SQLite leaves pieces of deleted rows in pages that it goes on using, also with `secure_delete`. So the database is written anew into a second file (`VACUUM INTO`), and only that one is used. A restore does the same once more. A plain `VACUUM` would hold the whole database in memory, because herdsman keeps SQLite's temporary data there.
 
 **A backup reads every receipt.** It checks that each one can be read and names the one before it. It has no receipt key, so it cannot see whether somebody changed one. Only a restore does, so the guide says to keep the last good backup until a newer one was restored once.
 
+**Nothing is called a backup that no restore would take.** The program has to know each kind of change in the copy, as at a start. And there has to be an admin for whom a restore could close it. So there is no backup before the first admin has signed in once.
+
 **The copy is made elsewhere.** Until the secrets are out, it lies in a private folder for temporary files, never beside the new file, which can be on the disk of somebody else. That folder goes at the end, also after an error. A mark in it says that it is ours. The mark gets its name only after it is locked, so the next backup can tell whether the maker still lives. If not, it removes the files that a backup makes, and the mark last. It leaves everything else.
 
 **The new file gets its name at the end.** It is written beside that name, and linked to it when it is whole. A name that is taken is an error, and what has the name is never removed.
 
-**The server keeps its room.** Before the copy, the disk of the temporary folder has to have room for it twice and for 128 MiB more. Before the new file, its disk has to have room for that and for 128 MiB more. Two backups at once do not know of each other's room.
+**The server keeps its room.** Before the copy, the disk of the temporary folder has to have room for it twice and for 128 MiB more. Before the new file, its disk has to have room for that and for 128 MiB more. Two backups at once would each count the same room. So a backup locks the folder of the installation, and a second one is refused. To wait instead would let the calls of a job pile up. Two installations that share a disk do not know of each other, and the guide says so.
 
 **A backup is always encrypted,** with a key of its own. The file begins with a random salt. From salt and key comes a key for this file alone. Then follow chunks of 64 KiB under AES-256-GCM. The nonce of a chunk is its number and whether it is the last, so a chunk that is changed, moved, left out or cut off is noticed. All parts are of Go's standard library, and joining them this way is a known construction for streams. The key is symmetric: whoever takes the server can read the backups that they find. A public key would prevent that, and needs a larger format of our own or another dependency.
 
@@ -32,7 +34,7 @@ A tool that follows the live file is no way out. Such a tool makes tables of its
 
 This is a field in the settings, and not a table. It then needs no new form of the database, a backup has it without further work, and an older program refuses the settings instead of serving an open Cloud.
 
-**`herdsman cloud open` opens it, on the stopped server.** It needs the folder and the receipt key, which only the operator has, and the lock of the store. A call to the running server was the other way. It would need a new call in the contract, a right for it, a receipt, and a server that changes this while requests run. And the one who opens would be the admin whom somebody chose from an old list. The person who has the keys of the server decided on the restore, and also decides on its end. The log of changes does not have the opening in it.
+**`herdsman cloud open` opens it, on the stopped server.** It needs the folder and the receipt key, which only the operator has, and the lock of the store. A call to the running server was the other way. It would need a new call in the contract, a right for it, a receipt, and a server that changes this while requests run. And the one who opens would be the admin whom somebody chose from an old list. The person who has the keys of the server decided on the restore, and also decides on its end. The log of changes does not have the opening in it. A server reads the settings only when it has the lock of the store, so it never starts with the state from before an opening.
 
 ## Consequences
 

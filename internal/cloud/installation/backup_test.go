@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
+	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/privatefile"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
@@ -46,9 +47,9 @@ func newRoom(t *testing.T) room {
 
 const ada = "Ada@example.org"
 
-// settle lets people in: ada is an admin, and so were an older account with her email, bob,
+// settle lets people in, these or all: ada is an admin, and so were an older account with her email, bob,
 // who was removed, and dan, whose role was taken away. Eve never was one.
-func (r room) settle(t *testing.T) {
+func (r room) settle(t *testing.T, names ...string) {
 	t.Helper()
 	_, store, err := r.Open(t.Context(), r.receipts, options)
 	if err != nil {
@@ -68,7 +69,11 @@ func (r room) settle(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Millisecond)
-	for i, name := range []string{"ada", "adaold", "bob", "dan", "eve"} {
+	all := len(names) == 0
+	if all {
+		names = []string{"ada", "adaold", "bob", "dan", "eve"}
+	}
+	for i, name := range names {
 		p := people.Person{ID: "person_" + name, Identity: people.Identity{Issuer: "google", Subject: name}, Email: strings.TrimSuffix(name, "old") + "@example.org",
 			Added: now, EmailFrom: now.Add(-time.Duration(i) * time.Hour), State: people.Active}
 		if err := store.People().Write(t.Context(), func(ctx context.Context, tx people.Tx) error {
@@ -83,6 +88,9 @@ func (r room) settle(t *testing.T) {
 		}); err != nil {
 			t.Fatal(name, err)
 		}
+	}
+	if !all {
+		return
 	}
 	order := people.Order{Actor: "person_ada", Computer: "computer", ID: "order", Allowed: func(context.Context) (string, error) { return "test", nil }}
 	if _, err := admins.Revoke(t.Context(), order, "person_dan"); err != nil {
@@ -565,6 +573,137 @@ func TestTheDiskOfTheNewFileKeepsItsRoom(t *testing.T) {
 	hasRoom = func(_ string, size int64, _ sqlite.Options) error { asked = size; return syscall.ENOSPC }
 	if _, err := r.restore(t, Folder(filepath.Join(r.dir, "again")), out); !errors.Is(err, syscall.ENOSPC) || asked < 2*info.Size() {
 		t.Errorf("a restore asks for %d: %v", asked, err)
+	}
+}
+
+func TestTwoBackupsAtOnceDoNotShareTheRoom(t *testing.T) {
+	r := newRoom(t)
+	real := hasRoom
+	defer func() { hasRoom = real }()
+	here, go1 := make(chan struct{}), make(chan struct{})
+	hasRoom = func(string, int64, sqlite.Options) error { close(here); <-go1; return nil }
+	first := start(func() error { return r.Backup(t.Context(), r.backups, options, filepath.Join(r.dir, "first")) })
+	<-here
+	hasRoom = real
+	second := filepath.Join(r.dir, "second")
+	if err := r.Backup(t.Context(), r.backups, options, second); !errors.Is(err, ErrBackingUp) {
+		t.Errorf("beside another one: %v", err)
+	}
+	if _, err := os.Lstat(second); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("it made a file: %v", err)
+	}
+	opens(t, r.Folder, r.receipts) // The server does not mind.
+	close(go1)
+	if err := <-first; err != nil {
+		t.Error(err)
+	}
+	if err := r.Backup(t.Context(), r.backups, options, second); err != nil {
+		t.Errorf("after the first one: %v", err)
+	}
+	r.noText(t)
+}
+
+// A backup that no restore would take is none.
+func TestABackupThatNobodyCouldRestoreIsRefused(t *testing.T) {
+	r := newRoom(t)
+	out := filepath.Join(r.dir, "backup")
+	none := func(what string, err, want error) {
+		t.Helper()
+		if !errors.Is(err, want) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) || len(hidden(t, r.dir)) > 0 {
+			t.Errorf("%s: there is a file", what)
+		}
+		r.noText(t)
+	}
+	fewer := options
+	fewer.Actions = nil
+	none("a program that does not know the changes", r.Backup(t.Context(), r.backups, fewer, out), change.ErrUnknownAction)
+
+	f, key := fresh(t)
+	make1(t, f, key)
+	none("right after init", f.Backup(t.Context(), r.backups, options, out), sqlite.ErrNoAdminYet)
+	r.Folder, r.receipts = f, key
+	for _, who := range []string{"eve", "bob"} { // One who never was an admin, and one who was removed.
+		r.settle(t, who)
+		none(who+" alone", r.Backup(t.Context(), r.backups, options, out), sqlite.ErrNoAdminYet)
+	}
+	r.settle(t, "ada")
+	if _, err := r.restore(t, Folder(filepath.Join(r.dir, "again")), r.backup(t)); err != nil {
+		t.Error(err)
+	}
+}
+
+// The mark of a closed installation comes on top of the longest settings that init takes.
+func TestTheLongestSettingsComeBackToo(t *testing.T) {
+	r := newRoom(t)
+	long := good
+	text, err := long.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	long.ClientID = strings.Repeat("a", maxSettings-len(text)) + long.ClientID
+	id, err := sqlite.InstallationIn(place(r.Folder).data())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := place(r.Folder).replaceSettings(id, long); err != nil {
+		t.Fatal(err)
+	}
+	to := Folder(filepath.Join(r.dir, "again"))
+	if _, err := r.restore(t, to, r.backup(t)); err != nil {
+		t.Fatal(err)
+	}
+	if s := opens(t, to, r.receipts); s.ClosedFor != "person_ada" || s.ClientID != long.ClientID {
+		t.Errorf("it is closed for %q", s.ClosedFor)
+	}
+	long.ClosedFor = strings.Repeat("a", maxPerson+1)
+	if _, err := long.Checked(); !errors.Is(err, ErrSettings) {
+		t.Errorf("an id that is too long: %v", err)
+	}
+}
+
+// The server waits for its key, and somebody opens the installation meanwhile.
+func TestAServerReadsTheSettingsBehindTheLock(t *testing.T) {
+	r := newRoom(t)
+	to := Folder(filepath.Join(r.dir, "again"))
+	if _, err := r.restore(t, to, r.backup(t)); err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancelCause(t.Context())
+	why := errors.New("somebody stopped it")
+	stop(why)
+	if _, err := to.LetIn(stopped, r.receipts, options); !errors.Is(err, why) {
+		t.Errorf("a command that was stopped: %v", err)
+	}
+	if s := opens(t, to, r.receipts); s.ClosedFor == "" {
+		t.Error("a command that was stopped has opened it")
+	}
+	read, give, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	var got Settings
+	server := start(func() error {
+		s, store, err := to.Open(t.Context(), Key{Descriptor: int(read.Fd())}, options)
+		if err != nil {
+			return err
+		}
+		got = s
+		return store.Close()
+	})
+	time.Sleep(100 * time.Millisecond) // It has read the settings once by now, and waits for the key.
+	if closed, err := to.LetIn(t.Context(), r.receipts, options); err != nil || !closed {
+		t.Fatal(closed, err)
+	}
+	if _, err := io.WriteString(give, keyText(1)); err != nil {
+		t.Fatal(err)
+	}
+	give.Close()
+	if err := <-server; err != nil || got != good {
+		t.Errorf("the server has %+v (%v)", got, err)
 	}
 }
 

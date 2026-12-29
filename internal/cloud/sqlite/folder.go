@@ -84,8 +84,8 @@ func (f folder) holdNew(ctx context.Context) (*os.File, error) {
 
 // made are the names in the db folder that Init can leave behind when it is stopped.
 func (f folder) made() (names []string) {
-	for _, path := range CopyFiles(f.db()) { // Init makes a part of what Restore does.
-		names = append(names, filepath.Base(path))
+	for _, end := range sides {
+		names = append(names, filepath.Base(f.db())+end)
 	}
 	return names
 }

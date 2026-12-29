@@ -1355,7 +1355,7 @@ func TestEveryQuestionHasAnIndex(t *testing.T) {
 		"qFamily": qFamily, "qCredential": qCredential, "qAddNode": qAddNode, "qSavePerson": qSavePerson, "qUnblock": qUnblock,
 		"qSetFirstAdmin": qSetFirstAdmin, "qSaveFamily": qSaveFamily, "qSaveCredential": qSaveCredential, "qEndFamily": qEndFamily,
 		"qEndFamilies": qEndFamilies, "qSpend": qSpend, "qForgetFamilies": qForgetFamilies, "qForgetCredentials": qForgetCredentials,
-		"qForgetChallenges": qForgetChallenges, "qActiveAdmin": qActiveAdmin,
+		"qForgetChallenges": qForgetChallenges, "qActiveAdmin": qActiveAdmin, "qAnyAdmin": qAnyAdmin,
 	}
 	source, err := os.ReadFile("people.go")
 	must(t, err)

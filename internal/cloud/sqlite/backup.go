@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/id"
+	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -64,6 +65,31 @@ func Copy(ctx context.Context, path, to string, o Options) (installation string,
 		err = intoOneFile(c)
 	}
 	return installation, errors.Join(err, c.Close())
+}
+
+// ErrNoAdminYet reports a copy that Restore could close for nobody.
+var ErrNoAdminYet = errors.New("nobody is an admin of the whole Cloud yet, so nobody could put this backup back; the first admin has to sign in once, and then make the backup again")
+
+// CanComeBack sees that this program could restore the copy at path and serve it: it knows
+// each change in it, and there is an admin for whom it can be closed.
+func CanComeBack(ctx context.Context, path string, o Options) error {
+	o, err := o.withoutKey()
+	if err != nil {
+		return err
+	}
+	o.schema.Existing = true
+	c, err := sqlitefile.Open(path, sqlitefile.Reader, *o.schema)
+	if err != nil {
+		return err
+	}
+	err = checkActions(c, o.actions)
+	if err == nil {
+		var there bool
+		if there, err = (View{c: c}).one(qAnyAdmin, []any{string(ontology.PlatformAdmin)}, func(sqlitefile.Row) {}); err == nil && !there {
+			err = ErrNoAdminYet
+		}
+	}
+	return errors.Join(err, c.Close(), context.Cause(ctx))
 }
 
 // unstripped is the file beside a copy that still has everything in it.
@@ -217,9 +243,15 @@ func Restore(ctx context.Context, path, installation string, from io.Reader, o O
 		return r, err
 	}
 	o.schema.Existing = true // a copy without a version is none
-	_, err = newInstallation(ctx, path, func(f folder) (string, error) {
+	_, err = newInstallation(ctx, path, func(f folder) (_ string, err error) {
 		// Whoever made the copy may not have known a table for one of secrets.
 		all := unstripped(f.db())
+		// The clean-up of an installation does not know this file, which only a restore makes.
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, removeDatabase(all))
+			}
+		}()
 		if err := writeFile(all, func(w io.Writer) error { _, err := io.Copy(w, untilDone{ctx, from}); return err }); err != nil {
 			return "", err
 		}

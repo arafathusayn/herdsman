@@ -58,10 +58,12 @@ func (s Settings) Checked() (Settings, error) {
 	if name, domain, ok := strings.Cut(s.FirstAdmin, "@"); !ok || !isMailbox(name) || !isDomain(strings.ToLower(domain)) {
 		return Settings{}, ErrFirstAdmin
 	}
-	if s.ClosedFor != "" && !only(s.ClosedFor, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") {
+	if s.ClosedFor != "" && (len(s.ClosedFor) > maxPerson || !only(s.ClosedFor, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")) {
 		return Settings{}, ErrSettings
 	}
-	if text, err := s.encode(); err != nil || len(text) > maxSettings {
+	open := s
+	open.ClosedFor = "" // So whatever was fine before a restore is fine after it.
+	if text, err := open.encode(); err != nil || len(text) > maxSettings {
 		return Settings{}, errors.Join(ErrLong, err)
 	}
 	return s, nil

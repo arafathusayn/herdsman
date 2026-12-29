@@ -26,7 +26,11 @@ var (
 	ErrNotMade = errors.New("this folder has no finished installation of Herdsman Cloud; make one with herdsman cloud init")
 )
 
-const maxSettings = 16 << 10
+// maxSettings is for what an owner gives. The mark of a closed installation comes on top.
+const (
+	maxSettings = 16 << 10
+	maxPerson   = 128
+)
 
 // Folder is the place of an installation, as its owner calls it.
 type Folder string
@@ -171,19 +175,28 @@ func syncFolder(path string) error {
 // Open checks the folder, the settings and the key and opens the store of a finished
 // installation.
 func (f Folder) Open(ctx context.Context, key Key, o sqlite.Options) (Settings, *sqlite.Store, error) {
-	p, err := f.findMade()
-	if err != nil {
-		return Settings{}, nil, err
+	_, s, store, err := f.open(ctx, key, o)
+	return s, store, err
+}
+
+func (f Folder) open(ctx context.Context, key Key, o sqlite.Options) (p place, s Settings, store *sqlite.Store, err error) {
+	if p, err = f.findMade(); err != nil {
+		return p, s, nil, err
 	}
-	s, err := p.readSettings()
-	if err != nil {
-		return Settings{}, nil, err
+	if _, err := p.readSettings(); err != nil {
+		return p, s, nil, err
 	}
 	if o.ReceiptKey, err = key.read(ctx, receiptKey, string(p)); err != nil {
-		return Settings{}, nil, err
+		return p, s, nil, err
 	}
-	store, err := sqlite.Open(ctx, p.data(), o)
-	return s, store, err
+	if store, err = sqlite.Open(ctx, p.data(), o); err != nil {
+		return p, s, nil, err
+	}
+	// The key can have taken long. Only behind the lock of the store nobody changes them.
+	if s, err = p.readSettings(); err != nil {
+		return p, s, nil, errors.Join(err, store.Close())
+	}
+	return p, s, store, nil
 }
 
 // findMade finds the folder of a finished installation.
@@ -202,7 +215,7 @@ func (f Folder) findMade() (place, error) {
 }
 
 func (p place) readSettings() (Settings, error) {
-	text, err := privatefile.Read(p.settings(), maxSettings)
+	text, err := privatefile.Read(p.settings(), maxSettings+2*maxPerson)
 	if err != nil {
 		return Settings{}, fmt.Errorf("the settings of the installation: %w", err)
 	}

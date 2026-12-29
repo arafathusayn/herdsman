@@ -81,7 +81,10 @@ func TestABackupBringsTheRealProgramBack(t *testing.T) {
 	}
 	oldWindow := browse("ada", true)
 
+	early := filepath.Join(t.TempDir(), "early")
+	do(0, nil, append(append(append([]string{"init"}, cloudOptions(early, key)...), cloudSettings...), "--url", address)...)
 	backup := []string{"backup", "--folder", folder, "--backup-key-file", backupKey, "--out", out}
+	do(1, []string{"the first admin has to sign in once"}, "backup", "--folder", early, "--backup-key-file", backupKey, "--out", out)
 	do(0, []string{"beta", out + ", encrypted", "backup key and the receipt key"}, backup...)
 	do(1, []string{"there already"}, backup...)
 	remove := func(who *computer) {
@@ -105,7 +108,7 @@ func TestABackupBringsTheRealProgramBack(t *testing.T) {
 	restore := append([]string{"restore", "--from", out, "--backup-key-file", backupKey, "--admin"}, "bob@example.org")
 	do(1, []string{"nobody with this email is an admin"}, append(restore, cloudOptions(folder, key)...)...)
 	restore = append(append(restore[:len(restore)-1:len(restore)-1], "ADA@example.org"), cloudOptions(folder, key)...)
-	do(0, []string{"Nothing runs yet", "IT IS CLOSED", "WHOEVER WAS REMOVED LATER IS BACK", "cannot tell", "herdsman cloud open", "Everybody has to sign in again"}, restore...)
+	do(0, []string{"Nothing runs yet", "IT IS CLOSED", "WHOEVER WAS REMOVED LATER IS BACK, and can sign in as soon as it is open", "serve --folder " + folder, "THE JOB THAT MAKES BACKUPS", "Write this date down", "try it with herdsman cloud restore", "cannot tell", "herdsman cloud open", "Everybody has to sign in again"}, restore...)
 	do(1, []string{"there already", "makes a new folder"}, restore...)
 
 	// It is closed, also after another start.

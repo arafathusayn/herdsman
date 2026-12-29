@@ -180,6 +180,13 @@ program was killed, the next backup removes it. The disk of that folder needs
 room for twice the data and 128 MiB more, and the disk of the new file for the
 data and 128 MiB more. When it is one disk, the first amount is enough.
 
+Each backup looks for room only for itself. So a second one of the same
+installation is refused while one works. On disks that they share, do not run
+the backups of two installations, or a backup and a restore, at the same time.
+
+There has to be an admin of the whole Cloud, or nobody could put the backup
+back. So the first admin has to sign in once before the first backup.
+
 A backup is tried only by a restore. Keep the last good one until
 herdsman cloud restore has worked with the new one.
 
@@ -215,6 +222,10 @@ command prints from when on.
 
 So the new installation is CLOSED: only the admin that you name can sign in.
 They repeat what is missing, and then herdsman cloud open lets everybody in.
+A backup of a closed installation has a new date and still misses the same.
+
+The service and the job that makes backups have to name the new folder. A job
+with the old one goes on without an error, and saves nothing that is new.
 
 Stop the old server first, for good. Two servers of one installation would each
 take reports and orders, and nothing joins them again.
@@ -437,18 +448,22 @@ func cloudRestore(args []string, _ io.Reader, stdout, _ io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, `The installation is in %s. Nothing runs yet.
-It is as it was on %s, when the backup was made. The last change in it is from %s; its last receipt has the number %d.
+	_, err = fmt.Fprintf(stdout, `The installation is in %[1]s. Nothing runs yet.
+It is as it was on %[2]s, when the backup was made. The last change in it is from %[3]s; its last receipt has the number %[4]d.
 
-IT IS CLOSED: only the admin that you named can sign in. Start it with herdsman cloud serve.
-herdsman cannot tell what was changed after the backup. So this admin has to repeat what you know of:
-  - WHOEVER WAS REMOVED LATER IS BACK and can sign in: herdsman cloud people remove
+IT IS CLOSED: only the admin that you named can sign in. Start it with herdsman cloud serve --folder %[1]s, which says that it is closed. If it does not, it runs on another folder.
+GIVE THE NEW FOLDER TO THE JOB THAT MAKES BACKUPS TOO. With the old one it goes on without an error, and saves nothing that is new.
+
+herdsman cannot tell what was changed after %[2]s. Write this date down: a backup that you make while it is closed has a later one, and misses the same.
+So this admin has to repeat what you know of:
+  - WHOEVER WAS REMOVED LATER IS BACK, and can sign in as soon as it is open: herdsman cloud people remove
   - Whoever was purged later is back with their email and usage: remove them, then herdsman cloud people purge
   - Roles that were taken away later are there again: herdsman cloud people dismiss-admin, herdsman cloud members dismiss-admin, herdsman cloud members remove
   - Repositories that were taken out later are there again: herdsman cloud repositories remove
 Then stop the server, run herdsman cloud open, and start it again. Only then everybody else can sign in, and usage reports are taken.
 Whatever was added later is lost, and so is the usage that only the old server had.
 Everybody has to sign in again. Never start a server on the old folder again.
+Then make a backup of the new folder and try it with herdsman cloud restore, before you delete an older one.
 `, *folder, r.Made.Format(time.DateTime+" UTC"), r.LastChange.Format(time.DateTime+" UTC"), r.LastReceipt)
 	return err
 }

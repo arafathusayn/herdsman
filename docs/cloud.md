@@ -273,7 +273,7 @@ If you lose the disk, only a backup brings the Cloud back. Make a key for backup
 (umask 077 && set -C && openssl rand -base64 32 > cloud-key/backup.key)
 ```
 
-Then make a backup, also while the server runs. Do it on the computer of the server, as the same user:
+Then make a backup, also while the server runs. The first admin has to have signed in once: without an admin, nobody could put it back. Do it on the computer of the server, as the same user:
 
 ```sh
 herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
@@ -286,11 +286,12 @@ herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
 - **Keep both keys** where your organisation keeps its passwords, and not beside the backups. Without the backup key nobody can read a backup. Without the receipt key nobody can use it.
 - **Delete old ones,** for example after 30 days, when a newer one was tried. Whoever is purged at the Cloud is still in the older backups.
 - **The disks need room.** While the command works, the data lies without encryption in a private folder for temporary files (`TMPDIR`). That disk needs room for twice the data and 128 MiB more. The disk of the new file needs room for the data and 128 MiB more. When both are one disk, the first amount is enough. The command removes the folder at the end.
+- **One at a time.** Each backup looks for room only for itself. While one works, a second one of the same installation stops with an error, and the next one of the job makes up for it. Two installations that share a disk need times of their own for it, and so do a backup and a restore.
 - **Try each one, and keep the last good one until then.** Only a restore shows that a backup and both keys are good: see [Try a backup](#try-a-backup).
 
 ### Put a backup back
 
-1. **Stop the old server for good,** if there still is one. Two servers of one Cloud would each take reports and orders, and nothing joins them again.
+1. **Stop the old server for good,** if there still is one, and the job that makes backups. Two servers of one Cloud would each take reports and orders, and nothing joins them again.
 2. **Choose the admin who will repeat what is missing.** It has to be somebody who is an admin of the whole Cloud now, and who was one when the backup was made.
 3. Make the new folder. Its disk needs room for twice the backup and 128 MiB more:
 
@@ -299,19 +300,22 @@ herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
      --admin ada@example.com --backup-key-file cloud-key/backup.key --receipt-key-file cloud-key/receipt.key
    ```
 
-4. Start the server on it with `herdsman cloud serve` and the options that it had before. **The Cloud is closed now:** only this admin can sign in, at a terminal or with a browser. Everybody else is refused, and the computers keep their usage reports and send them later. A computer keeps at most 10,000 for each address, so do not leave the Cloud closed for days.
-5. **Repeat what was changed after the backup.** The command prints from when on. **Whoever was removed later is back** and can sign in. Whoever was purged later is back with their email and usage. Roles are as they were. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people` and each project.
-6. Stop the server, open the Cloud, and start the server again. Then everybody can sign in, and has to do so again:
+4. **Name the new folder in both places:** in the service that runs `herdsman cloud serve`, and in the job that runs `herdsman cloud backup`. Each needs `--folder cloud-new` now, and keeps its other options. A job with the old folder would go on without an error and save nothing that is new.
+5. Start the server. **It has to say `IT IS CLOSED after a restore`.** If it does not, it runs on another folder: stop it. While the Cloud is closed, only this admin can sign in, at a terminal or with a browser. Everybody else is refused, and the computers keep their usage reports and send them later. A computer keeps at most 10,000 for each address, so do not leave the Cloud closed for days.
+6. **Repeat what was changed after the backup.** The restore prints from when on. Write that date down, with what is still to do: a backup that is made while the Cloud is closed has a later date and misses the same. **Whoever was removed later is back,** and can sign in as soon as the Cloud is open. Whoever was purged later is back with their email and usage. Roles are as they were. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people` and each project.
+7. Stop the server, open the Cloud, and start the server again. Then everybody can sign in, and has to do so again:
 
    ```sh
    herdsman cloud open --folder cloud-new --receipt-key-file cloud-key/receipt.key
    ```
 
+8. **Make a backup of `cloud-new` and [try it](#try-a-backup).** Delete no older backup before that.
+
 Never start a server on the old folder after that.
 
 #### Try a backup
 
-Do only step 3, with another new folder. When the command says that the installation is there, the backup and both keys are good. Start no server on that folder, and delete it.
+Do only step 3, with another new folder. When the command says that the installation is there, the backup and both keys are good. What it prints about the service and the job is not for a try: leave both as they are. Start no server on that folder, and delete it.
 
 ## When something goes wrong
 
@@ -338,7 +342,9 @@ For whoever runs the server:
 | `the sealed data was changed or cut off, or the key is another one` | Try the backup key that belongs to this file. If it is the right one, the file is damaged: take another backup. |
 | `the receipt key is not the one of this installation, or the receipts in the backup were changed` | Use the receipt key of the installation that the backup comes from. |
 | `nobody with this email is an admin of the whole Cloud there` | Give `--admin` the email of somebody who was an admin when the backup was made. |
-| `IT IS CLOSED after a restore` | See [Put a backup back](#put-a-backup-back), from step 4 on. |
+| `IT IS CLOSED after a restore` | See [Put a backup back](#put-a-backup-back), from step 5 on. |
+| `nobody is an admin of the whole Cloud yet` | The first admin, whom you named at `init`, has to sign in once. Then make the backup. |
+| `another backup of this installation still works` | Let it end. If this comes often, run the job less often. |
 | `no room in` a folder | The message says how many bytes are missing. For a backup, `TMPDIR` can name a folder on another disk. |
 | `the copy of the data is damaged`, from a backup | Keep the last good backup. The data of the installation itself has a fault. |
 | `the copy took too long and was given up` | The disk is slow or busy. Try again when less is going on. |
