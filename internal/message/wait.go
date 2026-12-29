@@ -80,6 +80,9 @@ func (e *Env) wait(args []string) error {
 	}()
 	box := e.path(me)
 	for {
+		if e.stopping() {
+			return nil
+		}
 		t := e.unix()
 		if t >= next {
 			flags := e.healthSnapshot()

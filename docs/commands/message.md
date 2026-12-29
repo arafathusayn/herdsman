@@ -25,6 +25,21 @@ settings: SWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER
 durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each
 command's range); LOCK_WAIT is a whole number from 1 to 60. HERDSMAN_NAME and HERDSMAN_INBOX are
 required. A bad or missing value is one line naming it, exit 2, before anything runs.
+wait, courier and card-watch run the watchdog (see their --help).
+
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+web, mcp and daemon run do not watch open files. HERDSMAN_WATCHDOG=exit also
+ends the command with exit code 76. Any other value than warn, exit and off is a
+setting error, exit 2. The watchdog flags memory use after three consecutive
+samples above the ceiling; the first two readings of a command only warm up. It
+can miss a slow leak that stays below the ceiling. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
 
 exit codes:
   0  done (wait: a message or TICK; resume-goal: NOOP or SENT; authority: RELAY; leak-gate: clean)
@@ -33,6 +48,7 @@ exit codes:
   2  usage, an invalid or missing setting (HERDSMAN_NAME, HERDSMAN_INBOX), or a refusal (the reason on stderr)
   3  authority: HUMAN; resume-goal: HELD; a human boundary
   75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  76 wait, courier, card-watch: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
   129 ended by SIGHUP
   130 ended by SIGINT
   143 ended by SIGTERM
@@ -103,10 +119,26 @@ durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; cl
 command's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line
 naming it, exit 2, before anything runs.
 
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+web, mcp and daemon run do not watch open files. HERDSMAN_WATCHDOG=exit also
+ends the command with exit code 76. Any other value than warn, exit and off is a
+setting error, exit 2. The watchdog flags memory use after three consecutive
+samples above the ceiling; the first two readings of a command only warm up. It
+can miss a slow leak that stays below the ceiling. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
+
+
 exit codes:
   0  done
   1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
   129 ended by SIGHUP
   130 ended by SIGINT
   143 ended by SIGTERM
@@ -124,10 +156,26 @@ durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; cl
 command's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line
 naming it, exit 2, before anything runs.
 
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+web, mcp and daemon run do not watch open files. HERDSMAN_WATCHDOG=exit also
+ends the command with exit code 76. Any other value than warn, exit and off is a
+setting error, exit 2. The watchdog flags memory use after three consecutive
+samples above the ceiling; the first two readings of a command only warm up. It
+can miss a slow leak that stays below the ceiling. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
+
+
 exit codes:
   0  done
   1  a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
+  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
   129 ended by SIGHUP
   130 ended by SIGINT
   143 ended by SIGTERM
@@ -382,11 +430,27 @@ durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; cl
 command's range); LOCK_WAIT is a whole number from 1 to 60. A bad or missing value is one line
 naming it, exit 2, before anything runs.
 
+Watchdog (beta, off by default): HERDSMAN_WATCHDOG=warn watches this process's
+own CPU, memory and open files against budgets, and reports a breach that lasts.
+web, mcp and daemon run do not watch open files. HERDSMAN_WATCHDOG=exit also
+ends the command with exit code 76. Any other value than warn, exit and off is a
+setting error, exit 2. The watchdog flags memory use after three consecutive
+samples above the ceiling; the first two readings of a command only warm up. It
+can miss a slow leak that stays below the ceiling. There are budgets for macOS
+on Apple silicon only; elsewhere one line says that nothing is watched. A breach
+is kept as a flag in the folder herdsman-watchdog-flags below
+HERDSMAN_WATCHDOG_DIR, else below the private home (daemon run --private-home,
+HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME, ~/.herdsman-private). herdsman status
+and herdsman wait show the flags when HERDSMAN_WATCHDOG is warn or exit for them
+too.
+
+
 exit codes:
   0  done (a message or TICK)
   1  HEALTH, a write that failed, or an internal error
   2  usage, an invalid or missing setting, or a refusal (the reason on stderr)
   75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
   129 ended by SIGHUP
   130 ended by SIGINT
   143 ended by SIGTERM

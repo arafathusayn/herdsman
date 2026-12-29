@@ -115,6 +115,9 @@ func (e *Env) cardWatch(args []string) error {
 	}
 	started := e.unix()
 	for {
+		if e.stopping() {
+			return nil
+		}
 		if err := w.pass(); err != nil {
 			return err
 		}
@@ -492,7 +495,7 @@ func (e *Env) sub(extra map[string]string, stdout, stderr *bytes.Buffer) *Env {
 		}
 		return parent(k)
 	}, Stdout: stdout, Stderr: stderr, Client: e.Client, Now: e.Now, Sleep: e.Sleep, Events: e.Events, Executable: e.Executable, Ctx: e.Ctx,
-		own: e.owner()}
+		Stopping: e.Stopping, own: e.owner()}
 }
 
 func (w *watcher) relay() error {

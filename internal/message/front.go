@@ -6,10 +6,13 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/settings"
+	"github.com/arafathusayn/herdsman/internal/watchdog/setting"
 )
 
 // Usage is the grammar line of herdsman message.
 const Usage = "message: status|wait|read [claim]|release <claim>|ack <claim> <id> <record>|send <to> <file> <kind> [reply]|hold <name> <reason>|unhold <name>"
+
+const messageWatchdogHelp = setting.HelpText
 
 // Help is `herdsman message --help`: the grammar and each command's exit codes.
 const Help = `usage: herdsman message [--json] <action> [args]   (HERDSMAN_NAME: your enrolled name)
@@ -32,14 +35,16 @@ settings: SWEEP, ALERT_AFTER, RUN_FOR, INTERVAL, RECHECK, DEADLINE, HEALTH_AFTER
 durations (seconds, or with an s, m, h or d suffix; blanks around it allowed; clamped to each
 command's range); LOCK_WAIT is a whole number from 1 to 60. HERDSMAN_NAME and HERDSMAN_INBOX are
 required. A bad or missing value is one line naming it, exit 2, before anything runs.
+wait, courier and card-watch run the watchdog (see their --help).
 
-exit codes:
+` + messageWatchdogHelp + `exit codes:
   0  done (wait: a message or TICK; resume-goal: NOOP or SENT; authority: RELAY; leak-gate: clean)
   1  wait: HEALTH; leak-gate: a leak or a missing section; status: the daemon is down;
      otherwise a write that failed, or an internal error
   2  usage, an invalid or missing setting (HERDSMAN_NAME, HERDSMAN_INBOX), or a refusal (the reason on stderr)
   3  authority: HUMAN; resume-goal: HELD; a human boundary
   75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)
+  76 wait, courier, card-watch: HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 ` + signalCodes
 
 // signalCodes are the rows of an action that a signal ended.
@@ -113,6 +118,10 @@ func SubHelp(action string) string {
 	if action != "leak-gate" {
 		tail += values + "\n"
 	}
+	monitored := action == "wait" || action == "courier" || action == "card-watch"
+	if monitored {
+		tail += "\n" + messageWatchdogHelp
+	}
 	done := "done"
 	if d, ok := actionDone[action]; ok {
 		done += " (" + d + ")"
@@ -124,8 +133,12 @@ func SubHelp(action string) string {
 	if daemonActions[action] {
 		again = "  75 a route the daemon owns: try again (busy, or the daemon or herdr does not answer)\n"
 	}
+	wdExit := ""
+	if monitored {
+		wdExit = "  76 HERDSMAN_WATCHDOG=exit: a sustained watchdog breach\n"
+	}
 	tail += "\nexit codes:\n  0  " + done + "\n  1  " + one +
-		"\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n" + actionHeld[action] + again + signalCodes
+		"\n  2  usage, an invalid or missing setting, or a refusal (the reason on stderr)\n" + actionHeld[action] + again + wdExit + signalCodes
 	for _, line := range strings.Split(actions, "\n") {
 		line = strings.TrimSpace(line)
 		for _, part := range strings.Split(line, " | ") {

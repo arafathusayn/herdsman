@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"syscall"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -127,9 +128,18 @@ func runWait(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "herdsman wait: %v\n", err)
 		return 2
 	}
-	ctx, cancel := signalContext()
+	sigCtx, stop := signalContext()
+	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
 	defer cancel()
-	return watch.Wait(ctx, os.LookupEnv, watchDeps(stdout, stderr))
+	wd, code := startWatchdog(watched{command: "wait", stderr: stderr, stop: cancel, signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
+	if code != 0 {
+		return code
+	}
+	defer wd.Finish()
+	d := watchDeps(stdout, stderr)
+	d.WatchdogFlags = watchdogFlags()
+	return watch.Wait(ctx, os.LookupEnv, d)
 }
 
 const watchUsage = "usage: herdsman watch implementers|reviewer|prs (settings in the environment)"
@@ -144,8 +154,20 @@ func runWatch(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, watchUsage)
 		return 2
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
+	sigCtx, stop := signalContext()
+	defer stop()
+	ctx, cancel := context.WithCancelCause(sigCtx)
+	defer cancel(nil)
+	if !slices.Contains([]string{"implementers", "reviewer", "prs"}, args[0]) {
+		fmt.Fprintln(stderr, watchUsage)
+		return 2
+	}
+	wd, code := startWatchdog(watched{command: "watch " + args[0], stderr: stderr, stop: func() { cancel(watch.ErrStopped) },
+		signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
+	if code != 0 {
+		return code
+	}
+	defer wd.Finish()
 	d := watchDeps(stdout, stderr)
 	switch args[0] {
 	case "implementers":

@@ -57,7 +57,7 @@ Not in it: `make acceptance`, with the gates for containers and for the real ser
 
 `make limits-check` measures the CPU time, memory and open files of the long-running commands against fakes, in 20 scenarios, and writes a folder with `summary.md` for each run to `.tools/limits`. It takes several minutes. A scenario that does not work fails it; a value over its budget in `internal/limits/budgets.json` only warns, unless `LIMITS_ENFORCE=fail`. `LIMITS_SCENARIOS=web-idle,wait-idle LIMITS_RUNS=1 LIMITS_WINDOW=5s` makes it short.
 
-A budget holds for the system and processor that it was measured on. To measure on your own machine, while nothing else works on it:
+The watchdog (`HERDSMAN_WATCHDOG`, a beta) holds the commands of users against the same table, so a new table changes when it warns. A budget holds for the system and processor that it was measured on. To measure on your own machine, while nothing else works on it:
 
 1. Begin with a clean folder: `.tools/limits-baseline` must not exist, or name another one with `LIMITS_BASELINES`, the same for steps 2 and 3.
 2. Run `make limits-baseline` five times, one after another. Each run repeats every scenario three times and gets a folder and an id of its own, so leave `LIMITS_RUN_ID` unset. When a run fails, delete its folder and run it again.

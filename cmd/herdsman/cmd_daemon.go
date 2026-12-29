@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
 	"github.com/arafathusayn/herdsman/internal/doctor"
@@ -41,6 +43,7 @@ func calledPath(name string) string {
 func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	env := daemonEnv(stdin, stdout, stderr)
 	env.Attended = daemon.IsTerminal(stdout) && daemon.IsTerminal(stdin)
+	env.Watch = watchDaemon
 	return daemon.RunDaemon(env, args)
 }
 
@@ -48,6 +51,16 @@ func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func daemonEnv(stdin io.Reader, stdout, stderr io.Writer) *daemon.AdminEnv {
 	return &daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
 		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0])}
+}
+
+// daemonEndLimit is more than the sum of the steps of the daemon's stop.
+const daemonEndLimit = 20 * time.Second
+
+// watchDaemon is the watchdog of daemon run. Its clients hold connections
+// open, so the open files are left out.
+func watchDaemon(privateHome string, stderr io.Writer, stop func()) (daemon.Watch, int) {
+	return startWatchdog(watched{command: "daemon run", privateHome: privateHome, stderr: stderr, stop: stop, noFDS: true,
+		limit: daemonEndLimit, signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
 }
 
 // staleSetups lists, for the doctor, the routes of this account's private

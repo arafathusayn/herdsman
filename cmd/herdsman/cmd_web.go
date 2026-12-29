@@ -16,6 +16,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/afk"
@@ -46,10 +47,11 @@ Serves the web app and prints its URL, with a one-run token, and a QR code.
   --route <folder>    route folder to show first (repeatable)
   --allow-host <host> another host name to answer to, such as a proxy or tunnel's (repeatable)
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  stopped, or printed this help
   1  the server could not start
   2  a bad argument
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 // badArgument is a usage error: exit 2.
@@ -140,6 +142,9 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 	if given && !runtime.Valid(*backend) {
 		return badArgument("--backend %q must be one of %s", *backend, strings.Join(runtime.Backends, ", "))
 	}
+	if _, ok := watchdogMode(stderr); !ok {
+		return &exitError{code: 2}
+	}
 	servers := newWebServers(config.CorePlatform(goruntime.GOOS, goruntime.GOARCH), webDaemon{})
 	if !given {
 		if asked, err := servers.ask(*session, args, stdout); asked {
@@ -151,8 +156,16 @@ func runWeb(args []string, stdout, stderr io.Writer) error {
 		}
 		*backend = defaultWebBackend(file.Config.GetRuntime().GetBackend(), stderr)
 	}
-	ctx, stop := webContext()
+	sigCtx, stop := webContext()
 	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+	// Browsers keep streams open: no descriptor check.
+	wd, code := startWatchdog(watched{command: "web", stderr: stderr, stop: cancel, noFDS: true, signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
+	if code != 0 {
+		return &exitError{code: code}
+	}
+	defer wd.Finish()
 	terminals, pong, sock, err := servers.connect(ctx, *backend, *session)
 	if err != nil {
 		return err

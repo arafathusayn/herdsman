@@ -52,6 +52,10 @@ type Env struct {
 	// Zero, for a command, is the one the name has: only a route that starts
 	// its agents again begins another.
 	Generation int
+	// Stopping, once closed, ends wait, courier and card-watch at their next
+	// step (nil: never). A call to herdr that runs then is not cut off: a
+	// check that fails for it would hold or refuse a good message.
+	Stopping <-chan struct{}
 
 	ch      *inbox.Channel
 	own     *owner // lock ownership, shared with sub-runs (owner.go)
@@ -103,11 +107,36 @@ func (e *Env) now() time.Time {
 func (e *Env) unix() int64 { return e.now().Unix() }
 
 func (e *Env) sleep(d time.Duration) {
-	if e.Sleep == nil {
+	switch {
+	case e.Sleep != nil:
+		e.Sleep(d)
+	case e.Stopping != nil:
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-e.Stopping:
+		}
+	default:
 		time.Sleep(d)
-		return
 	}
-	e.Sleep(d)
+}
+
+func (e *Env) stopping() bool {
+	select {
+	case <-e.Stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// sleeper is the sleep that the inbox waits with.
+func (e *Env) sleeper() func(time.Duration) {
+	if e.Stopping == nil {
+		return e.Sleep
+	}
+	return e.sleep
 }
 
 // exitErr ends a command with a code; msg, when set, goes to stderr.
@@ -152,7 +181,7 @@ func (e *Env) finish(err error) int {
 func (e *Env) options(readOnly bool) inbox.Options {
 	return inbox.Options{
 		Dir: e.env("HERDSMAN_INBOX"), Preflight: e.env("HERDSMAN_PREFLIGHT"),
-		HealthAfter: e.healthAfter, LockWait: e.lockWait, ReadOnly: readOnly, Now: e.Now, Sleep: e.Sleep,
+		HealthAfter: e.healthAfter, LockWait: e.lockWait, ReadOnly: readOnly, Now: e.Now, Sleep: e.sleeper(),
 	}
 }
 

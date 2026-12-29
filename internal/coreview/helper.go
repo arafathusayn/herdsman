@@ -76,6 +76,32 @@ var attachEnd = 2 * time.Second
 // A signal ends the attach program, puts the terminal back and then ends this
 // process as that signal does; a second one kills the attach program at once.
 func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Writer) error {
+	return RunWith(ctx, path, stdin, stdout, stderr, Hooks{})
+}
+
+// Hooks let a caller that ends the view itself join in. Each may be nil.
+type Hooks struct {
+	// Ending says that the caller ends the view: signals are left to it.
+	Ending func() bool
+	// Force is closed to kill the attach program at once.
+	Force <-chan struct{}
+	// Restored is called when the terminal is as it was before.
+	Restored func()
+	// Finish runs right before a signal ends the process. It does not return
+	// when the caller ends the process itself.
+	Finish func()
+}
+
+func (h Hooks) ending() bool { return h.Ending != nil && h.Ending() }
+
+func call(f func()) {
+	if f != nil {
+		f()
+	}
+}
+
+// RunWith is Run with hooks.
+func RunWith(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Writer, hooks Hooks) error {
 	var e Entry
 	if err := read(path, &e); err != nil {
 		return err
@@ -109,6 +135,9 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	go func() {
 		select {
 		case s := <-sigs:
+			if hooks.ending() {
+				return
+			}
 			signaled <- s
 			cancel()
 		case <-watchDone:
@@ -139,8 +168,10 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 	}
 	defer func() {
 		restore()
+		call(hooks.Restored)
 		if sig := pendingSignal(); sig != nil {
 			_ = write(path+".helper", state)
+			call(hooks.Finish)
 			secrets.CloseForExit(output.drain, stdout, stderr)
 			endBySignal(sig)
 			return
@@ -201,6 +232,9 @@ func Run(ctx context.Context, path string, stdin io.Reader, stdout, stderr io.Wr
 			select {
 			case <-ended:
 			case <-again: // a second signal waits for no attach program
+				_ = cmd.Process.Kill()
+				<-ended
+			case <-hooks.Force:
 				_ = cmd.Process.Kill()
 				<-ended
 			}

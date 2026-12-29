@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/settings"
 	"github.com/arafathusayn/herdsman/internal/status"
+	"github.com/arafathusayn/herdsman/internal/watchdog"
 )
 
 func init() {
@@ -46,6 +48,26 @@ func statusSnapshot(ctx context.Context, w io.Writer, specs string) {
 	status.Write(ctx, w, status.Options{Specs: status.ParseSpecs(specs), LimitMin: limit, LimitLabel: label, Client: herdrClient(), Now: now(), Machine: status.ReadMachine()})
 }
 
+// watchdogFlags reads the flags that watched commands keep. It is nil unless
+// HERDSMAN_WATCHDOG is on for this command too, because the flags are a beta.
+func watchdogFlags() func() []string {
+	mode, err := watchdog.ParseMode(os.Getenv("HERDSMAN_WATCHDOG"))
+	if err != nil || mode == watchdog.ModeOff {
+		return nil
+	}
+	return func() []string { return watchdog.ReadFlags(watchdog.ResolveDir(os.Getenv, "")) }
+}
+
+func printWatchdogFlags(w io.Writer, flags []string) {
+	if len(flags) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "== watchdog")
+	for _, f := range flags {
+		fmt.Fprintf(w, "   <-- %s\n", strings.TrimPrefix(f, "watchdog "))
+	}
+}
+
 func runStatus(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	args, asJSON := takeJSON(args)
 	if len(args) == 2 && args[0] == "--route" {
@@ -64,14 +86,24 @@ func runStatus(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "herdsman status: %v\n", err)
 		return settings.ExitInvalid
 	}
+	if _, ok := watchdogMode(stderr); !ok {
+		return settings.ExitInvalid
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	var flags []string
+	if read := watchdogFlags(); read != nil {
+		if flags = read(); len(flags) > 0 {
+			fmt.Fprintln(stderr, watchdog.Notice)
+		}
+	}
 	if asJSON {
 		var b bytes.Buffer
 		statusSnapshot(ctx, &b, specs)
-		_, _ = stdout.Write(statusJSON(b.String()))
+		_, _ = stdout.Write(statusJSON(b.String(), flags))
 		return 0
 	}
 	statusSnapshot(ctx, stdout, specs)
+	printWatchdogFlags(stdout, flags)
 	return 0
 }

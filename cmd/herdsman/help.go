@@ -17,7 +17,7 @@ HERDSMAN_NICE (10), HERDSMAN_LOAD_LIMIT (the core count), HERDSMAN_PROBES,
 HERDSMAN_PUBLISH_EVERY (15), HERDSMAN_PUBLISH_SECONDS. Durations are seconds
 or a number with s, m, h or d.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   N   the check's own exit code
   2   an invalid setting or hour count; nothing ran
   64  usage error
@@ -25,6 +25,7 @@ exit codes:
   70  the start marker cannot be written
   73  the publisher cannot write its reading (--publish)
   75  the load gate gave up, or no lock came within HERDSMAN_LOCK_WAIT
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach (--publish)
   126 the command cannot be started
   127 the command was not found
 `
@@ -43,11 +44,18 @@ reports it: identity, process, readiness, program status, visibility
 items, notices by state, and the controls its backend allows, each on
 its own line. <route> is a route name, a route folder, or @.
 
+With HERDSMAN_WATCHDOG=warn or exit (beta, off by default) the snapshot ends
+with the flags that watched commands keep, under == watchdog, and --json has
+them in watchdog. One line on stderr then says that this is a beta. Without a
+flag there is neither. --route has none. They are read below HERDSMAN_WATCHDOG_DIR,
+else HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME or ~/.herdsman-private. Give a
+daemon run --private-home and this command the same folder.
+
 exit codes:
   0  the snapshot was printed
   1  --route: no such route, or the daemon refused or is not running
   2  usage error, HERDSMAN_STATUS_SPECS is not set, or an invalid
-     LIMIT_MIN
+     LIMIT_MIN or HERDSMAN_WATCHDOG
 `
 
 const routeHelp = `usage: herdsman route check <route folder> [plan|launch|close] [--json]
@@ -71,10 +79,11 @@ HERDSMAN_HEALTH_EVERY (300) paces the health check; HERDSMAN_DUE_<name> is
 a due time in Unix seconds. Durations are seconds or a number with s, m, h
 or d, at most a day.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  events or a TICK were printed, or the wait was stopped
   1  the state could not be saved
   2  usage error, or an invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const watchHelp = `usage: herdsman watch implementers|reviewer|prs [--json]
@@ -87,11 +96,12 @@ request delta over 4096 lines or 4 MiB prints one PR #<n> delta truncated
 after ... line and still updates the baseline; only comments and reviews
 are cut, never a change of the state, the head or a check.
 
-exit codes:
+` + watchdogHelpText + `exit codes:
   0  a change or a TICK was printed, or the watcher was stopped
   1  no gh token, a pull request could not be read three polls in a row, or
      the state could not be saved
   2  usage error, or a missing or invalid setting; nothing ran
+  76  HERDSMAN_WATCHDOG=exit: a sustained watchdog breach
 `
 
 const gateHelp = `usage: herdsman approval-gate [--json] consume <go-file> <action> <target> <revision> <draft-file|->
