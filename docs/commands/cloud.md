@@ -9,8 +9,8 @@ usage: herdsman cloud init --folder <folder> [options]
        herdsman cloud serve --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
-beta: it can change between minor releases, and it has no sign-in, pages or
-other uses yet. Nothing else in herdsman starts it or needs it.
+beta: it can change between minor releases. Nothing else in herdsman starts it
+or needs it.
 
   init   makes an installation in an empty folder
   serve  runs the server until it is stopped
@@ -57,12 +57,13 @@ admins may do all of this, and an admin of the project may add and remove.
   dismiss-admin  takes that away. They stay a member
 
 A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id. An admin of a project may not see people outside
+them by the email or by the id; id:<id> always means that id. An admin of a project may not see people outside
 it; then add takes only the id, which an admin of the Cloud can give you.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -99,7 +100,7 @@ for its admins.
                  has to stay
 
 Name a person by the email or by the id from the list. An email that fits nobody
-or several people is refused. purge always asks you at the terminal first.
+or several people is refused. id:<id> always means that id. purge always asks you at the terminal first.
 remove and dismiss-admin do that when they are about yourself, because then only
 another admin can undo them.
 
@@ -107,7 +108,8 @@ another admin can undo them.
       answers that question, for scripts
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -130,13 +132,15 @@ admins.
           a member. No command deletes a project
   rename  gives a project another name. Its id, people and repositories stay
 
-Name a project by its exact name or by the id from the list. Two projects cannot
-have one name, also when you cannot see the other. A name has at most 200 bytes
-and no space at its ends.
+Name a project by its exact name or by the id from the list. A name that is also
+the id of another project is refused, and id:<id> always means that id. Two
+projects cannot have one name, also when you cannot see the other. A name has at
+most 200 bytes and no space at its ends.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -161,11 +165,12 @@ the changes are for its admins and for those of the project.
 
 Give an address as Git has it: https://host/path, ssh://git@host/path or
 git@host:path. The Cloud gets only the host and the path, and no name, password
-or port.
+or port. id:<id> always means the id from the list.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -282,12 +287,13 @@ admins may do all of this, and an admin of the project may add and remove.
   dismiss-admin  takes that away. They stay a member
 
 A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id. An admin of a project may not see people outside
+them by the email or by the id; id:<id> always means that id. An admin of a project may not see people outside
 it; then add takes only the id, which an admin of the Cloud can give you.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -328,7 +334,7 @@ for its admins.
                  has to stay
 
 Name a person by the email or by the id from the list. An email that fits nobody
-or several people is refused. purge always asks you at the terminal first.
+or several people is refused. id:<id> always means that id. purge always asks you at the terminal first.
 remove and dismiss-admin do that when they are about yourself, because then only
 another admin can undo them.
 
@@ -336,7 +342,8 @@ another admin can undo them.
       answers that question, for scripts
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -363,13 +370,15 @@ admins.
           a member. No command deletes a project
   rename  gives a project another name. Its id, people and repositories stay
 
-Name a project by its exact name or by the id from the list. Two projects cannot
-have one name, also when you cannot see the other. A name has at most 200 bytes
-and no space at its ends.
+Name a project by its exact name or by the id from the list. A name that is also
+the id of another project is refused, and id:<id> always means that id. Two
+projects cannot have one name, also when you cannot see the other. A name has at
+most 200 bytes and no space at its ends.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -398,11 +407,12 @@ the changes are for its admins and for those of the project.
 
 Give an address as Git has it: https://host/path, ssh://git@host/path or
 git@host:path. The Cloud gets only the host and the path, and no name, password
-or port.
+or port. id:<id> always means the id from the list.
 
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 

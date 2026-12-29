@@ -7,12 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/arafathusayn/herdsman/sdk/client"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
 )
 
 const (
@@ -49,7 +49,7 @@ for its admins.
                  has to stay
 
 Name a person by the email or by the id from the list. An email that fits nobody
-or several people is refused. purge always asks you at the terminal first.
+or several people is refused. id:<id> always means that id. purge always asks you at the terminal first.
 remove and dismiss-admin do that when they are about yourself, because then only
 another admin can undo them.
 
@@ -57,7 +57,8 @@ another admin can undo them.
       answers that question, for scripts
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -128,32 +129,33 @@ var personOrders = map[string]personOrder{
 
 func runCloudPeople(ctx context.Context, d cloudDoor, args []string, stdout, stderr io.Writer) int {
 	var asJSON, yes bool
-	operation := ""
+	var operation orderName
 	words, err := parseCloudThing("cloud people", args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&asJSON, "json", false, "")
 		fs.BoolVar(&yes, "yes", false, "")
-		fs.StringVar(&operation, "operation", "", "")
+		fs.Var(&operation, "operation", "")
 	})
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(stdout, cloudPeopleHelp)
 		return 0
 	}
-	order, verb := personOrder{}, ""
+	order, verb, repeated := personOrder{}, "", operation.id != ""
 	good := err == nil && (len(words) == 0 || len(words) == 2)
 	if good && len(words) == 2 {
 		verb = words[0]
 		order, good = personOrders[verb]
-		good = good && words[1] != "" && (operation == "" || orderID.MatchString(operation)) && (!yes || order.forGood+order.ofSelf != "")
+		good = good && words[1] != "" && (!yes || order.forGood+order.ofSelf != "")
 	} else if good {
-		good = !yes && operation == ""
+		good = !yes && !repeated
 	}
 	if !good {
 		fmt.Fprintln(stderr, "herdsman cloud people: unknown or missing words or options; see herdsman cloud people --help")
 		return 2
 	}
 	fmt.Fprint(stderr, cloudPeopleBeta)
+	command := strings.TrimSpace("cloud people " + verb)
 	fail := func(text string) int {
-		fmt.Fprintln(stderr, strings.TrimSpace("herdsman cloud people "+verb)+":", text)
+		fmt.Fprintf(stderr, "herdsman %s: %s\n", command, text)
 		return 1
 	}
 	ctx, stop := interruptibleCloud(ctx)
@@ -163,6 +165,12 @@ func runCloudPeople(ctx context.Context, d cloudDoor, args []string, stdout, std
 		return fail(cloudWords(err))
 	}
 	defer done()
+	var me *daemonv1beta1.CloudLink
+	if verb != "" {
+		if me, operation, err = d.begin(ctx, at, operation); err != nil {
+			return fail(cloudWords(err))
+		}
+	}
 	all, err := everybody(ctx, at.People)
 	if err != nil {
 		return fail(cloudWords(err))
@@ -178,18 +186,25 @@ func runCloudPeople(ctx context.Context, d cloudDoor, args []string, stdout, std
 		return fail(err.Error())
 	}
 	if !yes {
-		if err := d.agree(ctx, at, verb, order, person); err != nil {
+		if err := d.agree(ctx, me, verb, order, person); err != nil {
 			return fail(cloudWords(err))
 		}
 	}
-	operation, safe, failure := d.carryOut(ctx, operation, "cloud people "+verb+" "+shellWord(person.GetId()), nil, func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
+	again := againLine(command, []string{exactID + person.GetId()}, nil, operation)
+	safe, failure := d.carryOut(ctx, operation, again, nil, func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
 		return order.send(ctx, at.People, operation, person.GetId())
 	})
 	switch {
 	case failure != "":
 		return fail(failure)
 	case asJSON:
-		_ = json.NewEncoder(stdout).Encode(cloudOrderJSON{cloudPeopleVersion, verb, operation, cloudPersonJSON{ID: person.GetId(), Email: person.GetEmail()}, safe})
+		_ = json.NewEncoder(stdout).Encode(cloudOrderJSON{cloudPeopleVersion, "people " + verb, operation.id, repeated, cloudPersonJSON{ID: person.GetId(), Email: person.GetEmail()}, safe})
+		return 0
+	case repeated:
+		fmt.Fprintln(stdout, onRecord("people "+verb, nameOf(person), "cloud people"))
+		if !safe {
+			fmt.Fprintln(stderr, "herdsman: "+notOutside)
+		}
 		return 0
 	}
 	fmt.Fprintf(stdout, order.done+"\n", nameOf(person))
@@ -200,25 +215,22 @@ func runCloudPeople(ctx context.Context, d cloudDoor, args []string, stdout, std
 }
 
 // agree asks the person before what they cannot undo.
-func (d cloudDoor) agree(ctx context.Context, at client.Cloud, verb string, order personOrder, person *cloudv1beta1.Person) error {
-	if order.forGood+order.ofSelf == "" {
+func (d cloudDoor) agree(ctx context.Context, me *daemonv1beta1.CloudLink, verb string, order personOrder, person *cloudv1beta1.Person) error {
+	warning := order.forGood
+	switch {
+	case warning+order.ofSelf == "":
+		return nil
+	case verb == "purge" && person.GetState() == cloudv1beta1.PersonState_PERSON_STATE_ACTIVE:
+		return fmt.Errorf("%s has not been removed, and only then can be purged. First: herdsman cloud people remove %s", nameOf(person), shellWord(exactID+person.GetId()))
+	case warning != "":
+	case me.GetPersonId() == "":
+		warning = "herdsman does not know whether this is you. If it is, only another admin can undo it."
+	case me.GetPersonId() == person.GetId(): // An email can have changed since the sign-in.
+		warning = order.ofSelf
+	default:
 		return nil
 	}
-	if verb == "purge" && person.GetState() == cloudv1beta1.PersonState_PERSON_STATE_ACTIVE {
-		return fmt.Errorf("%s has not been removed, and only then can be purged. First: herdsman cloud people remove %s", nameOf(person), printable(person.GetId()))
-	}
-	address, me, err := signedInAs(ctx, at.Link)
-	if err != nil {
-		return err
-	}
-	warning := order.forGood
-	if warning == "" {
-		if !strings.EqualFold(me, person.GetEmail()) {
-			return nil
-		}
-		warning = order.ofSelf
-	}
-	return d.ask(ctx, fmt.Sprintf("%s: %s at %s\n%s\n", verb, nameOf(person), printable(address), warning))
+	return d.ask(ctx, fmt.Sprintf("%s: %s at %s\n%s\n", verb, nameOf(person), printable(me.GetAddress()), warning))
 }
 
 // everybody reads the whole list.
@@ -229,23 +241,41 @@ func everybody(ctx context.Context, people cloudv1beta1.PeopleService) ([]*cloud
 	})
 }
 
-// onePerson finds whom the caller means. An id fits exactly, and an email in any case.
+// whom finds the people whom a name fits: an id exactly, and an email in any case. id is
+// empty for an email, and exactly says that it was given as an id and nothing else.
+func whom(all []*cloudv1beta1.Person, name string) (fits []*cloudv1beta1.Person, id string, exactly bool, err error) {
+	id, exactly = strings.CutPrefix(name, exactID)
+	isEmail := !exactly && strings.Contains(name, "@") && !strings.ContainsAny(name, "/: ")
+	if isEmail {
+		id = ""
+	} else if !client.IsCloudID(id) {
+		// It can be anything, such as a URL with a password, so it is not repeated.
+		return nil, "", exactly, errors.New("this is neither an email address nor an id, so nothing was done. See who is there with: herdsman cloud people")
+	}
+	for _, p := range all {
+		if isEmail && sameEmail(p.GetEmail(), name) || !isEmail && p.GetId() == id {
+			fits = append(fits, p)
+		}
+	}
+	return fits, id, exactly, nil
+}
+
+// onePerson finds whom the caller means.
 func onePerson(all []*cloudv1beta1.Person, name string) (*cloudv1beta1.Person, error) {
-	isEmail := strings.Contains(name, "@")
-	fits := slices.DeleteFunc(slices.Clone(all), func(p *cloudv1beta1.Person) bool {
-		return p.GetId() != name && !(isEmail && strings.EqualFold(p.GetEmail(), name))
-	})
-	switch len(fits) {
-	case 1:
+	fits, _, _, err := whom(all, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case len(fits) == 1:
 		return fits[0], nil
-	case 0:
+	case len(fits) == 0:
 		return nil, fmt.Errorf("nobody whom you may see at the Cloud is called %s, so nothing was done. See who is there with: herdsman cloud people", printable(name))
 	}
 	ids := make([]string, len(fits))
 	for i, p := range fits {
-		ids[i] = printable(p.GetId()) + " (" + cloudPersonState(p) + ")"
+		ids[i] = printable(exactID+p.GetId()) + " (" + cloudPersonState(p) + ")"
 	}
-	return nil, fmt.Errorf("%d people have the email %s, so nothing was done. Name one by the id: %s", len(fits), printable(name), strings.Join(ids, ", "))
+	return nil, fmt.Errorf("%d people are called %s, so nothing was done. Name one of these: %s", len(fits), printable(name), strings.Join(ids, ", "))
 }
 
 func nameOf(p *cloudv1beta1.Person) string {
@@ -279,10 +309,13 @@ type (
 		People       []cloudPersonJSON `json:"people"`
 	}
 	cloudOrderJSON struct {
-		Experimental string          `json:"experimental"`
-		Order        string          `json:"order"`
-		OperationID  string          `json:"operation_id"`
-		Person       cloudPersonJSON `json:"person"`
+		Experimental string `json:"experimental"`
+		Order        string `json:"order"`
+		OperationID  string `json:"operation_id"`
+		// Repeated is there when the order was given with --operation. Then the rest is what
+		// the Cloud has on record, and can have changed since.
+		Repeated bool            `json:"repeated,omitempty"`
+		Person   cloudPersonJSON `json:"person"`
 		// Safe says that the change is also kept outside the Cloud's server.
 		Safe bool `json:"safe"`
 	}

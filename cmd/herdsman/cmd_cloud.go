@@ -31,8 +31,8 @@ const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
        herdsman cloud serve --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
-beta: it can change between minor releases, and it has no sign-in, pages or
-other uses yet. Nothing else in herdsman starts it or needs it.
+beta: it can change between minor releases. Nothing else in herdsman starts it
+or needs it.
 
   init   makes an installation in an empty folder
   serve  runs the server until it is stopped

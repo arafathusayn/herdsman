@@ -17,12 +17,13 @@ import (
 	"github.com/arafathusayn/herdsman/sdk/client"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
+	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 const (
-	annID = "person-ann@example.org"
-	bobID = "person-bob@example.org"
+	annID = "person-ann-at-example.org"
+	bobID = "person-bob-at-example.org"
 )
 
 // typist is a terminal at which somebody types.
@@ -39,6 +40,7 @@ type peopleDesk struct {
 	*cloudDesk
 	people *cloudlinktest.People
 	asked  bytes.Buffer // what the terminal showed
+	errs   string       // what the last command said beside its output
 	types  string       // what the person types there, or "" for no terminal
 }
 
@@ -76,8 +78,9 @@ func (k *peopleDesk) do(code int, texts []string, args ...string) string {
 	k.t.Helper()
 	var out, errs bytes.Buffer
 	k.asked.Reset()
-	got := runCloudPeople(k.t.Context(), k.door(), args, &out, &errs)
-	all := out.String() + errs.String()
+	got := cloudThings["people"].run(k.t.Context(), k.door(), args, &out, &errs)
+	k.errs = errs.String()
+	all := out.String() + k.errs
 	for _, text := range texts {
 		if !strings.Contains(all, text) {
 			k.t.Errorf("%q lacks %q:\n%s", args, text, all)
@@ -174,7 +177,7 @@ func TestCloudPeopleOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	person, _ := got["person"].(map[string]any)
-	if got["experimental"] != "cloud-people/0.1.0" || got["order"] != "end-access" || got["operation_id"] != "op_mine" || got["safe"] != true || person["id"] != bobID || person["email"] != "Bob@example.org" || len(got) != 5 {
+	if got["experimental"] != "cloud-people/0.1.0" || got["order"] != "people end-access" || got["repeated"] != true || got["operation_id"] != "op_mine" || got["safe"] != true || person["id"] != bobID || person["email"] != "Bob@example.org" || len(got) != 6 {
 		t.Error(out)
 	}
 	k.did("EndAccess " + bobID)
@@ -188,15 +191,25 @@ func TestCloudPeopleAreNamedWithoutADoubt(t *testing.T) {
 	k := newPeopleDesk(t)
 	k.do(1, []string{"nobody whom you may see", "herdsman cloud people\n"}, "end-access", "eve@example.org")
 	k.do(1, []string{"nobody whom you may see"}, "end-access", "Person-Old")
-	k.do(1, []string{"2 people have the email", "person-t1 (active), person-t2 (removed)"}, "end-access", "twin@example.org")
+	k.do(1, []string{"2 people are called twin@example.org", "id:person-t1 (active), id:person-t2 (removed)"}, "end-access", "twin@example.org")
+	k.do(1, []string{"nobody whom you may see"}, "end-access", "\u0130@example.org") // Two letters for others, one for a Cloud.
+	k.people.Everybody[2].Email = "k@example.org"
+	k.do(1, []string{"nobody whom you may see"}, "end-access", "\u212a@example.org") // The sign for kelvin, not a K.
+	for _, neither := range []string{"https://me:PLANTED@h.example/r", "me:PLANTED@h.example", "PLANTED name", "id:PLANTED@h.example", "id:", "PLANTED\x1b[2J"} {
+		if k.do(1, []string{"neither an email address nor an id"}, "end-access", neither); strings.Contains(k.errs, "PLANTED") {
+			t.Errorf("%q is repeated: %s", neither, k.errs)
+		}
+	}
 	k.did()
 	k.do(0, nil, "end-access", "person-t2")
 	k.did("EndAccess person-t2")
+	k.do(0, nil, "end-access", "id:person-t1")
+	k.did("EndAccess person-t1")
 }
 
 func TestCloudPeopleAsksBeforeWhatCannotBeUndone(t *testing.T) {
 	k := newPeopleDesk(t)
-	k.do(1, []string{"has not been removed", "herdsman cloud people remove " + bobID}, "purge", bobID)
+	k.do(1, []string{"has not been removed", "herdsman cloud people remove id:" + bobID}, "purge", bobID)
 	k.do(1, []string{"there is no terminal to ask at", "--yes"}, "purge", "person-old")
 	for _, no := range []string{"n", "y", "YES"} {
 		k.types = no
@@ -227,6 +240,30 @@ func TestCloudPeopleAsksBeforeWhatCannotBeUndone(t *testing.T) {
 	}
 }
 
+// Somebody is themselves by the id. Their email at the Cloud can be a newer one than the
+// daemon has.
+func TestAPersonIsThemselvesUnderANewEmail(t *testing.T) {
+	k := newPeopleDesk(t)
+	k.people.Everybody[0].Email = "ann.new@example.org"
+	k.people.Everybody[1].Email = "ann@example.org" // It went to somebody else.
+	for _, verb := range []string{"dismiss-admin", "remove"} {
+		for _, me := range []string{annID, "ann.new@example.org"} {
+			k.do(1, []string{"there is no terminal to ask at"}, verb, me)
+		}
+	}
+	k.did()
+	k.do(0, nil, "remove", "ann@example.org")
+	k.did("RemovePerson " + bobID)
+
+	// A daemon that does not tell the id leaves the question open.
+	for id, asks := range map[string]bool{"": true, annID: true, bobID: false} {
+		err := k.door().agree(t.Context(), &daemonv1beta1.CloudLink{PersonId: id, Email: "x@example.org"}, "remove", personOrders["remove"], k.people.Everybody[0])
+		if (err != nil) != asks {
+			t.Errorf("signed in as %q: %v", id, err)
+		}
+	}
+}
+
 // A lost answer is asked for again with the same order, and that is done once.
 func TestCloudPeopleOrdersAreDoneOnce(t *testing.T) {
 	k := newPeopleDesk(t)
@@ -238,7 +275,7 @@ func TestCloudPeopleOrdersAreDoneOnce(t *testing.T) {
 	}
 
 	k.people.Still(func() { k.people.Lost, k.people.Heard = 1000, nil })
-	k.do(1, []string{"it is not known whether the Cloud did it", "herdsman cloud people end-access " + bobID + " --operation op_"}, "end-access", bobID)
+	k.do(1, []string{"it is not known whether the Cloud did it", "herdsman cloud people end-access id:" + bobID + " --operation op_"}, "end-access", bobID)
 	if ids := slices.Compact(slices.Clone(k.people.Heard)); len(ids) != 1 {
 		t.Errorf("the Cloud heard %q", k.people.Heard)
 	}
@@ -252,10 +289,138 @@ func TestCloudPeopleOrdersAreDoneOnce(t *testing.T) {
 	k.did("EndAccess " + annID)
 }
 
+// The Cloud does the order, its answer is lost, and then it refuses every try. This goes
+// through the client's own tries, so the command sees one error.
+func TestARefusalDoesNotHideALostAnswer(t *testing.T) {
+	k := newPeopleDesk(t)
+	for _, code := range []string{"denied", "not_signed_in", "too_many", "unavailable", "full", "closed"} {
+		k.people.Still(func() { k.people.Lost, k.people.Refusal = 1, refusalOf(t, code) })
+		k.do(1, []string{"it is not known whether the Cloud did it", "--operation op_"}, "dismiss-admin", bobID)
+		if strings.Contains(k.errs, "nothing was") || strings.Contains(k.errs, "nothing more was") {
+			t.Errorf("%s: %s", code, k.errs)
+		}
+		k.did("RevokePlatformAdmin " + bobID)
+		k.people.Refusal = refusalOf(t, code)
+		if code == "not_signed_in" { // The daemon has forgotten the session by now.
+			k.people.Refusal = nil
+			k.want(0, nil, "login", "--address", k.cloud.Address)
+			continue
+		}
+		if k.do(1, nil, "dismiss-admin", bobID); strings.Contains(k.errs, errUnknownEnd.Error()) {
+			t.Errorf("%s by itself: %s", code, k.errs)
+		}
+		k.did()
+		k.people.Refusal = nil
+	}
+}
+
+// Every order needs a whole answer. A new one is in this test by itself.
+func TestAnEmptyAnswerIsNoSuccess(t *testing.T) {
+	k := newProjectsDesk(t)
+	k.people.Bare = true
+	seen := 0
+	orders := [][]string{{"projects", "create", "New"}, {"projects", "rename", "The API", "New"}, {"repositories", "add", "https://h.example/r", "--project", "The API"}, {"repositories", "remove", "repository-api", "--project", "The API"}}
+	for verb := range personOrders {
+		orders = append(orders, []string{"people", verb, "person-old"})
+	}
+	for _, verb := range []string{"add", "remove", "make-admin", "dismiss-admin"} {
+		orders = append(orders, []string{"members", verb, "person-old", "--project", "The API"})
+	}
+	for name, thing := range cloudThings {
+		for line := range strings.Lines(thing.help) {
+			if words := strings.Fields(line); len(words) > 3 && words[0] == "herdsman" && !strings.HasPrefix(words[3], "[") && !strings.HasPrefix(words[3], "-") {
+				seen++
+				if !slices.ContainsFunc(orders, func(o []string) bool { return o[0] == name && o[1] == words[3] }) {
+					t.Errorf("no test for %s %s", name, words[3])
+				}
+			}
+		}
+	}
+	if seen != len(orders) {
+		t.Errorf("%d orders in the help, and %d here", seen, len(orders))
+	}
+	k.types = "yes"
+	for _, args := range orders {
+		var out, errs bytes.Buffer
+		if code := cloudThings[args[0]].run(t.Context(), k.door(), args[1:], &out, &errs); code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), errUnknownEnd.Error()) {
+			t.Errorf("%q ended with %d: %s%s", args, code, &out, &errs)
+		}
+	}
+	k.did()
+}
+
+// The printed line is for whoever began the order. Anybody else is refused before anything
+// goes out, and what the Cloud says to a second time is not said to be so now.
+func TestAnOrderIsGivenAgainByWhoeverBeganIt(t *testing.T) {
+	k := newPeopleDesk(t)
+	k.people.Lost = 1000
+	k.do(1, []string{errUnknownEnd.Error()}, "take-back", "person-old")
+	_, again, found := strings.Cut(k.errs, "\n  herdsman cloud people ")
+	line := strings.Fields(again)
+	if !found || len(line) != 4 || line[1] != "id:person-old" || !strings.Contains(line[3], "@") || strings.Contains(line[3], "ann") {
+		t.Fatalf("%q", k.errs)
+	}
+	k.people.Still(func() { k.people.Lost = 0 })
+	k.did("TakeBackPerson person-old")
+	k.do(0, nil, "remove", "person-old") // Somebody changes it since.
+	k.did("RemovePerson person-old")
+	heard := len(k.people.Heard)
+
+	k.want(0, nil, "logout")
+	k.google.Be("bob@example.org", "example.org")
+	k.want(0, nil, "login", "--address", k.cloud.Address)
+	k.do(1, []string{"this order was begun by another person", "nothing was sent"}, line...)
+	if len(k.people.Heard) != heard {
+		t.Errorf("the Cloud heard %q", k.people.Heard)
+	}
+	k.want(0, nil, "logout")
+	k.google.Be("ann@example.org", "example.org")
+	k.want(0, nil, "login", "--address", k.cloud.Address)
+	out := k.do(0, []string{"on record as done: people take-back, for old@example.org (person-old)", "see what counts now with: herdsman cloud people\n"}, line...)
+	if strings.Contains(out, "can sign in again") || strings.Contains(k.errs, "counts from now on") {
+		t.Errorf("it says what is not so any more: %s%s", out, k.errs)
+	}
+	k.did()
+	if out := k.do(0, nil, append(line, "--json")...); !strings.Contains(out, `"repeated":true`) {
+		t.Error(out)
+	}
+	if out := k.do(0, nil, "end-access", bobID, "--json"); strings.Contains(out, "repeated") {
+		t.Error(out)
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space") }
+
+// Output that got nowhere is no success, of a list and of an order, as a table and as JSON.
+func TestCloudOutputThatIsLost(t *testing.T) {
+	k := newProjectsDesk(t)
+	for name := range cloudThings {
+		for _, more := range [][]string{nil, {"--json"}} {
+			args := more
+			if name == "members" {
+				args = append([]string{"--project", "The API"}, more...)
+			}
+			var errs bytes.Buffer
+			if code := cloudThings[name].run(t.Context(), k.door(), args, fullDisk{}, &errs); code != 1 || !strings.Contains(errs.String(), "could not be written") {
+				t.Errorf("%s %q ended with %d: %s", name, args, code, &errs)
+			}
+		}
+	}
+	for _, args := range [][]string{{"end-access", bobID}, {"end-access", bobID, "--json"}} {
+		var errs bytes.Buffer
+		if code := cloudThings["people"].run(t.Context(), k.door(), args, fullDisk{}, &errs); code != 1 || !strings.Contains(errs.String(), "What was asked for is done") {
+			t.Errorf("%q ended with %d: %s", args, code, &errs)
+		}
+	}
+}
+
 // What is not known is said, and what is known to have failed is not called unknown.
 func TestTheEndOfAnOrder(t *testing.T) {
 	down := &rpc.NotRunningError{Socket: "s", Err: errors.New("down")}
 	lost, denied := rpc.Errorf(rpc.Unavailable, "no answer"), refusalOf(t, "denied")
+	empty := errors.New("no error, and no change either")
 	for _, c := range []struct {
 		what    string
 		answers []error
@@ -267,14 +432,32 @@ func TestTheEndOfAnOrder(t *testing.T) {
 		{"the daemon came back", []error{lost, down, nil}, false, 3},
 		{"no right to it", []error{denied}, false, 1},
 		{"an order that took away the right to it", []error{lost, denied}, true, 2},
+		{"an order that took away the sign-in", []error{lost, refusalOf(t, "not_signed_in")}, true, 2},
+		{"nobody signed in", []error{refusalOf(t, "not_signed_in")}, false, 1},
+		{"another sign-in", []error{lost, rpc.Errorf(rpc.FailedPrecondition, "another")}, true, 2},
+		{"too many", []error{refusalOf(t, "too_many")}, false, 1},
+		{"then too many", []error{lost, refusalOf(t, "too_many"), refusalOf(t, "too_many")}, true, 3},
+		{"then unavailable", []error{lost, refusalOf(t, "unavailable"), refusalOf(t, "unavailable")}, true, 3},
+		{"then full", []error{lost, refusalOf(t, "full"), refusalOf(t, "full")}, true, 3},
+		{"then closed", []error{lost, refusalOf(t, "closed"), refusalOf(t, "closed")}, true, 3},
+		{"then too many, and then it is done", []error{lost, refusalOf(t, "too_many"), nil}, false, 3},
+		{"an empty answer", []error{empty, empty, empty}, true, 3},
+		{"an empty answer, and then a refusal", []error{empty, denied}, true, 2},
 	} {
 		tries := 0
 		_, err := cloudDoor{wait: time.Millisecond}.order(t.Context(), func(context.Context) (*cloudv1beta1.Change, error) {
 			tries++
-			return nil, c.answers[tries-1]
+			if err := c.answers[tries-1]; err != nil && err != empty {
+				return nil, err
+			} else if err == empty {
+				return nil, nil
+			}
+			return &cloudv1beta1.Change{}, nil
 		})
 		if last := c.answers[len(c.answers)-1]; errors.Is(err, errUnknownEnd) != c.unknown || tries != c.tries || (err == nil) != (last == nil) {
 			t.Errorf("%s: %v after %d tries", c.what, err, tries)
+		} else if c.unknown && strings.Contains(err.Error(), "nothing was done") {
+			t.Errorf("%s: %v", c.what, err)
 		}
 	}
 }
@@ -314,6 +497,9 @@ func TestAListThatDoesNotEnd(t *testing.T) {
 func refusalOf(t *testing.T, code string) error {
 	t.Helper()
 	failure := rpc.Errorf(rpc.FailedPrecondition, "PLANTED")
+	if slices.Contains([]string{"too_many", "unavailable", "full", "closed"}, code) {
+		failure.Message += "; nothing was done" // As the daemon says it for these.
+	}
 	if err := failure.AddDetail(&corev1.Error{Code: code, Message: "PLANTED"}); err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +513,7 @@ func TestCloudPeopleUsage(t *testing.T) {
 	}}
 	for _, args := range [][]string{
 		{"list"}, {"end-access"}, {"end-access", ""}, {"end-access", "a", "b"}, {"fly", "a"}, {"--yes"}, {"--operation", "op_x"},
-		{"end-access", "a", "--yes"}, {"end-access", "a", "--operation", "two words"}, {"end-access", "a", "--operation", strings.Repeat("a", 65)},
+		{"end-access", "a", "--yes"}, {"end-access", "a", "--operation", "two words"}, {"end-access", "a", "--operation", ""}, {"end-access", "a", "--operation="}, {"end-access", "a", "--operation", "op_1@"}, {"end-access", "a", "--operation", "op_1@x"}, {"end-access", "a", "--operation", strings.Repeat("a", 65)},
 		{"end-access", "a", "--token", "PLANTED"},
 	} {
 		var out, errs bytes.Buffer

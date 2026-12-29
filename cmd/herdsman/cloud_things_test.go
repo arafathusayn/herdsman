@@ -35,7 +35,7 @@ func (i interrupted) CreateProject(ctx context.Context, req *cloudv1beta1.Create
 
 // A command is for one sign-in from its first call to its last, whoever signs in meanwhile.
 func TestACloudCommandKeepsToOneSignIn(t *testing.T) {
-	const taken, ended = "another sign-in has taken the place of this one meanwhile; nothing more was done", "the sign-in has ended meanwhile; nothing more was done"
+	const taken, ended = "another sign-in has taken the place of this one meanwhile; nothing more was sent", "the sign-in has ended meanwhile; nothing more was sent"
 	for _, args := range [][]string{{"people", "end-access", bobID}, {"members", "add", bobID, "--project", "project-1"}, {"projects", "create", "New"}} {
 		for _, then := range []string{"bob@example.org", "ann@example.org", ""} {
 			for _, lost := range []bool{false, true} {

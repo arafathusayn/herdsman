@@ -31,10 +31,10 @@ type cloudThing struct {
 }
 
 var cloudThings = map[string]cloudThing{
-	"people":       {cloudPeopleHelp, runCloudPeople},
-	"projects":     {cloudProjectsHelp, runCloudProjects},
-	"members":      {cloudMembersHelp, runCloudMembers},
-	"repositories": {cloudRepositoriesHelp, runCloudRepositories},
+	"people":       {cloudPeopleHelp, written(runCloudPeople)},
+	"projects":     {cloudProjectsHelp, written(runCloudProjects)},
+	"members":      {cloudMembersHelp, written(runCloudMembers)},
+	"repositories": {cloudRepositoriesHelp, written(runCloudRepositories)},
 }
 
 // withCloudThings adds them to the command for the Cloud.
@@ -107,7 +107,52 @@ func interruptibleCloud(ctx context.Context) (context.Context, context.CancelFun
 // newOrderID names one order, so that the Cloud does it once however often it comes.
 func newOrderID() string { return "op_" + strings.ToLower(rand.Text()) }
 
-var orderID = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,64}$`)
+// orderName is the value of --operation. of comes from the daemon and stands for the Cloud,
+// the person and the computer that the order began with, because the Cloud knows an id only
+// together with these: for somebody else it would do the order anew.
+type orderName struct{ id, of string }
+
+var orderForm = regexp.MustCompile(`^([A-Za-z0-9_.:/-]{1,64})(?:@([0-9a-f]{1,64}))?$`)
+
+func (o orderName) String() string {
+	if o.of == "" {
+		return o.id
+	}
+	return o.id + "@" + o.of
+}
+
+// Set implements flag.Value. An empty one is refused, because a script can have an empty
+// variable there, and would give a new order.
+func (o *orderName) Set(text string) error {
+	parts := orderForm.FindStringSubmatch(text)
+	if parts == nil {
+		return errors.New("this is not the name of an order")
+	}
+	o.id, o.of = parts[1], parts[2]
+	return nil
+}
+
+// begin comes before everything else of an order. It says who is signed in, and from then on
+// the command is for this sign-in. It refuses an order that somebody else has begun, and
+// names a new one.
+func (d cloudDoor) begin(ctx context.Context, at client.Cloud, order orderName) (me *daemonv1beta1.CloudLink, named orderName, err error) {
+	ctx, cancel := context.WithTimeout(ctx, cloudCallLimit)
+	defer cancel()
+	got, err := at.Link.WhoAmI(ctx, &daemonv1beta1.WhoAmIRequest{})
+	me = got.GetLink()
+	switch {
+	case err != nil:
+		return nil, order, err
+	case me.GetState() != daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN:
+		return nil, order, errors.New(signInFirst)
+	case order.of != "" && order.of != me.GetOrdersOf():
+		return nil, order, errors.New("this order was begun by another person, at another Cloud or on another computer, so nothing was sent. Only whoever began it there can give it again. To do the same as yourself, leave out --operation")
+	case order.id == "":
+		order.id = newOrderID()
+	}
+	order.of = me.GetOrdersOf()
+	return me, order, nil
+}
 
 // errUnknownEnd says that nobody knows whether the Cloud did what it was asked.
 var errUnknownEnd = errors.New("it is not known whether the Cloud did it")
@@ -115,31 +160,36 @@ var errUnknownEnd = errors.New("it is not known whether the Cloud did it")
 // orderTries is how often an order goes out when its answer is lost.
 const orderTries = 3
 
-// order sends a change. While no answer of the Cloud comes back, it sends the same again:
-// send has the order's id in it, so nothing is done twice.
+// order sends a change. While nobody knows whether it was done, it sends the same again: send
+// has the order's id in it, so nothing is done twice. Once one try can have arrived, only a
+// success ends the doubt. An order can take away the rights or the sign-in of whoever gave
+// it, and then every later try is refused.
 func (d cloudDoor) order(ctx context.Context, send func(context.Context) (*cloudv1beta1.Change, error)) (safe bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cloudCallLimit)
 	defer cancel()
+	var doubt error // the first
 	for try := 1; ; try++ {
 		change, err := send(ctx)
-		if err == nil {
+		if err == nil && change != nil {
 			return change.GetSafe(), nil
 		}
-		_, notRunning := errors.AsType[*rpc.NotRunningError](err)
-		if notRunning && try == 1 {
-			return false, err // It never went out.
+		if err == nil {
+			err = errors.New("the answer lacks what it has to have")
 		}
-		// An order can take away the rights or the sign-in of whoever gave it. When its answer
-		// is lost, the next try is refused, here or in the daemon, which tries again too. The
-		// daemon also refuses a try, without a code, when another sign-in counts by then.
-		code := cloudCode(err)
-		refused := refusedByCloud(err)
-		lost := code == "not_signed_in" || try > 1 && refused && (code == "denied" || code == "")
-		if refused && !lost {
+		_, notRunning := errors.AsType[*rpc.NotRunningError](err)
+		refused := notRunning || refusedByCloud(err)
+		if refused && doubt == nil {
 			return false, err
 		}
-		if lost || try == orderTries || ctx.Err() != nil {
-			return false, fmt.Errorf("%w: %s", errUnknownEnd, cloudWords(err))
+		if doubt == nil {
+			doubt = fmt.Errorf("%w: %s", errUnknownEnd, cloudWords(err))
+		}
+		// These two can pass. After any other refusal another try is of no use.
+		if refused && !notRunning && !slices.Contains([]string{"too_many", "unavailable", "full", "closed"}, cloudCode(err)) {
+			return false, fmt.Errorf("%w; then: %s", doubt, cloudWords(err))
+		}
+		if try == orderTries || ctx.Err() != nil {
+			return false, doubt
 		}
 		select {
 		case <-time.After(d.wait):
@@ -148,27 +198,88 @@ func (d cloudDoor) order(ctx context.Context, send func(context.Context) (*cloud
 	}
 }
 
-// carryOut sends an order under one id, a new one unless operation is an earlier one's.
-// again is the command that gives the same order, and refusals are better words for what
-// the Cloud says to it, by its code. failure is empty when the order was done.
-func (d cloudDoor) carryOut(ctx context.Context, operation, again string, refusals map[string]string, send func(ctx context.Context, operation string) (*cloudv1beta1.Change, error)) (id string, safe bool, failure string) {
-	if operation == "" {
-		operation = newOrderID()
+// againLine is the command that gives an order again. Each word is an id, or a text of the
+// caller. It is empty when one of them cannot be shown and copied as it is.
+func againLine(command string, words, options []string, order orderName) string {
+	line := "herdsman " + command
+	for i, word := range append(slices.Clone(words), options...) {
+		if printable(word) != word {
+			return ""
+		}
+		if i < len(words) && strings.HasPrefix(word, "-") {
+			line += " --" // Only the word after it is no option then.
+		}
+		line += " " + shellWord(word)
 	}
-	safe, err := d.order(ctx, func(ctx context.Context) (*cloudv1beta1.Change, error) { return send(ctx, operation) })
+	return line + " --operation " + order.String()
+}
+
+// carryOut sends an order. again is the command that gives it once more, or empty, and
+// refusals are better words for what the Cloud says to it, by its code. failure is empty
+// when the order was done.
+func (d cloudDoor) carryOut(ctx context.Context, order orderName, again string, refusals map[string]string, send func(ctx context.Context, operation string) (*cloudv1beta1.Change, error)) (safe bool, failure string) {
+	safe, err := d.order(ctx, func(ctx context.Context) (*cloudv1beta1.Change, error) { return send(ctx, order.id) })
 	switch {
+	case err == nil:
+	case errors.Is(err, errUnknownEnd) && again == "":
+		failure = fmt.Sprintf("%v. Give the same order again with --operation %s, and it is done once at most", err, order)
 	case errors.Is(err, errUnknownEnd):
-		failure = fmt.Sprintf("%v. Ask again with the same order, which is done once at most:\n  herdsman %s --operation %s", err, again, operation)
-	case err != nil:
+		failure = fmt.Sprintf("%v. Ask again with the same order, which is done once at most:\n  %s", err, again)
+	default:
 		if failure = refusals[cloudCode(err)]; failure == "" {
 			failure = cloudWords(err)
 		}
 	}
-	return operation, safe, failure
+	return safe, failure
 }
 
-// notSafeYet is for a change that only the Cloud's server has.
-const notSafeYet = "herdsman: it counts from now on. The Cloud does not say yet that it is also kept outside its server, so an older copy of its database would not have it."
+// onRecord is what is true when an order was given again. The Cloud then says what it did
+// the first time, and that can have changed since.
+func onRecord(command, about, see string) string {
+	return fmt.Sprintf("The Cloud has this order on record as done: %s, for %s. That can be from before, so see what counts now with: herdsman %s", command, about, see)
+}
+
+// exactID is what a person types, or what a line for them has, to name something by its id
+// and nothing else.
+const exactID = "id:"
+
+// sameEmail compares as a Cloud does: only the letters of ASCII have two cases.
+func sameEmail(a, b string) bool { return len(a) == len(b) && strings.EqualFold(a, b) }
+
+// written runs a command whose output has to get to where it goes.
+func written(run func(ctx context.Context, d cloudDoor, args []string, stdout, stderr io.Writer) int) func(context.Context, cloudDoor, []string, io.Writer, io.Writer) int {
+	return func(ctx context.Context, d cloudDoor, args []string, stdout, stderr io.Writer) int {
+		out := &sureWriter{to: stdout}
+		code := run(ctx, d, args, out, stderr)
+		if out.err != nil && code == 0 {
+			fmt.Fprintln(stderr, "herdsman cloud: the output could not be written, so it is not whole. What was asked for is done:", printable(out.err.Error()))
+			return 1
+		}
+		return code
+	}
+}
+
+// sureWriter remembers the first write that failed.
+type sureWriter struct {
+	to  io.Writer
+	err error
+}
+
+func (w *sureWriter) Write(p []byte) (int, error) {
+	n, err := w.to.Write(p)
+	if w.err == nil {
+		w.err = err
+	}
+	return n, err
+}
+
+// These two are for a change that only the Cloud's server has.
+const (
+	notSafeYet = "herdsman: it counts from now on. " + notOutside
+	notOutside = "The Cloud does not say yet that it is also kept outside its server, so an older copy of its database would not have it."
+)
+
+const signInFirst = "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: herdsman cloud login --address <url>"
 
 // cloudPageSize is the most that a Cloud gives in one page.
 const cloudPageSize = 500
@@ -224,7 +335,7 @@ func cloudCode(err error) string {
 func cloudWords(err error) string {
 	switch cloudCode(err) {
 	case "not_signed_in":
-		return "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: herdsman cloud login --address <url>"
+		return signInFirst
 	case "last_platform_admin":
 		return "this is the last admin of the Cloud, and one has to stay. Make somebody else an admin first: herdsman cloud people make-admin <email>"
 	case "still_admin":
@@ -237,14 +348,6 @@ func cloudWords(err error) string {
 		return "it took too long, so it was stopped"
 	}
 	return printable(err.Error())
-}
-
-// signedInAs says where the person is signed in and as whom.
-func signedInAs(ctx context.Context, service daemonv1beta1.CloudLinkService) (address, email string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, cloudCallLimit)
-	defer cancel()
-	got, err := service.WhoAmI(ctx, &daemonv1beta1.WhoAmIRequest{})
-	return got.GetLink().GetAddress(), got.GetLink().GetEmail(), err
 }
 
 // parseCloudThing reads the flags of one of these commands from both sides of its words.

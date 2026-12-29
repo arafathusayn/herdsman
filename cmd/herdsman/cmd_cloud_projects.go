@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/arafathusayn/herdsman/sdk/client"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
@@ -35,9 +36,10 @@ admins.
           a member. No command deletes a project
   rename  gives a project another name. Its id, people and repositories stay
 
-Name a project by its exact name or by the id from the list. Two projects cannot
-have one name, also when you cannot see the other. A name has at most 200 bytes
-and no space at its ends.
+Name a project by its exact name or by the id from the list. A name that is also
+the id of another project is refused, and id:<id> always means that id. Two
+projects cannot have one name, also when you cannot see the other. A name has at
+most 200 bytes and no space at its ends.
 ` + cloudProjectsOptions
 
 const cloudMembersHelp = `usage: herdsman cloud members --project <name|id> [--json]
@@ -59,7 +61,7 @@ admins may do all of this, and an admin of the project may add and remove.
   dismiss-admin  takes that away. They stay a member
 
 A person must have signed in to the Cloud once before you can add them. Name
-them by the email or by the id. An admin of a project may not see people outside
+them by the email or by the id; id:<id> always means that id. An admin of a project may not see people outside
 it; then add takes only the id, which an admin of the Cloud can give you.
 ` + cloudProjectsOptions
 
@@ -79,13 +81,14 @@ the changes are for its admins and for those of the project.
 
 Give an address as Git has it: https://host/path, ssh://git@host/path or
 git@host:path. The Cloud gets only the host and the path, and no name, password
-or port.
+or port. id:<id> always means the id from the list.
 ` + cloudProjectsOptions
 
 const cloudProjectsOptions = `
   --operation <id>
       sends an earlier order again. When no answer came, the message has the
-      command with its id. The Cloud does an order once, however often it comes
+      command with its id. The Cloud does an order once, however often it comes,
+      for the person and the computer that began it, and others are refused
   --json
       prints the result as one JSON object
 
@@ -97,11 +100,13 @@ exit codes:
 
 // projectOrder is one change, ready to go out.
 type projectOrder struct {
-	// again are the words after the verb that give the same order, with ids.
+	// again are the words after the verb that give the same order, with exact ids.
 	again []string
 	send  func(ctx context.Context, operation string) (*cloudv1beta1.Change, error)
 	// done says what has happened. It is asked after send.
 	done func() string
+	// result names what the Cloud has on record, for an order that was given again.
+	result func() string
 	// about adds to the JSON what the order is about.
 	about func(*cloudProjectOrderJSON)
 }
@@ -161,10 +166,11 @@ func runCloudRepositories(ctx context.Context, d cloudDoor, args []string, stdou
 
 func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdout, stderr io.Writer) int {
 	var asJSON bool
-	var project, operation string
+	var project string
+	var operation orderName
 	words, err := parseCloudThing("cloud "+p.name, args, func(fs *flag.FlagSet) {
 		fs.BoolVar(&asJSON, "json", false, "")
-		fs.StringVar(&operation, "operation", "", "")
+		fs.Var(&operation, "operation", "")
 		if p.scoped {
 			fs.StringVar(&project, "project", "", "")
 		}
@@ -178,9 +184,9 @@ func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdou
 		name = words[0]
 		verb, good = p.verbs[name]
 		words = words[1:]
-		good = good && len(words) == verb.words && !slices.Contains(words, "") && (operation == "" || orderID.MatchString(operation)) && (!p.scoped || project != "")
+		good = good && len(words) == verb.words && !slices.Contains(words, "") && (!p.scoped || project != "")
 	} else if good {
-		good = operation == "" && (!p.always || project != "")
+		good = operation.id == "" && (!p.always || project != "")
 	}
 	if !good {
 		fmt.Fprintf(stderr, "herdsman cloud %s: unknown or missing words or options; see herdsman cloud %s --help\n", p.name, p.name)
@@ -199,7 +205,12 @@ func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdou
 		return fail(cloudWords(err))
 	}
 	defer done()
-	desk := projectDesk{at: at, repeated: operation != ""}
+	desk := projectDesk{at: at, repeated: operation.id != ""}
+	if name != "" {
+		if _, operation, err = d.begin(ctx, at, operation); err != nil {
+			return fail(cloudWords(err))
+		}
+	}
 	if project != "" {
 		if desk.project, err = whichProject(ctx, at, project); err != nil {
 			return fail(cloudWords(err))
@@ -217,19 +228,18 @@ func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdou
 	if err != nil {
 		return fail(cloudWords(err))
 	}
-	again := command
-	for _, word := range order.again {
-		again += " " + shellWord(word)
-	}
+	var scope []string
+	see := "cloud " + p.name
 	if desk.project != nil {
-		again += " --project " + shellWord(desk.project.GetId())
+		scope = []string{"--project", exactID + desk.project.GetId()}
+		see += " --project " + shellWord(scope[1])
 	}
-	operation, safe, failure := d.carryOut(ctx, operation, again, verb.refusals, order.send)
+	safe, failure := d.carryOut(ctx, operation, againLine(command, order.again, scope, operation), verb.refusals, order.send)
 	if failure != "" {
 		return fail(failure)
 	}
 	if asJSON {
-		out := cloudProjectOrderJSON{Experimental: cloudProjectsVersion, Order: p.name + " " + name, OperationID: operation}
+		out := cloudProjectOrderJSON{Experimental: cloudProjectsVersion, Order: p.name + " " + name, OperationID: operation.id, Repeated: desk.repeated}
 		if desk.project != nil {
 			out.Project = &cloudProjectJSON{ID: desk.project.GetId(), Name: desk.project.GetName()}
 		}
@@ -240,6 +250,13 @@ func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdou
 		_ = json.NewEncoder(stdout).Encode(out)
 		return 0
 	}
+	if desk.repeated {
+		fmt.Fprintln(stdout, onRecord(p.name+" "+name, order.result(), see))
+		if !safe && !verb.unsure {
+			fmt.Fprintln(stderr, "herdsman: "+notOutside)
+		}
+		return 0
+	}
 	fmt.Fprintln(stdout, order.done())
 	if !safe && !verb.unsure {
 		fmt.Fprintln(stderr, notSafeYet)
@@ -247,21 +264,36 @@ func (p projectThing) run(ctx context.Context, d cloudDoor, args []string, stdou
 	return 0
 }
 
-// whichProject finds the project that the caller means. The Cloud lets no two have one name.
+// whichProject finds the project that the caller means.
 func whichProject(ctx context.Context, at client.Cloud, name string) (*cloudv1beta1.Project, error) {
 	all, err := everyProject(ctx, at)
 	if err != nil {
 		return nil, err
 	}
-	for _, fits := range []func(*cloudv1beta1.Project) bool{
-		func(p *cloudv1beta1.Project) bool { return p.GetId() == name },
-		func(p *cloudv1beta1.Project) bool { return p.GetName() == name },
-	} {
-		if i := slices.IndexFunc(all, fits); i >= 0 {
-			return all[i], nil
+	id, exactly := strings.CutPrefix(name, exactID)
+	var fits []*cloudv1beta1.Project
+	for _, p := range all {
+		if p.GetId() == id || !exactly && p.GetName() == name {
+			fits = append(fits, p)
 		}
 	}
-	return nil, fmt.Errorf("no project that you may see at the Cloud is called %s, so nothing was done. See them with: herdsman cloud projects", printable(name))
+	switch len(fits) {
+	case 1:
+		return fits[0], nil
+	case 0:
+		return nil, fmt.Errorf("no project that you may see at the Cloud is called %s, so nothing was done. See them with: herdsman cloud projects", printable(name))
+	}
+	// The name of one can be the id of another.
+	return nil, fmt.Errorf("%d projects are called %s, by the name or by the id, so nothing was done. Name one of these: %s", len(fits), printable(name), exactIDs(fits, nameOfProject))
+}
+
+// exactIDs lists things with the word that names each of them alone.
+func exactIDs[T interface{ GetId() string }](all []T, name func(T) string) string {
+	out := make([]string, len(all))
+	for i, one := range all {
+		out[i] = shellWord(printable(exactID+one.GetId())) + " for " + name(one)
+	}
+	return strings.Join(out, ", ")
 }
 
 func everyProject(ctx context.Context, at client.Cloud) ([]*cloudv1beta1.Project, error) {
@@ -285,22 +317,24 @@ func everyRepository(ctx context.Context, d projectDesk) ([]*cloudv1beta1.Reposi
 	})
 }
 
-func createProject(ctx context.Context, d projectDesk, words []string) (projectOrder, error) {
-	// A change is for the sign-in of an earlier answer, and here is no other call before it.
-	if _, err := d.at.Projects.ListProjects(ctx, &cloudv1beta1.ListProjectsRequest{PageSize: 1}); err != nil {
-		return projectOrder{}, err
+func createProject(_ context.Context, d projectDesk, words []string) (projectOrder, error) {
+	if !utf8.ValidString(words[0]) {
+		return projectOrder{}, errors.New(badProjectName) // It cannot be sent.
 	}
 	var made *cloudv1beta1.Project
 	return projectOrder{
 		again: words,
 		send: func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
 			res, err := d.at.Projects.CreateProject(ctx, &cloudv1beta1.CreateProjectRequest{OperationId: operation, Name: words[0]})
-			made = res.GetProject()
+			if made = res.GetProject(); made == nil {
+				return nil, err
+			}
 			return res.GetChange(), err
 		},
 		done: func() string {
-			return fmt.Sprintf("The project %s is made, with nobody in it. Add people with: herdsman cloud members add <email|id> --project %s", nameOfProject(made), shellWord(printable(made.GetId())))
+			return fmt.Sprintf("The project %s is made, with nobody in it. Add people with: herdsman cloud members add <email|id> --project %s", nameOfProject(made), shellWord(exactID+made.GetId()))
 		},
+		result: func() string { return "the project " + nameOfProject(made) },
 		about: func(out *cloudProjectOrderJSON) {
 			out.Project = &cloudProjectJSON{ID: made.GetId(), Name: made.GetName()}
 		},
@@ -308,21 +342,29 @@ func createProject(ctx context.Context, d projectDesk, words []string) (projectO
 }
 
 func renameProject(ctx context.Context, d projectDesk, words []string) (projectOrder, error) {
+	if !utf8.ValidString(words[1]) {
+		return projectOrder{}, errors.New(badProjectName) // It cannot be sent.
+	}
 	project, err := whichProject(ctx, d.at, words[0])
 	if err != nil {
 		return projectOrder{}, err
 	}
+	var renamed *cloudv1beta1.Project
 	return projectOrder{
-		again: []string{project.GetId(), words[1]},
+		again: []string{exactID + project.GetId(), words[1]},
 		send: func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
-			_, err := d.at.Projects.RenameProject(ctx, &cloudv1beta1.RenameProjectRequest{OperationId: operation, ProjectId: project.GetId(), Name: words[1]})
-			return nil, err
+			res, err := d.at.Projects.RenameProject(ctx, &cloudv1beta1.RenameProjectRequest{OperationId: operation, ProjectId: project.GetId(), Name: words[1]})
+			if renamed = res.GetProject(); renamed == nil {
+				return nil, err
+			}
+			return &cloudv1beta1.Change{}, err // The answer has none. See unsure.
 		},
 		done: func() string {
-			return fmt.Sprintf("The project %s is called %s now.", nameOfProject(project), printable(words[1]))
+			return fmt.Sprintf("The project %s is called %s now.", nameOfProject(project), printable(renamed.GetName()))
 		},
+		result: func() string { return "the project " + nameOfProject(renamed) },
 		about: func(out *cloudProjectOrderJSON) {
-			out.Project = &cloudProjectJSON{ID: project.GetId(), Name: words[1]}
+			out.Project = &cloudProjectJSON{ID: renamed.GetId(), Name: renamed.GetName()}
 		},
 	}, nil
 }
@@ -331,11 +373,12 @@ func renameProject(ctx context.Context, d projectDesk, words []string) (projectO
 // a place for the person and one for the project.
 func (d projectDesk) aboutMember(person *cloudv1beta1.Person, text string, send func(ctx context.Context, operation, project, person string) (*cloudv1beta1.Change, error)) projectOrder {
 	return projectOrder{
-		again: []string{person.GetId()},
+		again: []string{exactID + person.GetId()},
 		send: func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
 			return send(ctx, operation, d.project.GetId(), person.GetId())
 		},
-		done: func() string { return fmt.Sprintf(text, nameOf(person), nameOfProject(d.project)) },
+		done:   func() string { return fmt.Sprintf(text, nameOf(person), nameOfProject(d.project)) },
+		result: func() string { return nameOf(person) + " in the project " + nameOfProject(d.project) },
 		about: func(out *cloudProjectOrderJSON) {
 			out.Person = &cloudPersonJSON{ID: person.GetId(), Email: person.GetEmail()}
 		},
@@ -347,15 +390,19 @@ func addMember(ctx context.Context, d projectDesk, words []string) (projectOrder
 	if err != nil {
 		return projectOrder{}, err
 	}
-	person, err := onePerson(all, words[0])
-	if err != nil {
-		switch known := slices.ContainsFunc(all, func(p *cloudv1beta1.Person) bool { return strings.EqualFold(p.GetEmail(), words[0]) }); {
-		case known:
+	fits, id, _, err := whom(all, words[0])
+	var person *cloudv1beta1.Person
+	switch {
+	case err != nil:
+		return projectOrder{}, err
+	case len(fits) > 0:
+		if person, err = onePerson(all, words[0]); err != nil {
 			return projectOrder{}, err
-		case strings.Contains(words[0], "@"):
-			return projectOrder{}, fmt.Errorf("nobody whom you may see at the Cloud is called %s, so nothing was done. They have to sign in once. If they did, an admin of the Cloud can give you their id, and you can add them by that", printable(words[0]))
 		}
-		person = &cloudv1beta1.Person{Id: words[0]} // An admin of a project may add whom they do not see.
+	case id == "":
+		return projectOrder{}, fmt.Errorf("nobody whom you may see at the Cloud is called %s, so nothing was done. They have to sign in once. If they did, an admin of the Cloud can give you their id, and you can add them by that", printable(words[0]))
+	default:
+		person = &cloudv1beta1.Person{Id: id} // An admin of a project may add whom they do not see.
 	}
 	return d.aboutMember(person, "%s is in the project %s now, as a member.", func(ctx context.Context, operation, project, person string) (*cloudv1beta1.Change, error) {
 		res, err := d.at.Projects.AddMember(ctx, &cloudv1beta1.AddMemberRequest{OperationId: operation, ProjectId: project, PersonId: person})
@@ -369,23 +416,22 @@ func (d projectDesk) oneMember(ctx context.Context, name string) (*cloudv1beta1.
 	if err != nil {
 		return nil, err
 	}
-	isEmail := strings.Contains(name, "@")
-	fits := slices.DeleteFunc(all, func(m *cloudv1beta1.Member) bool {
-		return m.GetPersonId() != name && !(isEmail && strings.EqualFold(m.GetEmail(), name))
-	})
-	switch {
-	case len(fits) == 1:
-		return &cloudv1beta1.Person{Id: fits[0].GetPersonId(), Email: fits[0].GetEmail()}, nil
-	case len(fits) > 1:
-		ids := make([]string, len(fits))
-		for i, m := range fits {
-			ids[i] = printable(m.GetPersonId())
-		}
-		return nil, fmt.Errorf("%d people in the project have the email %s, so nothing was done. Name one by the id: %s", len(fits), printable(name), strings.Join(ids, ", "))
-	case d.repeated && !isEmail:
-		return &cloudv1beta1.Person{Id: name}, nil
+	people := make([]*cloudv1beta1.Person, len(all))
+	for i, m := range all {
+		people[i] = &cloudv1beta1.Person{Id: m.GetPersonId(), Email: m.GetEmail()}
 	}
-	return nil, fmt.Errorf("nobody whom you may see in the project is called %s, so nothing was done. See who is there with: herdsman cloud members --project %s", printable(name), shellWord(printable(d.project.GetId())))
+	fits, id, exactly, err := whom(people, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case len(fits) == 1:
+		return fits[0], nil
+	case len(fits) > 1:
+		return nil, fmt.Errorf("%d people in the project are called %s, so nothing was done. Name one of these: %s", len(fits), printable(name), exactIDs(fits, nameOf))
+	case d.repeated && exactly:
+		return &cloudv1beta1.Person{Id: id}, nil // The order can have taken them out.
+	}
+	return nil, fmt.Errorf("nobody whom you may see in the project is called %s, so nothing was done. See who is there with: herdsman cloud members --project %s", printable(name), shellWord(exactID+d.project.GetId()))
 }
 
 func removeMember(ctx context.Context, d projectDesk, words []string) (projectOrder, error) {
@@ -423,12 +469,15 @@ func addRepository(_ context.Context, d projectDesk, words []string) (projectOrd
 		again: []string{"https://" + address}, // It has the same spelling.
 		send: func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
 			res, err := d.at.Projects.AddRepository(ctx, &cloudv1beta1.AddRepositoryRequest{OperationId: operation, ProjectId: d.project.GetId(), Address: address})
-			added = res.GetRepository()
+			if added = res.GetRepository(); added == nil {
+				return nil, err
+			}
 			return res.GetChange(), err
 		},
 		done: func() string {
 			return fmt.Sprintf("The repository %s is in the project %s now.", nameOfRepository(added), nameOfProject(d.project))
 		},
+		result: func() string { return nameOfRepository(added) + " in the project " + nameOfProject(d.project) },
 		about: func(out *cloudProjectOrderJSON) {
 			out.Repository = &cloudRepositoryJSON{ID: added.GetId(), Address: added.GetAddress()}
 		},
@@ -436,24 +485,35 @@ func addRepository(_ context.Context, d projectDesk, words []string) (projectOrd
 }
 
 func removeRepository(ctx context.Context, d projectDesk, words []string) (projectOrder, error) {
+	id, exactly := strings.CutPrefix(words[0], exactID)
+	address, bad := client.CloudRepository(words[0])
+	if !client.IsCloudID(id) && (exactly || bad != nil) {
+		// It can have a password in it, so nothing here repeats it.
+		return projectOrder{}, errors.New("this is neither the address of a repository nor an id, so nothing was done")
+	}
 	all, err := everyRepository(ctx, d)
 	if err != nil {
 		return projectOrder{}, err
 	}
-	address, bad := client.CloudRepository(words[0])
+	var fits []*cloudv1beta1.Repository
+	for _, r := range all {
+		if r.GetId() == id || !exactly && (r.GetAddress() == words[0] || bad == nil && r.GetAddress() == address) {
+			fits = append(fits, r)
+		}
+	}
 	var repository *cloudv1beta1.Repository
-	switch i := slices.IndexFunc(all, func(r *cloudv1beta1.Repository) bool {
-		return r.GetId() == words[0] || r.GetAddress() == words[0] || bad == nil && r.GetAddress() == address
-	}); {
-	case i >= 0:
-		repository = all[i]
-	case d.repeated && bad != nil:
-		repository = &cloudv1beta1.Repository{Id: words[0]}
+	switch {
+	case len(fits) == 1:
+		repository = fits[0]
+	case len(fits) > 1:
+		return projectOrder{}, fmt.Errorf("%d repositories of the project fit this, by the address or by the id, so nothing was done. Name one of these: %s", len(fits), exactIDs(fits, nameOfRepository))
+	case d.repeated && exactly:
+		repository = &cloudv1beta1.Repository{Id: id} // The order can have taken it out.
 	default:
-		return projectOrder{}, fmt.Errorf("the project has no such repository, so nothing was done. See them with: herdsman cloud repositories --project %s", shellWord(printable(d.project.GetId())))
+		return projectOrder{}, fmt.Errorf("the project has no such repository, so nothing was done. See them with: herdsman cloud repositories --project %s", shellWord(exactID+d.project.GetId()))
 	}
 	return projectOrder{
-		again: []string{repository.GetId()},
+		again: []string{exactID + repository.GetId()},
 		send: func(ctx context.Context, operation string) (*cloudv1beta1.Change, error) {
 			res, err := d.at.Projects.RemoveRepository(ctx, &cloudv1beta1.RemoveRepositoryRequest{OperationId: operation, ProjectId: d.project.GetId(), RepositoryId: repository.GetId()})
 			return res.GetChange(), err
@@ -461,6 +521,7 @@ func removeRepository(ctx context.Context, d projectDesk, words []string) (proje
 		done: func() string {
 			return fmt.Sprintf("The repository %s is not in the project %s any more. Usage from before stays with the project.", nameOfRepository(repository), nameOfProject(d.project))
 		},
+		result: func() string { return nameOfRepository(repository) + " in the project " + nameOfProject(d.project) },
 		about: func(out *cloudProjectOrderJSON) {
 			out.Repository = &cloudRepositoryJSON{ID: repository.GetId(), Address: repository.GetAddress()}
 		},
@@ -511,6 +572,7 @@ type (
 		Experimental string               `json:"experimental"`
 		Order        string               `json:"order"`
 		OperationID  string               `json:"operation_id"`
+		Repeated     bool                 `json:"repeated,omitempty"` // As for people.
 		Project      *cloudProjectJSON    `json:"project"`
 		Person       *cloudPersonJSON     `json:"person,omitempty"`
 		Repository   *cloudRepositoryJSON `json:"repository,omitempty"`
