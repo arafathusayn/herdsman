@@ -1405,6 +1405,37 @@ func TestANoteThatNobodyCanReadBack(t *testing.T) {
 	})
 }
 
+// After the last sign-out nothing is left to do but to make the note last.
+func TestTheLastNoteIsMadeToLast(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.paper.fault, w.paper.partly = errFault, true
+		if left, err := w.Logout(w.Context()); err != nil || left != (Left{Address: here}) {
+			t.Fatal(left, err)
+		}
+		w.settled(0)
+		w.paper.fault = nil
+		writes := w.paper.writes
+		w.pass(20 * time.Minute)
+		if n := w.paper.writes - writes; n != 1 {
+			t.Errorf("%d writes", n)
+		}
+	})
+}
+
+// Nobody knows what is in an item that cannot be read, such as one of a later herdsman.
+func TestAnItemOfAnotherKindCanBeWhole(t *testing.T) {
+	in(t, func(w *world) {
+		w.mustLogin("ann@example.org")
+		w.chain.items["cloud/"+here+"/"+w.paper.note.Login] = []byte(`{"version":9}`)
+		w.chain.delete = errFault
+		w.restart()
+		if left, err := w.Logout(w.Context()); err != nil || !left.StillKept {
+			t.Errorf("%+v, %v", left, err)
+		}
+	})
+}
+
 // A sign-out takes the attempt away first and stops its context a moment later. In between
 // the sign-in must not count either.
 func TestASignInThatWasTakenAwayDoesNotCount(t *testing.T) {
