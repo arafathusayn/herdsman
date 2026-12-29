@@ -346,7 +346,12 @@ func startCloud(t *testing.T, program string, args ...string) cloudRun {
 
 func (r cloudRun) get(t *testing.T, path string) (int, string) {
 	t.Helper()
-	q, err := http.NewRequest("GET", r.url+path, nil)
+	return r.ask(t, "GET", path)
+}
+
+func (r cloudRun) ask(t *testing.T, method, path string) (int, string) {
+	t.Helper()
+	q, err := http.NewRequest(method, r.url+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,6 +452,15 @@ func TestTheRealProgramServesAnInstallation(t *testing.T) {
 		for _, path := range []string{"/", "/find-me", "/rpc/herdsman.daemon.v1.WorktreeService/List"} {
 			if code, _ := r.get(t, path); code != 404 {
 				t.Errorf("%s: %d", path, code)
+			}
+		}
+		if code, body := r.ask(t, "POST", "/rpc/herdsman.cloud.v1beta1.KiteService/Fly"); code != 501 || !strings.Contains(body, "unimplemented") {
+			t.Errorf("a call that is not there: %d %q", code, body)
+		}
+		// The paths of the exporters are no calls, whether the Cloud has them or not.
+		for path, want := range map[string]int{"/v1/logs": 401, "/v1/metrics": 404, "/v1/traces": 404, "/v1/logs/x": 404} {
+			if code, body := r.ask(t, "POST", path); code != want || strings.Contains(body, "unimplemented") || strings.Contains(body, "{") {
+				t.Errorf("%s: %d %q", path, code, body)
 			}
 		}
 		if err := r.Process.Signal(signal); err != nil {

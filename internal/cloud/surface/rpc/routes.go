@@ -3,12 +3,14 @@ package rpc
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	binding "github.com/arafathusayn/herdsman/sdk/rpc"
 	"google.golang.org/protobuf/proto"
@@ -57,9 +59,23 @@ type Options struct {
 }
 
 // Routes gives a route for each call that is served, with the rule that Actions has for
-// it. The rest of the contract is answered like everything else that is not there.
+// it. Missing answers for the rest of the contract.
 func Routes(o Options) []guard.Route {
 	return slices.Concat(sessions(o), directoryCalls(o), projectCalls(o), usageCalls(o))
+}
+
+// call is the form of the path of a call, in this version of the contract or in another one.
+var call = regexp.MustCompile(`^` + regexp.QuoteMeta(binding.BasePath) + `herdsman\.cloud\.v[0-9]+((alpha|beta)[0-9]+)?\.[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*$`)
+
+// Missing implements guard.Missing. Whether the contract has a call or not, a server without
+// it gives the same answer, before it looks at who asks or what came with it. So a caller can
+// tell it from what a proxy says.
+func Missing(w http.ResponseWriter, method, path string) bool {
+	if method != http.MethodPost || !call.MatchString(path) {
+		return false
+	}
+	binding.WriteError(w, cloud.Failure(cloud.Unimplemented, "this Cloud does not have this call", nil))
+	return true
 }
 
 // open says why a call without an action needs none.

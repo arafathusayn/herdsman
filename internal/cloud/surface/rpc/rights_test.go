@@ -127,7 +127,7 @@ func TestACallWithoutAPerson(t *testing.T) {
 		for _, authorization := range []string{"", "Bearer wrong", "Bearer " + s.tokens["admin"].Renewal, "Basic " + s.tokens["admin"].Access} {
 			res := post(name, authorization)
 			switch {
-			case !served && res.StatusCode != http.StatusNotFound:
+			case !served && res.StatusCode != http.StatusNotImplemented:
 				t.Errorf("%s is not served and answers %d", name, res.StatusCode)
 			case served && len(actions) > 0 && (res.StatusCode != http.StatusUnauthorized || res.Header.Get("WWW-Authenticate") != "Bearer" || res.Header.Get("Content-Type") != "application/json"):
 				t.Errorf("%s with %.10q: %d %v", name, authorization, res.StatusCode, res.Header)
