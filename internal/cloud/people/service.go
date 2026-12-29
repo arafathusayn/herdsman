@@ -42,7 +42,7 @@ func New(o Options) (*Service, error) {
 	if o.Address == (origin.Address{}) || o.SignIn == nil || o.Usage == nil || o.Store == nil || o.Changes == nil || o.Admins == nil || o.Waiting == nil || o.Rights == nil || o.Time == (Time{}) {
 		return nil, errors.New("people: an option is missing")
 	}
-	s := &Service{o: o, clock: o.Time.steady, challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}, unended: unended{all: map[string]*waiting{}}}
+	s := &Service{o: o, clock: o.Time.steady, challenges: newChallenges(o.Address), open: open{all: map[*following]struct{}{}}, unended: unended{all: map[string]*waiting{}, idle: make(chan struct{})}}
 	o.Rights.OnLoss(s.cutReaders)
 	return s, nil
 }
@@ -308,6 +308,10 @@ func (s *Service) Extend(ctx context.Context, renewal, token string) (Tokens, er
 
 // rotate uses a renewal token up. The change can move the mark of its family, or refuse.
 func (s *Service) rotate(ctx context.Context, renewal string, change func(Tx, *held, time.Time) error) (Tokens, error) {
+	if !s.unended.enter() {
+		return Tokens{}, ErrUnavailable
+	}
+	defer s.unended.leave()
 	var out Tokens
 	var stolen Family
 	err := s.o.Store.Write(ctx, func(ctx context.Context, tx Tx) error {
