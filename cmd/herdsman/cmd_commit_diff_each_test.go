@@ -486,7 +486,7 @@ func TestCommitSquashPutsTheBranchBackOnASignal(t *testing.T) {
 			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
 				t.Fatal(err)
 			}
-			_ = cmd.Wait()
+			_ = waitSignalled(t, cmd)
 			if code := cmd.ProcessState.ExitCode(); code != 1 {
 				t.Errorf("exit %d", code)
 			}
@@ -609,7 +609,7 @@ func TestCommitSquashPutsTheBranchBackOnASignalDuringItsMove(t *testing.T) {
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
-	_ = cmd.Wait()
+	_ = waitSignalled(t, cmd)
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("exit %d", code)
 	}

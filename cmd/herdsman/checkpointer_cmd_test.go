@@ -157,17 +157,20 @@ func TestCheckpointerCommands(t *testing.T) {
 
 	// A signal ends a run: --once blocked on a busy orchestrator, and the
 	// loop after its first checkpoint; each exits 128+n.
-	signalAfter := func(ready func() bool) {
-		go func() {
-			for !ready() {
-				time.Sleep(5 * time.Millisecond)
+	asked := func(method string) int {
+		n := 0
+		for _, q := range srv.Requests() {
+			if q.Method == method {
+				n++
 			}
-			_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
-		}()
+		}
+		return n
 	}
+	// A subscription of this run, not one of the runs before it that the fake
+	// has yet to see end: the run asks for its signals before it subscribes.
+	before := asked("events.subscribe")
 	fx.Edit("receiver-pane", "agent_status", "blocked")
-	signalAfter(func() bool { return srv.Subscribers() > 0 })
-	out, _, code = call(t, "checkpointer", "--once")
+	out, _, code = callUntil(t, syscall.SIGHUP, func() bool { return asked("events.subscribe") > before }, "checkpointer", "--once")
 	if code != 129 || !strings.Contains(out, "agent wait failed: context canceled") {
 		t.Errorf("once interrupted: %d %q", code, out)
 	}
@@ -197,18 +200,8 @@ func TestCheckpointerCommands(t *testing.T) {
 	t.Setenv("HERDSMAN_ORCHESTRATOR", "")
 
 	t.Setenv("INTERVAL", "1")
-	sent := func() int {
-		n := 0
-		for _, q := range srv.Requests() {
-			if q.Method == "agent.prompt" {
-				n++
-			}
-		}
-		return n
-	}
-	before := sent()
-	signalAfter(func() bool { return sent() >= before+2 })
-	out, _, code = call(t, "checkpointer")
+	before = asked("agent.prompt")
+	out, _, code = callUntil(t, syscall.SIGHUP, func() bool { return asked("agent.prompt") >= before+2 }, "checkpointer")
 	if code != 129 || !strings.HasPrefix(out[9:], "checkpointer on receiver-pane: every 1s, compact at >= 1 tokens\n") ||
 		!strings.Contains(out, "sending memory checkpoint") {
 		t.Errorf("loop: %d %q", code, out)
@@ -342,7 +335,7 @@ func TestCheckpointerIgnoresAnIgnoredHangup(t *testing.T) {
 // A script starts a command in the background with the interrupt ignored: wait,
 // watch and web leave it so.
 func TestSignalContextLeavesAnIgnoredInterrupt(t *testing.T) {
-	if os.Getenv("HERDSMAN_TEST_IGNORED_INT") == "1" {
+	if os.Getenv(testIgnoredInt) == "1" {
 		_, stop := signalContext()
 		defer stop()
 		if !signal.Ignored(os.Interrupt) {
@@ -351,7 +344,7 @@ func TestSignalContextLeavesAnIgnoredInterrupt(t *testing.T) {
 		return
 	}
 	cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$@"`, "sh", os.Args[0], "-test.run=^"+t.Name()+"$")
-	cmd.Env = append(os.Environ(), "HERDSMAN_TEST_IGNORED_INT=1")
+	cmd.Env = append(os.Environ(), testIgnoredInt+"=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}
