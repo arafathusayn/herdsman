@@ -289,6 +289,7 @@ func TestACallerWhoLeavesAtAnyMoment(t *testing.T) {
 					h.ServeHTTP(w, r.WithContext(ctx))
 				})
 				_, err := k.do(s)
+				s.server.Close() // It waits for the handler, which goes on when the caller has left.
 				if k.caller == "" {
 					if err == nil {
 						t.Error("whoever left is in")
