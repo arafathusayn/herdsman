@@ -155,11 +155,7 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	}
 	fmt.Fprint(stderr, cloudLinkBeta)
 	fail := func(err error) int {
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = errors.New("it took too long, so it was stopped")
-		}
-		// A Cloud or a proxy can have written a part of the text.
-		fmt.Fprintf(stderr, "herdsman cloud %s: %s\n", verb, printable(err.Error()))
+		fmt.Fprintf(stderr, "herdsman cloud %s: %s\n", verb, daemonWords(err))
 		return 1
 	}
 	begin := &daemonv1beta1.BeginLoginRequest{Address: address}

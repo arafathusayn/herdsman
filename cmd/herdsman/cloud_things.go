@@ -350,6 +350,12 @@ func cloudWords(err error) string {
 	case "still_admin":
 		return "this person is an admin of the project. Take that away first: herdsman cloud members dismiss-admin <email|id> --project <name|id>"
 	}
+	return daemonWords(err)
+}
+
+// daemonWords is an error of a call to the daemon, without how the call was made. A Cloud or
+// a proxy can have written a part of it.
+func daemonWords(err error) string {
 	if failure, ok := errors.AsType[*rpc.Error](err); ok && failure.Message != "" {
 		return printable(failure.Message)
 	}

@@ -225,6 +225,22 @@ func TestCloudLinkLeavesTheOtherVerbs(t *testing.T) {
 	}
 }
 
+// A person reads why it did not work, and nothing about the socket to the daemon.
+func TestACloudLoginThatIsRefusedSaysOnlyWhy(t *testing.T) {
+	k := newCloudDesk(t)
+	for _, address := range []string{"http://cloud.example.com", "not an address", k.cloud.Address + "/nothing"} {
+		code, out, errs := k.run("login", "--address", address)
+		if code != 1 || out != "" || !strings.HasPrefix(errs, "herdsman cloud login: ") || len(errs) < 40 {
+			t.Errorf("%s: %d %q %q", address, code, out, errs)
+		}
+		for _, inside := range []string{"Post ", "/rpc/", "failed_precondition", "invalid_argument", "unavailable:"} {
+			if strings.Contains(errs, inside) {
+				t.Errorf("%s: %q is in %q", address, inside, errs)
+			}
+		}
+	}
+}
+
 // A Cloud chooses its texts, and a terminal acts on some characters.
 func TestCloudTextsAreHarmlessAtATerminal(t *testing.T) {
 	const bad = "a\x1b[2J"
