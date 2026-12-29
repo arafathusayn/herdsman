@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/access"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/googleid"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/kinds"
 	"github.com/arafathusayn/herdsman/internal/cloud/adapter/peoplechange"
@@ -25,6 +27,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/ontology"
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
@@ -41,9 +44,10 @@ const cloudHelp = `usage: herdsman cloud init --folder <folder> [options]
 
 Sets up and runs a server of Herdsman Cloud for one organisation. This is a
 beta: it can change between minor releases. People can sign in with Google, and
-an admin can see them, end their access and make them admins. It takes usage
-reports. So far there is no command for what an admin does, only the Go SDK.
-Nothing else in herdsman starts it or needs it.
+an admin can see them, end their access and make them admins. It has projects,
+with their people and repositories, and takes usage reports. So far there is no
+command for what an admin does, only the Go SDK. Nothing else in herdsman starts
+it or needs it.
 
   init    makes an installation in an empty folder
   serve   runs the server until it is stopped
@@ -289,7 +293,7 @@ func completeCloud(s *installation.Settings, stdin io.Reader, stdout io.Writer, 
 
 func cloudStore(clock sqlite.Clock) sqlite.Options {
 	return sqlite.Options{
-		Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock,
+		Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions()), Clock: clock,
 		Program: cloudVersion(), Wait: 30 * time.Second,
 	}
 }
@@ -366,6 +370,25 @@ func startUsage(ctx context.Context, store *sqlite.Store, now people.Time, elaps
 		cloudusage.ClockReading{Boot: boot, Wall: now.Now(), Elapsed: elapsed})
 }
 
+// cloudProjects joins the answers about projects and those about usage.
+func cloudProjects(ctx context.Context, rights *access.Policy, store *sqlite.Store, signIns *people.Service, work *cloudusage.Projects) (*projects.Projects, *figures.Figures, error) {
+	p, err := projects.New(ctx, projects.Options{
+		Policy: rights, Store: store.Projects(), SignIns: signIns, IsAddress: rpc.IsAddress,
+		Clock: func(ctx context.Context) (projects.Sample, error) {
+			now, err := work.Sample(ctx)
+			return projects.Sample{At: now.Server, Run: now.Clock}, err
+		},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := figures.New(ctx, figures.Options{
+		Policy: rights, Store: store.Figures(), SignIns: signIns, Measure: rpc.Measure(),
+		Rules: func() *cloudusage.Projects { return work },
+	})
+	return p, f, err
+}
+
 // cloudGuard has every route of the Cloud, with the sign-ins and the rights that they need.
 func cloudGuard(ctx context.Context, settings installation.Settings, store *sqlite.Store, now people.Time, keys *googleid.Keys, work *cloudusage.Projects, health *server.Health, log *slog.Logger) (*guard.Guard, error) {
 	organisation, err := store.Organisation(ctx)
@@ -395,10 +418,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 	if err != nil {
 		return nil, err
 	}
-	used, err := figures.New(ctx, figures.Options{
-		Policy: rights, Store: store.Figures(), SignIns: signIns, Measure: rpc.Measure(),
-		Rules: func() *cloudusage.Projects { return work },
-	})
+	things, used, err := cloudProjects(ctx, rights, store, signIns, work)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +431,7 @@ func cloudGuard(ctx context.Context, settings installation.Settings, store *sqli
 			Installation: status.Installation, Address: settings.Address, Version: cloudVersion(),
 			Issuer: googleid.Issuer, ClientID: settings.ClientID, Domain: settings.Domain,
 		},
-		SignIns: signIns, People: answers, Figures: used, Full: sqlite.ErrFull,
+		SignIns: signIns, People: answers, Projects: things, Figures: used, Full: sqlite.ErrFull,
 		Trouble: func(err error) { log.Error("a call was not answered", "error", kindOf(err)) },
 	})
 	return guard.New(guard.Options{SignIns: signIns, Rights: rights, Log: log}, append(append(routes, intake.Route(used.Reports, log)), health.Routes()...)...)

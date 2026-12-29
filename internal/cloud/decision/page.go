@@ -77,3 +77,37 @@ func (p *Pages) From(g *access.Guard, a access.Action, q access.Question, mark s
 func (p *Pages) Mark(g *access.Guard, a access.Action, q access.Question, place string) (string, error) {
 	return p.cursors.Mark(g, a, q, place)
 }
+
+// Page opens the rows of one page, and gives the mark of the next one, or "" at the end.
+// rows reads as many as limit after a place, and place says where a row is.
+func Page[T any](p *Pages, g *access.Guard, a access.Action, q access.Question, size int, mark string,
+	rows func(after string, limit int) ([]access.Sealed[T], error), place func(T) string,
+) ([]T, string, error) {
+	size, err := PageSize(size)
+	if err != nil {
+		return nil, "", err
+	}
+	after, err := p.From(g, a, q, mark)
+	if err != nil {
+		return nil, "", err
+	}
+	// One more than fits says whether there is another page.
+	sealed, err := rows(after, size+1)
+	if err != nil {
+		return nil, "", err
+	}
+	more := len(sealed) > size
+	sealed = sealed[:min(size, len(sealed))]
+	open, err := access.OpenAll(g, a, sealed)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(open) != len(sealed) {
+		return nil, "", access.ErrUnavailable // The query and the rights do not agree.
+	}
+	if !more {
+		return open, "", nil
+	}
+	next, err := p.Mark(g, a, q, place(open[size-1]))
+	return open, next, err
+}

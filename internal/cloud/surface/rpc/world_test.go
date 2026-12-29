@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/operation"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
+	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
@@ -52,6 +54,7 @@ type site struct {
 	admins   *peoplechange.Admins
 	guard    *guard.Guard
 	answers  *directory.Directory
+	projects *projects.Projects
 	figures  *figures.Figures
 	work     *usage.Projects
 	measure  figures.Measure
@@ -81,7 +84,7 @@ var empty = &model{build: func(t *testing.T) *site { return siteOf(t, 0) }}
 
 // options are those of a store that takes so many bytes. 0 is the usual number.
 func options(clock sqlite.Clock, limit int64) sqlite.Options {
-	return sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: peoplechange.Actions(), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: limit, Reserve: limit / 3}
+	return sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions()), Clock: clock, ReceiptKey: bytes.Repeat([]byte{7}, 32), Program: "v1", Limit: limit, Reserve: limit / 3}
 }
 
 // siteOf makes one from nothing.
@@ -139,12 +142,18 @@ func (s *site) serve(signIns *people.Service, answers directory.Store) {
 	dir, err := directory.New(s.t.Context(), rights, answers, signIns, s.admins)
 	noError(s.t, err)
 	s.answers = dir
+	s.projects, err = projects.New(s.t.Context(), projects.Options{Policy: rights, Store: s.store.Projects(), SignIns: signIns, IsAddress: rpc.IsAddress,
+		Clock: func(ctx context.Context) (projects.Sample, error) {
+			now, err := s.work.Sample(ctx)
+			return projects.Sample{At: now.Server, Run: now.Clock}, err
+		}})
+	noError(s.t, err)
 	s.figures, err = figures.New(s.t.Context(), figures.Options{Policy: rights, Store: s.store.Figures(), SignIns: signIns, Measure: s.measure,
 		Rules: func() *usage.Projects { return s.work }})
 	noError(s.t, err)
 	routes := rpc.Routes(rpc.Options{
 		About:   rpc.About{Installation: "installation_1", Address: s.Home.String(), Version: "v1", Issuer: "https://google.example", ClientID: "desktop", Domain: "example.org"},
-		SignIns: noting{signIns, s}, People: around{dir, s}, Figures: s.figures, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
+		SignIns: noting{signIns, s}, People: around{dir, s}, Projects: s.projects, Figures: s.figures, Full: sqlite.ErrFull, Trouble: func(err error) { s.troubles = append(s.troubles, err) },
 	})
 	for i, route := range routes {
 		routes[i].Handler = func(w http.ResponseWriter, r *http.Request, who people.Subject) {
@@ -263,11 +272,9 @@ func (s *site) enter(name string) {
 	s.ids[name], s.tokens[name] = who.Person(), tokens
 }
 
-func (s *site) project(id string) { s.t.Helper(); s.thing("project", id) }
-
-func (s *site) thing(kind, id string) {
+func (s *site) project(id string) {
 	s.t.Helper()
-	noError(s.t, s.store.Write(s.t.Context(), func(tx sqlite.Tx) error { return tx.AddNode(graph.Node{ID: id, Kind: kind}) }))
+	noError(s.t, s.store.Write(s.t.Context(), func(tx sqlite.Tx) error { return tx.AddNode(graph.Node{ID: id, Kind: "project"}) }))
 }
 
 func (s *site) link(kind, name, project string) {

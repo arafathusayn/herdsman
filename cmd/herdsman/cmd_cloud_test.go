@@ -80,6 +80,19 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		call + "PeopleService/GrantPlatformAdmin":  "signed in: platform_admin.grant",
 		call + "PeopleService/RevokePlatformAdmin": "signed in: platform_admin.revoke",
 
+		call + "ProjectService/CreateProject":       "signed in: project.create",
+		call + "ProjectService/RenameProject":       "signed in: project.change",
+		call + "ProjectService/ListProjects":        "signed in: project.read",
+		call + "ProjectService/ListMembers":         "signed in: member.read, person.read",
+		call + "ProjectService/AddMember":           "signed in: member.add",
+		call + "ProjectService/RemoveMember":        "signed in: member.remove",
+		call + "ProjectService/AppointProjectAdmin": "signed in: project_admin.appoint",
+		call + "ProjectService/DismissProjectAdmin": "signed in: project_admin.remove",
+		call + "ProjectService/ListRepositories":    "signed in: repository.read",
+		call + "ProjectService/AddRepository":       "signed in: repository.add",
+		call + "ProjectService/RemoveRepository":    "signed in: repository.remove",
+		call + "ProjectService/ListMyRepositories":  "signed in: repository.read, project.read",
+
 		"POST /v1/logs":                          "usage: usage.send",
 		call + "UsageService/ListPeopleUsage":    "signed in: usage.read, usage.total",
 		call + "UsageService/ListProjectUsage":   "signed in: usage.read, usage.total",
@@ -179,11 +192,11 @@ func TestACorrectionWhileTheCloudStarts(t *testing.T) {
 func TestAComputerThatDoesNotNameItsBoots(t *testing.T) {
 	clock, folder := new(peopletest.Clock), t.TempDir()
 	clock.Correct(time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC).Sub(clock.Now()))
-	run := ""
+	run, none := "", func() (string, error) { return "a name that is none", errors.New("not a name") }
 	for _, boot := range []func() (string, error){
 		sys.BootName,
 		func() (string, error) { return "", errors.New("not allowed") },
-		func() (string, error) { return "a name that is none", errors.New("not a name") },
+		none, none, // The same one twice is no name either.
 	} {
 		store, work := startedCloud(t, folder, clock, boot)
 		clock.Add(time.Second)
