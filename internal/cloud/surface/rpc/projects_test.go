@@ -48,7 +48,7 @@ var projectCalls = map[string]struct {
 	"ListMembers": {nil, func(ctx context.Context, c cloudv1beta1.ProjectService, a projectAsk) (any, error) {
 		return c.ListMembers(ctx, &cloudv1beta1.ListMembersRequest{ProjectId: a.project})
 	}},
-	"AddMember": {func(s *site, a projectAsk) { s.unlink("member_of", a.person, a.project) }, func(ctx context.Context, c cloudv1beta1.ProjectService, a projectAsk) (any, error) {
+	"AddMember": {func(s *site, a projectAsk) { s.order("link.end", "member_of", a.person, a.project) }, func(ctx context.Context, c cloudv1beta1.ProjectService, a projectAsk) (any, error) {
 		return c.AddMember(ctx, &cloudv1beta1.AddMemberRequest{OperationId: a.operation, ProjectId: a.project, PersonId: a.person})
 	}},
 	"RemoveMember": {nil, func(ctx context.Context, c cloudv1beta1.ProjectService, a projectAsk) (any, error) {
@@ -534,7 +534,7 @@ func TestTheListsOfProjectsHavePages(t *testing.T) {
 	}
 	_, err := lists["ListMembers"]("member", 2, marks["ListRepositories"])
 	wantCode(t, "the mark of another list", err, cloud.ListChanged)
-	s.unlink("member_of", s.ids["member"], orchard)
+	s.unlink("member_of", "member", orchard)
 	s.link("member_of", "member", orchard)
 	for name, list := range lists {
 		_, err := list("member", 2, marks[name])
@@ -580,5 +580,116 @@ func TestMyRepositoriesWithoutATime(t *testing.T) {
 	mine, err := s.projectsOf("member").ListMyRepositories(t.Context(), &cloudv1beta1.ListMyRepositoriesRequest{})
 	if err != nil || len(mine.GetRepositories()) != 1 || mine.GetServerTimeMs() != 0 || mine.GetClockRunId() != "" {
 		t.Errorf("%v, %v", mine, err)
+	}
+}
+
+// One id is for one order, also when another one is about the same two things.
+func TestAnotherChangeWithTheIDOfAnOrder(t *testing.T) {
+	s, _ := farm(t)
+	admin, operation := s.projectsOf("admin"), cloud.NewOperation()
+	_, err := admin.AppointProjectAdmin(t.Context(), &cloudv1beta1.AppointProjectAdminRequest{OperationId: operation, ProjectId: orchard, PersonId: s.ids["member"]})
+	noError(t, err)
+	_, err = admin.DismissProjectAdmin(t.Context(), &cloudv1beta1.DismissProjectAdminRequest{OperationId: operation, ProjectId: orchard, PersonId: s.ids["member"]})
+	wantCode(t, "a dismissal with the id of the appointment", err, cloud.OperationReused)
+}
+
+// Somebody can be a member and an admin of a project, and is shown as an admin.
+func TestAnAdminWhoIsAMemberIsAnAdmin(t *testing.T) {
+	for _, kinds := range [][]string{{"admin_of", "member_of"}, {"member_of", "admin_of"}} {
+		s, _ := farm(t)
+		s.enter("both")
+		for _, kind := range kinds {
+			s.link(kind, "both", meadow)
+		}
+		res, err := s.projectsOf("both").ListProjects(t.Context(), &cloudv1beta1.ListProjectsRequest{})
+		if noError(t, err); len(res.GetProjects()) != 1 || res.GetProjects()[0].GetMyRole() != cloudv1beta1.ProjectRole_PROJECT_ROLE_ADMIN {
+			t.Errorf("%v: %v", kinds, res.GetProjects())
+		}
+	}
+}
+
+// A mark is for the list of one project. What happens in another one does not end it.
+func TestAMarkIsForOneProject(t *testing.T) {
+	s, _ := farm(t)
+	s.link("member_of", "member", meadow)
+	s.link("member_of", "target", meadow)
+	list := func(project, mark string) (string, error) {
+		res, err := s.projectsOf("member").ListMembers(t.Context(), &cloudv1beta1.ListMembersRequest{ProjectId: project, PageSize: 1, PageToken: mark})
+		return res.GetNextPageToken(), err
+	}
+	mark, err := list(orchard, "")
+	if noError(t, err); mark == "" {
+		t.Fatal("there is one page only")
+	}
+	if _, err := list(meadow, mark); err == nil {
+		t.Error("it works for another project")
+	}
+	s.unlink("member_of", "member", meadow)
+	if _, err := list(orchard, mark); err != nil {
+		t.Errorf("after a change in another project: %v", err)
+	}
+}
+
+// Whoever loses a right by one of these changes gets no answer that was made before it, and
+// the next one goes by what holds now. Others get theirs, and the admin hears of the change.
+func TestALostProjectDropsTheAnswersOfBefore(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*site, cloudv1beta1.ProjectService, string) error
+		loses  string
+		// keeps is somebody whose answer goes out all the same.
+		keeps string
+		rows  int // that the one who loses gets when they ask again
+	}{
+		"a member is taken out": {loses: "member", keeps: "target", change: func(s *site, admin cloudv1beta1.ProjectService, _ string) error {
+			_, err := admin.RemoveMember(t.Context(), &cloudv1beta1.RemoveMemberRequest{OperationId: cloud.NewOperation(), ProjectId: orchard, PersonId: s.ids["member"]})
+			return err
+		}},
+		"a Project Admin is dismissed": {loses: "lead", keeps: "target", rows: 1, change: func(s *site, admin cloudv1beta1.ProjectService, _ string) error {
+			_, err := admin.DismissProjectAdmin(t.Context(), &cloudv1beta1.DismissProjectAdminRequest{OperationId: cloud.NewOperation(), ProjectId: orchard, PersonId: s.ids["lead"]})
+			return err
+		}},
+		// Nobody can say at once whom this is about, so everybody asks again.
+		"a repository is unlinked": {loses: "target", change: func(_ *site, admin cloudv1beta1.ProjectService, repository string) error {
+			_, err := admin.RemoveRepository(t.Context(), &cloudv1beta1.RemoveRepositoryRequest{OperationId: cloud.NewOperation(), ProjectId: orchard, RepositoryId: repository})
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, repositories := farm(t)
+			s.link("member_of", "lead", orchard)
+			mine := func(who string) (int, error) {
+				res, err := s.projectsOf(who).ListMyRepositories(t.Context(), &cloudv1beta1.ListMyRepositoriesRequest{})
+				return len(res.GetRepositories()), err
+			}
+			for _, who := range []string{c.keeps, c.loses} {
+				if who == "" {
+					continue
+				}
+				if n, err := mine(who); err != nil || n != 1 {
+					t.Fatalf("%s has %d repositories before, %v", who, n, err)
+				}
+			}
+			var changed error
+			s.at(beforeSend, func() { changed = c.change(s, s.projectsOf("admin"), repositories[orchard]) })
+			n, err := mine(c.loses)
+			if n != 0 || cloud.CodeOf(err) != again {
+				t.Errorf("an answer from before goes out: %d rows, %v", n, err)
+			}
+			if changed != nil {
+				t.Errorf("the admin hears %v", changed)
+			}
+			if n, err := mine(c.loses); err != nil || n != c.rows {
+				t.Errorf("asked again: %d rows, want %d, %v", n, c.rows, err)
+			}
+			if c.keeps == "" {
+				return
+			}
+			s, repositories = farm(t)
+			s.link("member_of", "lead", orchard)
+			s.at(beforeSend, func() { changed = c.change(s, s.projectsOf("admin"), repositories[orchard]) })
+			if n, err := mine(c.keeps); err != nil || n != 1 || changed != nil {
+				t.Errorf("somebody else gets %d rows, %v, and the admin hears %v", n, err, changed)
+			}
+		})
 	}
 }

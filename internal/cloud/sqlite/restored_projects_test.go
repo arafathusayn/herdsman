@@ -56,7 +56,7 @@ func openOffice(t *testing.T, path string) *office {
 		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
 	clock.now = w.Clock.Now
 	o := w.Options()
-	o.Admins = port
+	o.Admins, o.Rights = port, s
 	w.Service, err = people.New(o)
 	must(t, err)
 	rights, err := guard.Table()
