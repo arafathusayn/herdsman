@@ -27,10 +27,12 @@ import (
 type Cloud struct {
 	// Link is the sign-in itself.
 	Link daemonv1beta1.CloudLinkService
-	// People and Projects are the Cloud's own services. The Cloud decides what the person
+	// The others are the Cloud's own services. The Cloud decides what the person
 	// may do.
 	People   cloudv1beta1.PeopleService
 	Projects cloudv1beta1.ProjectService
+	// McpClients are the AI tools that an admin registers.
+	McpClients cloudv1beta1.McpClientService
 }
 
 // DialCloud prepares the calls. It opens no connection. done frees what it holds.
@@ -44,9 +46,10 @@ func DialCloud(options Options) (at Cloud, done func(), err error) {
 	calls := hc.Transport.(*rpc.Transport) // dial makes no other.
 	calls.Base = &oneSignIn{next: calls.Base}
 	return Cloud{
-		Link:     daemonv1beta1.NewCloudLinkServiceClient(hc, base),
-		People:   cloudv1beta1.NewPeopleServiceClient(hc, base),
-		Projects: cloudv1beta1.NewProjectServiceClient(hc, base),
+		Link:       daemonv1beta1.NewCloudLinkServiceClient(hc, base),
+		People:     cloudv1beta1.NewPeopleServiceClient(hc, base),
+		Projects:   cloudv1beta1.NewProjectServiceClient(hc, base),
+		McpClients: cloudv1beta1.NewMcpClientServiceClient(hc, base),
 	}, transport.CloseIdleConnections, nil
 }
 

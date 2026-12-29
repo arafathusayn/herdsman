@@ -32,6 +32,9 @@ type View interface {
 	PersonBy(Identity) (Person, bool, error)
 	Family(id string) (Family, bool, error)
 	Credential(Digest) (Credential, bool, error)
+	// WaitingCodes counts the codes of a person that no tool has used and that still count
+	// at this time. One of an earlier epoch does not.
+	WaitingCodes(person string, now time.Time) (int, error)
 }
 
 // Tx reads and changes.
@@ -51,10 +54,13 @@ type Tx interface {
 	// EndFamily takes a family and its tokens away, and EndFamilies all of a person.
 	EndFamily(id string) error
 	EndFamilies(person string) error
+	// EndTools takes away the sign-ins that a tool has, whoever let it in. The store tells of
+	// them as a Loss.
+	EndTools(client string) error
 	// Spend notes that a challenge was used, and says false when it was used before.
 	Spend(challenge Digest, until time.Time) (bool, error)
 	// Forget takes away what has no use after this time: families past their mark,
-	// tokens that expired, and challenges. A used renewal token stays until then,
+	// tokens that expired, and challenges. A used token for one use stays until then,
 	// because its second use has to be noticed.
 	Forget(now time.Time) error
 }
@@ -90,6 +96,8 @@ type Loss struct {
 	People []string
 	// Everyone is true when it can be anybody, such as with a list that left a project.
 	Everyone bool
+	// Families are sign-ins that are gone, with their open answers.
+	Families []string
 }
 
 // Rights tells of lost rights, whatever made the change.

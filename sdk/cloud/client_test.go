@@ -730,7 +730,7 @@ func TestEveryMethodNotesItsSignInFirst(t *testing.T) {
 	seen := 0
 	for _, file := range []protoreflect.FileDescriptor{
 		cloudv1beta1.File_herdsman_cloud_v1beta1_session_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto,
-		cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_usage_proto,
+		cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_usage_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_mcp_proto,
 	} {
 		service := file.Services().Get(0)
 		for i := range service.Methods().Len() {
@@ -786,7 +786,7 @@ func TestEveryMethodNotesItsSignInFirst(t *testing.T) {
 		services += file.Services().Len()
 		return true
 	})
-	if services != 5 || seen < 20 {
+	if services != 6 || seen < 20 {
 		t.Errorf("%d methods of %d services", seen, services)
 	}
 	in(t, func(w *world) {

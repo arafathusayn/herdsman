@@ -109,7 +109,8 @@ const (
 	qPersonByID       = qPerson + `WHERE p.id = ?`
 	qPersonByIdentity = qPerson + `WHERE p.issuer = ? AND p.subject = ?`
 
-	qFamily     = `SELECT id, person, computer, client, nonce, issued_at, mark_at, saved_at, epoch FROM family WHERE id = ?`
+	qFamily     = `SELECT id, person, computer, client, nonce, issued_at, mark_at, saved_at, epoch, resource FROM family `
+	qFamilyByID = qFamily + `WHERE id = ?`
 	qCredential = `SELECT family, kind, expires_at, used FROM credential WHERE digest = ?`
 
 	// An account that was made anew has the same email and another subject. The one that was
@@ -132,12 +133,16 @@ const (
 	qUnblock       = `DELETE FROM blocked WHERE issuer = ? AND subject = ?`
 	qSetFirstAdmin = `INSERT INTO first_admin(one, person) VALUES (1, ?)`
 
-	qSaveFamily = `INSERT INTO family(id, person, computer, client, nonce, issued_at, mark_at, saved_at, epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	qSaveFamily = `INSERT INTO family(id, person, computer, client, nonce, issued_at, mark_at, saved_at, epoch, resource) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET issued_at = excluded.issued_at, mark_at = excluded.mark_at, saved_at = excluded.saved_at`
 	qSaveCredential = `INSERT INTO credential(digest, family, person, kind, expires_at, used) SELECT ?, id, person, ?, ?, ? FROM family WHERE id = ?
 		ON CONFLICT(digest) DO UPDATE SET expires_at = excluded.expires_at, used = excluded.used`
 	qEndFamily   = `DELETE FROM family WHERE id = ?`
 	qEndFamilies = `DELETE FROM family WHERE person = ?`
+	qToolsOf     = `SELECT id FROM family WHERE client = ? AND resource <> ''`
+
+	qWaitingCodes = `SELECT COUNT(*) FROM credential c JOIN family f ON f.id = c.family WHERE c.person = ? AND c.kind = 'mcp_code' AND c.used = 0
+		AND c.expires_at > ? AND f.epoch = (SELECT epoch FROM installation WHERE one = 1)`
 
 	qSpend             = `INSERT OR IGNORE INTO challenge(digest, until_at) VALUES (?, ?)`
 	qForgetFamilies    = `DELETE FROM family WHERE mark_at <= ?`
@@ -198,13 +203,21 @@ func personOf(r sqlitefile.Row) people.Person {
 
 // Family implements people.View.
 func (v View) Family(id string) (f people.Family, ok bool, err error) {
-	ok, err = v.one(qFamily, []any{id}, func(r sqlitefile.Row) {
-		f = people.Family{
-			ID: r.Text(0), Person: r.Text(1), Computer: r.Text(2), Client: r.Text(3), Nonce: r.Text(4),
-			Issued: timeOf(r, 5), Mark: timeOf(r, 6), Saved: timeOf(r, 7), Epoch: r.Text(8),
-		}
-	})
+	ok, err = v.one(qFamilyByID, []any{id}, func(r sqlitefile.Row) { f = familyOf(r) })
 	return f, ok, err
+}
+
+func familyOf(r sqlitefile.Row) people.Family {
+	return people.Family{
+		ID: r.Text(0), Person: r.Text(1), Computer: r.Text(2), Client: r.Text(3), Nonce: r.Text(4),
+		Issued: timeOf(r, 5), Mark: timeOf(r, 6), Saved: timeOf(r, 7), Epoch: r.Text(8), Resource: r.Text(9),
+	}
+}
+
+// WaitingCodes implements people.View.
+func (v View) WaitingCodes(person string, now time.Time) (n int, err error) {
+	_, err = v.one(qWaitingCodes, []any{person, now.UnixMilli()}, func(r sqlitefile.Row) { n = int(r.Int64(0)) })
+	return n, err
 }
 
 // Credential implements people.View.
@@ -282,7 +295,7 @@ func (t peopleTx) SavePerson(p people.Person) error {
 
 // SaveFamily implements people.Tx. Whose it is and on which computer never changes.
 func (t peopleTx) SaveFamily(f people.Family) error {
-	return t.run(qSaveFamily, f.ID, f.Person, f.Computer, f.Client, f.Nonce, f.Issued.UnixMilli(), f.Mark.UnixMilli(), f.Saved.UnixMilli(), f.Epoch)
+	return t.run(qSaveFamily, f.ID, f.Person, f.Computer, f.Client, f.Nonce, f.Issued.UnixMilli(), f.Mark.UnixMilli(), f.Saved.UnixMilli(), f.Epoch, f.Resource)
 }
 
 // SaveCredential implements people.Tx.
@@ -299,6 +312,21 @@ func (t peopleTx) EndFamily(id string) error { return t.run(qEndFamily, id) }
 
 // EndFamilies implements people.Tx.
 func (t peopleTx) EndFamilies(person string) error { return t.run(qEndFamilies, person) }
+
+// EndTools implements people.Tx.
+func (t peopleTx) EndTools(client string) error {
+	var gone []string
+	if err := t.c.Query(qToolsOf, []any{client}, func(r sqlitefile.Row) error { gone = append(gone, r.Text(0)); return nil }); err != nil {
+		return err
+	}
+	t.loss.Families = append(t.loss.Families, gone...)
+	for _, id := range gone {
+		if err := t.EndFamily(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Spend implements people.Tx.
 func (t peopleTx) Spend(challenge people.Digest, until time.Time) (bool, error) {

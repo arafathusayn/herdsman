@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/clients"
 	"github.com/arafathusayn/herdsman/internal/cloud/decision"
 	"github.com/arafathusayn/herdsman/internal/cloud/directory"
 	"github.com/arafathusayn/herdsman/internal/cloud/figures"
@@ -65,7 +66,7 @@ func (o Options) failure(err error) error {
 		return cloud.Failure(cloud.NotRemoved, "the person has to be removed first", nil)
 	case errors.Is(err, people.ErrOtherOrder):
 		return cloud.Failure(cloud.OperationReused, "this operation_id came with another request", nil)
-	case errors.Is(err, projects.ErrExists):
+	case errors.Is(err, projects.ErrExists), errors.Is(err, clients.ErrExists):
 		return cloud.Failure(cloud.Exists, "it exists already", nil)
 	case errors.Is(err, projects.ErrStillAdmin):
 		return cloud.Failure(cloud.StillAdmin, "the Project Admin has to be dismissed first", nil)

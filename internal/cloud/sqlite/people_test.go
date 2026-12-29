@@ -1352,7 +1352,7 @@ func TestEveryQuestionHasAnIndex(t *testing.T) {
 	site.reopen()
 	queries := map[string]string{
 		"qInstallation": qInstallation, "qPersonByID": qPersonByID, "qPersonByIdentity": qPersonByIdentity, "qHasLink": qHasLink, "qOtherActive": qOtherActive,
-		"qFamily": qFamily, "qCredential": qCredential, "qAddNode": qAddNode, "qSavePerson": qSavePerson, "qUnblock": qUnblock,
+		"qFamilyByID": qFamilyByID, "qToolsOf": qToolsOf, "qWaitingCodes": qWaitingCodes, "qCredential": qCredential, "qAddNode": qAddNode, "qSavePerson": qSavePerson, "qUnblock": qUnblock,
 		"qSetFirstAdmin": qSetFirstAdmin, "qSaveFamily": qSaveFamily, "qSaveCredential": qSaveCredential, "qEndFamily": qEndFamily,
 		"qEndFamilies": qEndFamilies, "qSpend": qSpend, "qForgetFamilies": qForgetFamilies, "qForgetCredentials": qForgetCredentials,
 		"qForgetChallenges": qForgetChallenges, "qActiveAdmin": qActiveAdmin, "qAnyAdmin": qAnyAdmin,
@@ -1360,11 +1360,11 @@ func TestEveryQuestionHasAnIndex(t *testing.T) {
 	source, err := os.ReadFile("people.go")
 	must(t, err)
 	for _, m := range regexp.MustCompile(`(?m)^\t(q[A-Z]\w*) +=`).FindAllStringSubmatch(string(source), -1) {
-		if _, ok := queries[m[1]]; !ok && m[1] != "qPerson" {
+		if _, ok := queries[m[1]]; !ok && m[1] != "qPerson" && m[1] != "qFamily" {
 			t.Errorf("%s is not checked", m[1])
 		}
 	}
-	queries["qActions"] = qActions
+	queries["qActions"], queries["qGrants"] = qActions, qGrants
 	queries["cascade"] = "DELETE FROM credential WHERE family = ? AND person = ?"
 	for _, table := range register {
 		if table.person != "" {

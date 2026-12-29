@@ -14,8 +14,9 @@ import (
 // Services is what a signed-in person can ask of their Cloud. The sign-in itself is not in
 // it, and nothing here gives a token.
 type Services struct {
-	People   cloudv1beta1.PeopleService
-	Projects cloudv1beta1.ProjectService
+	People     cloudv1beta1.PeopleService
+	Projects   cloudv1beta1.ProjectService
+	McpClients cloudv1beta1.McpClientService
 }
 
 // Ask sends one call to the Cloud as whoever is signed in at this moment. of picks the
@@ -55,7 +56,7 @@ func Ask[Service, Req, Res any](ctx context.Context, l *Link, name string, of fu
 		return none, "", rpc.Errorf(rpc.FailedPrecondition, "a change has to name the sign-in that it is for; read something first")
 	}
 	defer context.AfterFunc(lg.ctx, cancel)()
-	res, err = call(of(Services{People: lg.client.People, Projects: lg.client.Projects}), ctx, req)
+	res, err = call(of(Services{People: lg.client.People, Projects: lg.client.Projects, McpClients: lg.client.McpClients}), ctx, req)
 	const ended = "the sign-in that this was asked with has ended"
 	switch counts := l.counts(lg); {
 	case order && err != nil && !errors.Is(err, cloud.ErrMayBeDone) && cloud.CodeOf(err) == "" && !isUnimplemented(err):

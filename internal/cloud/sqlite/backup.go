@@ -137,10 +137,15 @@ func withoutSecrets(ctx context.Context, from, to string, o Options) error {
 	if err := errors.Join(err, c.Close()); err != nil {
 		return err
 	}
+	// An older database was brought up to date, which leaves a copy from before. It goes first,
+	// because the room was counted for two files and not for three.
+	if err := sqlitefile.DropBackups(from, *o.schema); err != nil {
+		return err
+	}
 	if err := sqlitefile.Copy(ctx, from, *o.schema, to); err != nil {
 		return err
 	}
-	return errors.Join(removeDatabase(from), sqlitefile.DropBackups(from, *o.schema))
+	return removeDatabase(from)
 }
 
 func removeDatabase(path string) (err error) {

@@ -49,6 +49,12 @@ These are the rules for Herdsman Cloud. No released command serves them. [More a
 | `connection.make` | write | – | – | – | yes | command | – |
 | `connection.remove` | write | yes | – | – | yes | command, web | – |
 | `access_key.read` | read | – | – | – | – | – | – |
+| `mcp_client.read` | read | yes | – | – | – | command, web | – |
+| `mcp_client.add` | write | yes | – | – | – | command, web | yes |
+| `mcp_client.remove` | write | yes | – | – | – | command, web | yes |
+| `mcp_grant.make` | write | – | – | – | yes | web | – |
+| `mcp_grant.read` | read | – | – | – | yes | command, web | – |
+| `mcp_grant.end` | write | – | – | – | yes | command, web | – |
 | `rights.read` | read | yes | – | – | yes | command, web | – |
 | `rights.explain` | read | yes | – | – | – | command, web | – |
 | `platform_admin.grant` | rights | yes | – | – | – | command, web | yes |

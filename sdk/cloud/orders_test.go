@@ -22,10 +22,10 @@ import (
 // request that names something and a whole answer. A new one is among them by itself.
 func allOrders(t *testing.T, f func(t *testing.T, name string, call func(*world) error, whole proto.Message)) {
 	seen := 0
-	for _, file := range []protoreflect.FileDescriptor{cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto} {
+	for _, file := range []protoreflect.FileDescriptor{cloudv1beta1.File_herdsman_cloud_v1beta1_people_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_projects_proto, cloudv1beta1.File_herdsman_cloud_v1beta1_mcp_proto} {
 		service := file.Services().Get(0)
 		field := strings.TrimSuffix(string(service.Name()), "Service")
-		field = map[string]string{"People": "People", "Project": "Projects"}[field]
+		field = map[string]string{"People": "People", "Project": "Projects", "McpClient": "McpClients"}[field]
 		for i := range service.Methods().Len() {
 			method := service.Methods().Get(i)
 			if method.Input().Fields().ByName("operation_id") == nil {
@@ -265,6 +265,23 @@ func TestAnOrderNeedsAWholeAnswer(t *testing.T) {
 			w.Errorf("another repository: %v", err)
 		}
 	})
+	const a, b = "https://a.example/", "https://b.example/"
+	for name, c := range map[string]struct {
+		got  []string
+		want bool
+	}{
+		"in the order of the Cloud": {[]string{a, b}, true}, "none": {nil, false}, "one": {[]string{a}, false}, "another": {[]string{a, "https://c.example/"}, false},
+		"one more": {[]string{a, b, b}, false}, "one twice": {[]string{a, a}, false},
+	} {
+		in(t, func(w *world) {
+			w.instead = map[string]proto.Message{"AddMcpClient": &cloudv1beta1.AddMcpClientResponse{Client: &cloudv1beta1.McpClient{Id: "c", Name: "n", RedirectUris: c.got}, Change: &cloudv1beta1.Change{}}}
+			asked := []string{b, a}
+			res, err := w.client.McpClients.AddMcpClient(w.Context(), &cloudv1beta1.AddMcpClientRequest{OperationId: "op_1", Name: "n", RedirectUris: asked})
+			if (err == nil) != c.want || !c.want && (!errors.Is(err, ErrMayBeDone) || res != nil) || asked[0] != b {
+				w.Errorf("a tool with the addresses %s: %v", name, err)
+			}
+		})
+	}
 }
 
 // The answer breaks off after its first line, so the transport has succeeded already.

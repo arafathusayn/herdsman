@@ -272,6 +272,14 @@ func ConnectionResource(g Graph, person, account string) (Resource, error) {
 	return Resource{Type: Connection, ID: account, Owner: Known(person), Link: link}, err
 }
 
+// MCPClientResource is an AI tool that may ask people for access, or is to.
+func MCPClientResource(id string) Resource { return Resource{Type: MCPClient, ID: id} }
+
+// MCPGrantResource is that this person let an AI tool read for them, or is asked to.
+func MCPGrantResource(id, person string) Resource {
+	return Resource{Type: MCPGrant, ID: id, Owner: Known(person)}
+}
+
 // RightsResource is that a person is a Platform Admin, or is to be.
 func RightsResource(g Graph, person string) (Resource, error) {
 	link, err := linkOf(g, ontology.Link{Kind: ontology.PlatformAdmin, From: person})

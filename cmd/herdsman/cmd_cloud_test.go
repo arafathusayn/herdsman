@@ -101,6 +101,10 @@ func TestTheRoutesOfTheCloud(t *testing.T) {
 		call + "UsageService/ListPeopleUsage":    "signed in: usage.read, usage.total",
 		call + "UsageService/ListProjectUsage":   "signed in: usage.read, usage.total",
 		call + "UsageService/SendProjectRecords": "signed in: usage.send",
+
+		call + "McpClientService/ListMcpClients":  "signed in: mcp_client.read",
+		call + "McpClientService/AddMcpClient":    "signed in: mcp_client.add",
+		call + "McpClientService/RemoveMcpClient": "signed in: mcp_client.remove",
 	}
 	if got := rules(nil); !maps.Equal(got, want) {
 		t.Errorf("the routes are %v, want %v", got, want)

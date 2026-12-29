@@ -199,10 +199,15 @@ func (d *Desk[V]) within(v V, session access.Session, n *notes, fn func(*access.
 
 // channelOf goes by what the store says about the sign-in, and never by the request.
 func channelOf(s people.Session) access.Channel {
-	if s.Browser {
+	switch s.Kind {
+	case people.Access:
+		return access.Command
+	case people.Browser:
 		return access.Web
+	case people.MCPAccess:
+		return access.MCP
 	}
-	return access.Command
+	return "" // The table has no such way, so it allows nothing.
 }
 
 // recorded puts the decisions into the audit. When the sign-in has ended in the meantime,

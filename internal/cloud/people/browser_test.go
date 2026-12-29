@@ -245,10 +245,10 @@ func TestTheSessionSaysThatItIsInABrowser(t *testing.T) {
 		w.OK(w.Fixture.Store.Read(ctx, func(_ context.Context, v people.View) (err error) { out, err = w.Session(v, who); return err }))
 		return out
 	}
-	if s := session(whoInBrowser(w, got)); !s.Browser || !s.Ends.Equal(got.Ends) {
+	if s := session(whoInBrowser(w, got)); s.Kind != people.Browser || !s.Ends.Equal(got.Ends) {
 		t.Errorf("%+v", s)
 	}
-	if s := session(w.Who(w.SignIn("ann"))); s.Browser {
+	if s := session(w.Who(w.SignIn("ann"))); s.Kind != people.Access {
 		t.Errorf("%+v", s)
 	}
 }

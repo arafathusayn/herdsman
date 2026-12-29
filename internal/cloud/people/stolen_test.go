@@ -410,3 +410,62 @@ func TestTheStopTriesEveryStolenSignIn(t *testing.T) {
 		t.Errorf("%d stolen sign-ins are left, and only one could not be ended", left)
 	}
 }
+
+// What holds for the renewal token of a computer holds for both things of a tool that count
+// once.
+func TestAStolenToolCountsForNothingUntilTheStoreCanEndIt(t *testing.T) {
+	for name, again := range map[string]func(w *peopletest.World, code string, first people.Tokens) error{
+		"its code": func(w *peopletest.World, code string, _ people.Tokens) error { return second(redeem(w, code)) },
+		"its renewal token": func(w *peopletest.World, _ string, first people.Tokens) error {
+			return second(w.RenewMCP(t.Context(), first.Renewal, "another", ""))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w, _ := world(t)
+				code, other := w.Agree(w.InBrowser("ann")), w.LetIn("ann")
+				first, err := redeem(w, code.Secret)
+				w.OK(err)
+				next, err := w.RenewMCP(t.Context(), first.Renewal, "tool-1", peopletest.Tool.Resource)
+				w.OK(err)
+				working, broken := w.Fixture, w.Fixture
+				store := &stuck{Store: working.Store}
+				broken.Store = store
+				w.Restart(broken)
+				stream, done, err := w.Follow(t.Context(), w.WhoOf(next))
+				w.OK(err)
+				defer done()
+				if err := again(w, code.Secret, first); !errors.Is(err, people.ErrUnavailable) {
+					t.Error("whoever came with it hears", err)
+				}
+				gone := func(when string) {
+					t.Helper()
+					_, err := w.AuthenticateMCP(t.Context(), next.Access, peopletest.Tool.Resource)
+					_, err2 := w.RenewMCP(t.Context(), next.Renewal, "tool-1", peopletest.Tool.Resource)
+					if people.ReasonOf(err) != people.NoToken || people.ReasonOf(err2) != people.NoToken {
+						t.Errorf("%s: %v, %v", when, err, err2)
+					}
+				}
+				if gone("at once"); stream.Err() == nil {
+					t.Error("the open answer goes on")
+				}
+				w.WhoOf(other)
+				// Without a try that works, the end of the program says so.
+				if err := w.Close(); !errors.Is(err, people.ErrUnended) {
+					t.Error("the server stops with", err)
+				}
+				w.Restart(working)
+				w.WhoOf(next) // That is the limit: the store never heard of it.
+				w.Restart(broken)
+				if err := again(w, code.Secret, first); !errors.Is(err, people.ErrUnavailable) {
+					t.Error(err)
+				}
+				store.free = true
+				w.Clock.Add(time.Second)
+				w.Restart(working)
+				gone("after a try that worked, and a restart")
+				w.WhoOf(other)
+			})
+		})
+	}
+}

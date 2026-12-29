@@ -83,6 +83,7 @@ func TestEveryRouteIsHeldAgainstTheTable(t *testing.T) {
 		tested = append(tested, "ProjectService/"+method)
 	}
 	tested = append(tested, "UsageService/ListPeopleUsage", "UsageService/ListProjectUsage", "UsageService/SendProjectRecords")
+	tested = append(tested, "McpClientService/ListMcpClients", "McpClientService/AddMcpClient", "McpClientService/RemoveMcpClient")
 	tested = append(tested, open...)
 	want := map[string]string{}
 	for _, name := range tested {

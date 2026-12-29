@@ -32,6 +32,7 @@ type cloudThing struct {
 }
 
 var cloudThings = map[string]cloudThing{
+	"ai-tools":     {cloudAIToolsHelp, written(runCloudAITools)},
 	"people":       {cloudPeopleHelp, written(runCloudPeople)},
 	"projects":     {cloudProjectsHelp, written(runCloudProjects)},
 	"members":      {cloudMembersHelp, written(runCloudMembers)},

@@ -256,6 +256,24 @@ Copy the whole line and run it. The Cloud does an order once, however often it c
 
 The answer then says what the Cloud recorded. That can be from the first time, so look at the list to see how it is now.
 
+## Register AI tools
+
+This prepares something that comes later. No AI tool can sign in to a Cloud yet, and nothing reads there because of what you register.
+
+A tool can only ask people for access when an admin of the Cloud registered it. That needs a name, which people see when the tool asks them, and the address where a browser goes back to the tool. The maker of the tool names that address:
+
+```sh
+herdsman cloud ai-tools add "Notes" --redirect http://127.0.0.1/callback
+```
+
+The command prints the client id that the tool needs. There is no secret. `herdsman cloud ai-tools` lists what is registered. `herdsman cloud ai-tools remove "Notes"` ends the tool for everybody.
+
+An address starts with `https://`, with `http://127.0.0.1/`, where any port is good, or with `http://localhost:<port>/`, where only that port is. After `https://` comes a name in small letters or an IPv4 address, and no IPv6 address. The whole address has at most 500 bytes. The Cloud compares every letter of it.
+
+When the disk of the Cloud is full, it gives no list. Then remove a tool by its exact id: `herdsman cloud ai-tools remove id:<id>`.
+
+After you restore a copy of the Cloud, a tool can be there without a name. Nobody can use it then. Remove it by its id and add it again.
+
 ## Usage reports
 
 herdsman 1.0.0-rc.1 and later can send its reports to the Cloud. The address of the reports is the address of the Cloud, without a path. The client ID and the domain are the ones that you gave to `init`.
@@ -311,7 +329,7 @@ herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
 
 4. **Name the new folder in both places:** in the service that runs `herdsman cloud serve`, and in the job that runs `herdsman cloud backup`. Each needs `--folder cloud-new` now, and keeps its other options. A job with the old folder would go on without an error and save nothing that is new.
 5. Start the server. **It has to say `IT IS CLOSED after a restore`.** If it does not, it runs on another folder: stop it. While the Cloud is closed, only this admin can sign in, at a terminal or with a browser. Everybody else is refused, and the computers keep their usage reports and send them later. A computer keeps at most 10,000 for each address, so do not leave the Cloud closed for days.
-6. **Repeat what was changed after the backup.** The restore prints from when on. Write that date down, with what is still to do: a backup that is made while the Cloud is closed has a later date and misses the same. **Whoever was removed later is back,** and can sign in as soon as the Cloud is open. Whoever was purged later is back with their email and usage. Roles are as they were. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people` and each project.
+6. **Repeat what was changed after the backup.** The restore prints from when on. Write that date down, with what is still to do: a backup that is made while the Cloud is closed has a later date and misses the same. **Whoever was removed later is back,** and can sign in as soon as the Cloud is open. Whoever was purged later is back with their email and usage. Roles are as they were, and AI tools that were removed later are registered again. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people`, `herdsman cloud ai-tools` and each project.
 7. Stop the server, open the Cloud, and start the server again. Then everybody can sign in, and has to do so again:
 
    ```sh

@@ -47,6 +47,8 @@ type Client struct {
 	People    cloudv1beta1.PeopleService
 	Projects  cloudv1beta1.ProjectService
 	Usage     cloudv1beta1.UsageService
+	// McpClients are the AI tools that an admin registers.
+	McpClients cloudv1beta1.McpClientService
 
 	address string
 	open    cloudv1beta1.SessionService // without an access token
@@ -82,15 +84,16 @@ func New(options Options) (*Client, error) {
 	// The generated clients encode a request before the signer sees it, so what the exported
 	// services do first is to note whose call it is.
 	return &Client{
-		Discovery: cloudv1beta1.NewDiscoveryServiceClient(open, address),
-		People:    &people{cloudv1beta1.NewPeopleServiceClient(signed, address), keep},
-		Projects:  &projects{cloudv1beta1.NewProjectServiceClient(signed, address), keep},
-		Usage:     &usage{cloudv1beta1.NewUsageServiceClient(signed, address), keep},
-		address:   address,
-		open:      session,
-		me:        cloudv1beta1.NewSessionServiceClient(signed, address),
-		signed:    signed,
-		keeper:    keep,
+		Discovery:  cloudv1beta1.NewDiscoveryServiceClient(open, address),
+		People:     &people{cloudv1beta1.NewPeopleServiceClient(signed, address), keep},
+		Projects:   &projects{cloudv1beta1.NewProjectServiceClient(signed, address), keep},
+		Usage:      &usage{cloudv1beta1.NewUsageServiceClient(signed, address), keep},
+		McpClients: &mcpClients{cloudv1beta1.NewMcpClientServiceClient(signed, address), keep},
+		address:    address,
+		open:       session,
+		me:         cloudv1beta1.NewSessionServiceClient(signed, address),
+		signed:     signed,
+		keeper:     keep,
 	}, nil
 }
 

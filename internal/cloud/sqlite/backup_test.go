@@ -20,6 +20,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
+	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
@@ -56,7 +57,7 @@ func TestWhatABackupHas(t *testing.T) {
 	want := map[string]bool{
 		"meta": true, "installation": true, "node": true, "link": true, "audit": true, "receipt": true, "operation": true,
 		"blocked": true, "mark": true, "person": true, "first_admin": true, "usage_report": true, "usage_seen": true, "usage_entry": true,
-		"project_name": true, "repository_address": true, "usage_room": true, "clock_run": true,
+		"project_name": true, "repository_address": true, "mcp_client": true, "mcp_redirect": true, "usage_room": true, "clock_run": true,
 		"family": false, "credential": false, "challenge": false, // sign-ins
 	}
 	got := map[string]bool{}
@@ -150,6 +151,61 @@ func TestARestoreEndsEverySignIn(t *testing.T) {
 	// She was removed behind the backup. So she is back, and the command says that this can be.
 	if got := w.Who(w.SignIn("ann")).Person(); got != annID {
 		t.Errorf("ann is %s, and was %s", got, annID)
+	}
+}
+
+// A backup has the registered tools and none of their codes and tokens. The restored Cloud is
+// closed, and only the tools of the named admin can come in anew.
+func TestARestoreEndsEveryToolAndLetsOnlyTheAdminsIn(t *testing.T) {
+	b, ctx := openToolbox(t, newOffice(t)), t.Context()
+	tool := b.register(t, "One")
+	first := func(b *toolbox) people.Subject {
+		t.Helper()
+		v := b.Visit("first")
+		v.Proof.Email = peopletest.FirstEmail
+		session, err := b.FinishBrowser(ctx, v.Secret, v.Back)
+		must(t, err)
+		who, err := b.AuthenticateBrowser(ctx, session.Secret)
+		must(t, err)
+		return who
+	}
+	anns, waits := b.letIn(t, "ann", tool), b.agree(t, "ann", tool)
+	firsts, err := b.grants.Agree(ctx, first(b), tool, challenge)
+	must(t, err)
+	site, err := b.s.Status(ctx)
+	must(t, err)
+	made := copyOf(t, b.path, officeOptions(b.Clock))
+	must(t, b.s.Close())
+	path := t.TempDir()
+	_, err = Restore(ctx, path, site.Installation, bytes.NewReader(made), officeOptions(b.Clock))
+	must(t, err)
+
+	o := openOffice(t, path)
+	o.Clock.Add(2 * people.Tolerance) // The epoch is of the restore, and proofs have to be newer.
+	options := o.World.Options()
+	options.OnlyPerson, options.Rights = b.admin.Person(), o.s
+	o.Service, err = people.New(options)
+	must(t, err)
+	b = openToolbox(t, o)
+	for name, err := range map[string]error{
+		"access":          second(o.AuthenticateMCP(ctx, anns.Access, tool.Resource)),
+		"renewal":         second(o.RenewMCP(ctx, anns.Renewal, tool.Client, tool.Resource)),
+		"code":            second(o.Redeem(ctx, waits.Secret, tool, peopletest.Verifier)),
+		"the admin's own": second(o.Redeem(ctx, firsts.Secret, tool, peopletest.Verifier)),
+	} {
+		if !errors.Is(err, people.ErrNotSignedIn) && !errors.Is(err, people.ErrProofRefused) {
+			t.Errorf("from before the restore: %s: %v", name, err)
+		}
+	}
+	v := b.Visit("ann")
+	_, err = b.FinishBrowser(ctx, v.Secret, v.Back)
+	b.Refused(err, people.Closed)
+	code, err := b.grants.Agree(ctx, first(b), tool, challenge) // The tool itself is in the backup.
+	must(t, err)
+	got, err := b.Redeem(ctx, code.Secret, tool, peopletest.Verifier)
+	must(t, err)
+	if who := b.WhoOf(got); who.Person() != b.admin.Person() {
+		t.Errorf("%s reads", who.Person())
 	}
 }
 
@@ -378,6 +434,40 @@ func TestARestoreTakesSecretsOutToo(t *testing.T) {
 	// It works like any other.
 	do(t, r, "link.end", 60, "kind", "member_of", "from", "ada", "to", "orchard")
 	must(t, r.Write(t.Context(), func(tx Tx) error { return tx.AddNode(graph.Node{ID: "newer", Kind: "project"}) }))
+}
+
+// The room on the disk is counted for two files. A backup of an older version is brought up to
+// date first, which makes a third one; that has to be gone before the new file is written.
+func TestARestoreOfAnOlderBackupNeedsNoMoreRoom(t *testing.T) {
+	old := options(t)
+	old.schema, old.tables = withFiles(t, ""), register
+	path := t.TempDir()
+	_, err := Init(t.Context(), path, old)
+	must(t, err)
+	made := copyOf(t, path, old)
+
+	dir := private(t)
+	from, to := filepath.Join(dir, "all.db"), filepath.Join(dir, "cloud.db")
+	must(t, os.WriteFile(from, made, 0o600))
+	// This stops it where it would begin to write the new file.
+	must(t, os.WriteFile(to, nil, 0o600))
+	o, err := options(t).withDefaults()
+	must(t, err)
+	if err := withoutSecrets(t.Context(), from, to, o); !errors.Is(err, fs.ErrExist) {
+		t.Fatal("it did not stop at the new file:", err)
+	}
+	c, err := sqlitefile.Open(from, sqlitefile.Reader, *o.schema)
+	if err != nil {
+		t.Fatal("the backup was not brought up to date before:", err)
+	}
+	must(t, c.Close())
+	files, err := os.ReadDir(dir)
+	must(t, err)
+	for _, f := range files {
+		if sqlitefile.IsBackup(f.Name()) {
+			t.Error(f.Name(), "is still there and takes room")
+		}
+	}
 }
 
 // Only the main file is taken, so all has to be in it, and a copy that somebody has open is

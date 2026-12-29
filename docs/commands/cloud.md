@@ -47,6 +47,53 @@ exit codes:
   1  it did not work; the message says why. For whoami: nobody is signed in
   2  bad usage
 
+usage: herdsman cloud ai-tools [--json]
+       herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]
+       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
+
+Lists the AI tools that are registered at the Cloud that you are signed in to,
+and registers or removes one (beta). Only an admin of the Cloud may do this. No
+AI tool can sign in to a Cloud yet: this prepares it, and nothing reads there
+because of it.
+
+  (none)  lists the tools with their ids and addresses
+  add     registers a tool. Its id is the client id that you give to the tool.
+          It has no secret
+  remove  ends a tool for everybody, with every access that people gave it. A
+          tool that you add again has a new id, and people have to allow it anew.
+          id:<id> always means that id, and needs no list. So it also works when
+          the disk of the Cloud is full
+
+A name has at most 100 bytes and no space at its ends. People see it when the
+tool asks them, and no two tools can have the same.
+
+  --redirect <address>
+      where a browser goes back to the tool, as the maker of the tool names it.
+      Give it once for each address, up to 10 times. It is one of these:
+        https://<host>/<path>
+        http://127.0.0.1/<path>          any port is good then
+        http://localhost:<port>/<path>   only this port
+      <host> is a name in small letters or an IPv4 address, and can have a port.
+      IPv6 addresses are not taken. The address has at most 500 bytes and a path,
+      and no user name and no part after #. The Cloud compares every letter of it
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+
 usage: herdsman cloud members --project <name|id> [--json]
        herdsman cloud members add <email|id> --project <name|id> [--operation <order>] [--json]
        herdsman cloud members remove <email|id> --project <name|id> [--operation <order>] [--json]
@@ -195,6 +242,57 @@ git@host:path. The Cloud gets only the host and the path, and no name, password
 or port. Write out a short name from your ssh settings as the host that it stands
 for. remove also takes the address or the id from the list, and id:<id> always
 means that id.
+
+  --operation <order>
+      sends an earlier order again. The Cloud does an order once, however often
+      it comes. When no answer came, the message has the whole command. The
+      order is <id>@<owner>: copy all of it, from there or from "operation" in
+      the JSON. Then it is refused for another person, computer or Cloud. An id
+      alone, also "operation_id" in the JSON, is for the person, the computer
+      and the Cloud of now, and when one of them has changed since, it can be
+      done anew
+  --json
+      prints the result as one JSON object. "repeated" in it says only that
+      --operation was given, which can also be for the first time
+
+exit codes:
+  0  done
+  1  it did not work; the message says why
+  2  bad usage
+```
+
+## herdsman cloud ai-tools
+
+```text
+usage: herdsman cloud ai-tools [--json]
+       herdsman cloud ai-tools add <name> --redirect <address> [--redirect <address>]... [--operation <order>] [--json]
+       herdsman cloud ai-tools remove <name|id> [--operation <order>] [--json]
+
+Lists the AI tools that are registered at the Cloud that you are signed in to,
+and registers or removes one (beta). Only an admin of the Cloud may do this. No
+AI tool can sign in to a Cloud yet: this prepares it, and nothing reads there
+because of it.
+
+  (none)  lists the tools with their ids and addresses
+  add     registers a tool. Its id is the client id that you give to the tool.
+          It has no secret
+  remove  ends a tool for everybody, with every access that people gave it. A
+          tool that you add again has a new id, and people have to allow it anew.
+          id:<id> always means that id, and needs no list. So it also works when
+          the disk of the Cloud is full
+
+A name has at most 100 bytes and no space at its ends. People see it when the
+tool asks them, and no two tools can have the same.
+
+  --redirect <address>
+      where a browser goes back to the tool, as the maker of the tool names it.
+      Give it once for each address, up to 10 times. It is one of these:
+        https://<host>/<path>
+        http://127.0.0.1/<path>          any port is good then
+        http://localhost:<port>/<path>   only this port
+      <host> is a name in small letters or an IPv4 address, and can have a port.
+      IPv6 addresses are not taken. The address has at most 500 bytes and a path,
+      and no user name and no part after #. The Cloud compares every letter of it
 
   --operation <order>
       sends an earlier order again. The Cloud does an order once, however often

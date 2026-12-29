@@ -13,6 +13,27 @@ DescribeResponse
 SignInSettings
   {"issuer":"s1","clientId":"s2","domain":"s3"}
   0a027331120273321a027333
+McpClient
+  {"id":"s1","name":"s2","redirectUris":["s3"]}
+  0a027331120273321a027333
+ListMcpClientsRequest
+  {"pageSize":1,"pageToken":"s2"}
+  080112027332
+ListMcpClientsResponse
+  {"clients":[{"id":"s1","name":"s2","redirectUris":["s3"]}],"nextPageToken":"s2"}
+  0a0c0a027331120273321a02733312027332
+AddMcpClientRequest
+  {"operationId":"s1","name":"s2","redirectUris":["s3"]}
+  0a027331120273321a027333
+AddMcpClientResponse
+  {"client":{"id":"s1","name":"s2","redirectUris":["s3"]},"change":{"safe":true}}
+  0a0c0a027331120273321a02733312020801
+RemoveMcpClientRequest
+  {"operationId":"s1","clientId":"s2"}
+  0a02733112027332
+RemoveMcpClientResponse
+  {"change":{"safe":true}}
+  0a020801
 ListPeopleRequest
   {"pageSize":1,"pageToken":"s2"}
   080112027332

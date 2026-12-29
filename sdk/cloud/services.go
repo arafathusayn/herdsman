@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"slices"
 
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -99,6 +100,31 @@ func (s *projects) RemoveRepository(ctx context.Context, req *cloudv1beta1.Remov
 
 func (s *projects) ListMyRepositories(ctx context.Context, req *cloudv1beta1.ListMyRepositoriesRequest) (*cloudv1beta1.ListMyRepositoriesResponse, error) {
 	return checked(s.enter(ctx), s.next.ListMyRepositories, req)
+}
+
+type mcpClients struct {
+	next cloudv1beta1.McpClientService
+	*keeper
+}
+
+func (s *mcpClients) ListMcpClients(ctx context.Context, req *cloudv1beta1.ListMcpClientsRequest) (*cloudv1beta1.ListMcpClientsResponse, error) {
+	return checked(s.enter(ctx), s.next.ListMcpClients, req)
+}
+
+func (s *mcpClients) AddMcpClient(ctx context.Context, req *cloudv1beta1.AddMcpClientRequest) (*cloudv1beta1.AddMcpClientResponse, error) {
+	res, err := checked(s.enter(ctx), s.next.AddMcpClient, req)
+	if err == nil && !slices.Equal(sorted(res.GetClient().GetRedirectUris()), sorted(req.GetRedirectUris())) {
+		return nil, unsure(true, errAnswer)
+	}
+	return res, err
+}
+
+func sorted(all []string) []string {
+	return slices.Sorted(slices.Values(all))
+}
+
+func (s *mcpClients) RemoveMcpClient(ctx context.Context, req *cloudv1beta1.RemoveMcpClientRequest) (*cloudv1beta1.RemoveMcpClientResponse, error) {
+	return checked(s.enter(ctx), s.next.RemoveMcpClient, req)
 }
 
 type usage struct {
