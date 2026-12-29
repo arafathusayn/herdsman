@@ -99,8 +99,8 @@ func TestAListHasPages(t *testing.T) {
 	if _, err = s.page("admin", 3, page.GetNextPageToken()); err != nil {
 		t.Errorf("the removal of somebody else ends the list: %v", err)
 	}
-	s.project("orchard")
-	s.link("member_of", "admin", "orchard")
+	s.project("project_orchard")
+	s.link("member_of", "admin", "project_orchard")
 	_, err = s.page("admin", 3, page.GetNextPageToken())
 	wantCode(t, "a token from before a change of the reader's rights", err, cloud.ListChanged)
 	page, err = s.page("admin", 0, "")

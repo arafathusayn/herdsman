@@ -191,7 +191,7 @@ func (s *site) demote(name string) {
 		noError(s.t, err)
 		return
 	}
-	s.unlink("member_of", name, "orchard")
+	s.unlink("member_of", name, orchard)
 }
 
 // callerOf is known only within the call when that is a sign-in.
@@ -480,8 +480,8 @@ func TestAnAnswerThatIsThrownAwayLeavesNoSession(t *testing.T) {
 			"the handler breaks": {happens: func(*site, func()) { panic("behind the handler") }},
 			"a right is lost": {happens: func(s *site, _ func()) {
 				s.ids["given"] = s.Who(s.given).Person()
-				s.link("member_of", "given", "orchard")
-				s.unlink("member_of", "given", "orchard")
+				s.link("member_of", "given", orchard)
+				s.unlink("member_of", "given", orchard)
 			}},
 		} {
 			run(name+", "+what, func(t *testing.T) {

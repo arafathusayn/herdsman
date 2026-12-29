@@ -41,8 +41,8 @@ func (w *slowly) Write(b []byte) (int, error) {
 func TestWhoeverLeavesAProjectIsInNoAnswerUnderWay(t *testing.T) {
 	leaves := map[string]func(*site){
 		"a removal":             func(s *site) { noError(s.t, s.Remove(s.t.Context(), s.ids["target"])) },
-		"the end of a member":   func(s *site) { s.unlink("member_of", "target", "orchard") },
-		"the end of an admin":   func(s *site) { s.unlink("admin_of", "lead", "orchard") },
+		"the end of a member":   func(s *site) { s.unlink("member_of", "target", orchard) },
+		"the end of an admin":   func(s *site) { s.unlink("admin_of", "lead", orchard) },
 		"the end of a platform": func(s *site) { s.demote("admin") },
 	}
 	run, wait := together(t)

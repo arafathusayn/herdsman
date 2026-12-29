@@ -15,7 +15,7 @@ func TestClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := peopletest.NewWorld(t, peopletest.OnMemory(memory.New())).Options()
-	o.Clock = clock
+	o.Time = people.StartTime(clock)
 	s, err := people.New(o)
 	if err != nil {
 		t.Fatal(err)

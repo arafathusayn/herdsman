@@ -33,6 +33,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage/memory"
+	"github.com/arafathusayn/herdsman/internal/cloud/usage/usagetest"
 	local "github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
@@ -167,9 +168,9 @@ func (c *cloud) post(t *testing.T, token string, body []byte) answer {
 	return answer{resp.StatusCode, strings.TrimSpace(string(out)), resp.Header.Get("Retry-After")}
 }
 
-func (c *cloud) ask(t *testing.T) usage.Everybody {
+func (c *cloud) ask(t *testing.T) usagetest.Everybody {
 	t.Helper()
-	got, err := usage.NewReports(c.usage).Ask(t.Context(), usage.Question{May: usage.Filter{All: true}, In: week})
+	got, err := usagetest.AskPeople(t.Context(), usage.NewReports(c.usage), usage.Question{May: usage.Filter{All: true}, In: week})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,6 +422,23 @@ func (s signIn) Token(context.Context, string) (send.Token, error) {
 	return send.Token{Value: s.c.token("ann"), Person: ann}, nil
 }
 
+// Google's clock can be a minute apart from ours, so a token of the first minute could be
+// from before the installation, or from before its restore.
+func TestTheFirstMinuteOfAnInstallation(t *testing.T) {
+	c := newCloud(t)
+	c.Fixture.Restore(c.Clock.Now().Truncate(time.Second))
+	c.Clock.Add(people.Tolerance - c.Clock.Now().Sub(c.Clock.Now().Truncate(time.Second)))
+	first := c.token("ann")
+	c.Clock.Add(time.Second) // Google's times are whole seconds.
+	second := c.token("ann")
+	if got := c.post(t, first, recorded(t, "tokens")); got.status != http.StatusUnauthorized {
+		t.Errorf("a token of the last moment of the minute: %+v", got)
+	}
+	if got := c.post(t, second, recorded(t, "tokens")); got.status != http.StatusOK {
+		t.Errorf("one from after the minute: %+v", got)
+	}
+}
+
 // The sender of this repository against the route: nothing that is good is lost in any
 // trouble, and when the trouble has passed each report is there once.
 func TestTheSenderLosesNothingInAnyRow(t *testing.T) {
@@ -450,6 +468,7 @@ func TestTheSenderLosesNothingInAnyRow(t *testing.T) {
 		{name: "a proxy without a Cloud behind it", begin: func(_ *cloud, f *front) { f.set("502") }, after: all, rest: time.Second, final: none},
 		{name: "a body that breaks off", begin: func(_ *cloud, f *front) { f.set("half") }, after: all, rest: time.Second, final: none},
 		{name: "no valid token", begin: func(_ *cloud, f *front) { f.set("token") }, after: all, rest: time.Hour, final: none},
+		{name: "the first minute of an installation", begin: func(c *cloud, _ *front) { c.Fixture.Restore(c.Clock.Now()) }, after: all, rest: time.Hour, final: none},
 		{name: "a person who was removed", begin: func(c *cloud, _ *front) { c.removeAnn() }, after: all, rest: time.Hour, final: all, stays: true},
 	} {
 		t.Run(x.name, func(t *testing.T) {
@@ -483,6 +502,7 @@ func TestTheSenderLosesNothingInAnyRow(t *testing.T) {
 			if !x.stays {
 				c.trouble(nil)
 				c.Google.Down(false)
+				c.Clock.Add(people.Tolerance + time.Second)
 				f.set("")
 			}
 			first.end <- time.Now()

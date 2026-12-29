@@ -185,7 +185,7 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 		for _, k := range samples {
 			wants[k.Person+" "+k.ID] = show(k)
 		}
-		spoil := func(k usage.Kept) {
+		spoil := func(k usage.Kept) error {
 			k.Seen[0] = time.Time{}
 			switch f := k.Fact.(type) {
 			case usage.Limit:
@@ -195,6 +195,7 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 			case usage.Tokens:
 				f.Counts[usage.Total], f.Tops[usage.Total] = 1, 1
 			}
+			return nil
 		}
 		_ = s.WriteReports(ctx, func(tx usage.ReportTx) error {
 			for _, k := range samples {
@@ -202,7 +203,7 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 				if err != nil {
 					t.Error(err)
 				}
-				spoil(read)
+				_ = spoil(read)
 			}
 			return errStop
 		})
@@ -246,6 +247,23 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 			t.Errorf("the highest numbers are %v", tops)
 		}
 	})
+	t.Run("answers are those of a judge who keeps everything", func(t *testing.T) { answersAboutPeople(t, fresh) })
+	t.Run("an error of the caller ends the reading", func(t *testing.T) {
+		s := fresh.one(t)
+		put(t, s, samples...)
+		for _, service := range []string{"claude", "codex"} {
+			if _, err := usage.NewReports(s).Keep(ctx, "ann", []usage.Report{{ID: service, Time: Monday, Fact: usage.Tokens{Service: service, Account: usage.Company, Tally: usage.Tally{Counts: usage.Counts{usage.Total: 1}}}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q := usage.Question{May: usage.Filter{All: true}, In: days(0, 9)}
+		endsAtOnce(t, "reports", func(take func() error) error {
+			return s.EachReport(ctx, q, func(usage.Kept) error { return take() })
+		})
+		endsAtOnce(t, "tokens", func(take func() error) error {
+			return s.EachTokens(ctx, q, func(usage.Use) error { return take() })
+		})
+	})
 	t.Run("a question gets its reports and no others", func(t *testing.T) {
 		s := fresh.one(t)
 		put(t, s, samples...)
@@ -254,7 +272,7 @@ func Reports(t *testing.T, fresh Fresh[usage.ReportStore]) {
 				for _, person := range []string{"", "ann", "bob", "' OR 1=1 --"} {
 					q := usage.Question{May: may, In: in, Person: person}
 					var got, want []string
-					if err := s.EachReport(ctx, q, func(k usage.Kept) { got = append(got, show(k)) }); err != nil {
+					if err := s.EachReport(ctx, q, func(k usage.Kept) error { got = append(got, show(k)); return nil }); err != nil {
 						t.Fatal(err)
 					}
 					for _, k := range samples {
@@ -408,13 +426,13 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		s := fresh.one(t)
 		put(t, s, base)
 		want := show(base)
-		spoil := func(e usage.Entry) { e.Counts[usage.Total], e.Tops[usage.Total] = 1, 1 }
+		spoil := func(e usage.Entry) error { e.Counts[usage.Total], e.Tops[usage.Total] = 1, 1; return nil }
 		_ = s.WriteProjects(ctx, func(tx usage.ProjectTx) error {
 			read, _, err := tx.Entry(base.Source, base.Series)
 			if err != nil {
 				t.Error(err)
 			}
-			spoil(read)
+			_ = spoil(read)
 			return errStop
 		})
 		if err := s.EachEntry(ctx, "", usage.Question{May: usage.Filter{All: true}, In: days(0, 9)}, spoil); err != nil {
@@ -443,7 +461,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			}
 			s = reopen()
 		}
-		got, err := begin(t, s, "c", nil).Ask(ctx, "p", usage.Question{May: usage.Filter{All: true}, In: days(0, 1)})
+		got, err := AskWork(ctx, begin(t, s, "c", nil), "p", usage.Question{May: usage.Filter{All: true}, In: days(0, 1)})
 		want := "[{p [{ann [{claude personal map[input:80 output:20 total:100] false}] 0}] [{claude personal map[input:80 output:20 total:100] false}]}]"
 		if err != nil || fmt.Sprint(got) != want {
 			t.Errorf("%v, %v, want %s", got, err, want)
@@ -732,7 +750,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 				t.Errorf("%s: the run is %s, %v", c.name, got.Clock, err)
 			}
 			may := usage.Filter{Projects: map[string]time.Time{"p": term}}
-			if got, err := again.Ask(ctx, "", usage.Question{May: may, In: days(0, 1)}); err != nil || len(got) != 0 {
+			if got, err := AskWork(ctx, again, "", usage.Question{May: may, In: days(0, 1)}); err != nil || len(got) != 0 {
 				t.Errorf("%s: work from before the term is shown: %v, %v", c.name, got, err)
 			}
 		}
@@ -854,7 +872,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 		if got, err := p.Accept(ctx, base.Source, []usage.Record{record}); err != nil || got[0] != usage.Stale {
 			t.Errorf("the work is %v, %v", got, err)
 		}
-		if got, err := p.Ask(ctx, "", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": term}}, In: days(0, 1)}); err != nil || len(got) != 0 {
+		if got, err := AskWork(ctx, p, "", usage.Question{May: usage.Filter{Projects: map[string]time.Time{"p": term}}, In: days(0, 1)}); err != nil || len(got) != 0 {
 			t.Errorf("work from before the term is shown: %v, %v", got, err)
 		}
 	})
@@ -935,6 +953,18 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 			t.Errorf("the entry is %s", show(got))
 		}
 	})
+	t.Run("answers are those of a judge who keeps everything", func(t *testing.T) { answersAboutWork(t, fresh) })
+	t.Run("an error of the caller ends the reading", func(t *testing.T) {
+		s := fresh.one(t)
+		put(t, s, samples...)
+		q := usage.Question{May: usage.Filter{All: true}, In: days(0, 9)}
+		endsAtOnce(t, "entries", func(take func() error) error {
+			return s.EachEntry(ctx, "", q, func(usage.Entry) error { return take() })
+		})
+		endsAtOnce(t, "work", func(take func() error) error {
+			return s.EachWork(ctx, "p", q, func(usage.Use, time.Time) error { return take() })
+		})
+	})
 	t.Run("a question gets its entries and no others", func(t *testing.T) {
 		s := fresh.one(t)
 		put(t, s, samples...)
@@ -947,7 +977,7 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 					for _, project := range []string{"", "p", "q", "none"} {
 						q := usage.Question{May: may, In: in, Person: person}
 						var got, want []string
-						if err := s.EachEntry(ctx, project, q, func(e usage.Entry) { got = append(got, show(e)) }); err != nil {
+						if err := s.EachEntry(ctx, project, q, func(e usage.Entry) error { got = append(got, show(e)); return nil }); err != nil {
 							t.Fatal(err)
 						}
 						for _, e := range samples {
@@ -958,11 +988,47 @@ func Projects(t *testing.T, fresh Fresh[Place]) {
 						if slices.Sort(got); !slices.Equal(got, sorted(want)) {
 							t.Errorf("%q %+v:\n%q\n%q", project, q, got, want)
 						}
+						places := map[usage.Place]bool{}
+						for _, e := range samples {
+							if q.LetsEntry(project, e) {
+								places[usage.Place{Project: e.Project, Person: e.Person}] = true
+							}
+						}
+						for after := (usage.Place{}); ; {
+							next, found, err := s.NextWork(ctx, project, q, after)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if !found {
+								break
+							}
+							if !places[next] {
+								t.Errorf("%q %+v: %v is no place of the answer, or comes twice", project, q, next)
+								break
+							}
+							delete(places, next)
+							after = next
+						}
+						if len(places) != 0 {
+							t.Errorf("%q %+v: nobody names %v", project, q, places)
+						}
 					}
 				}
 			}
 		}
 	})
+}
+
+// endsAtOnce expects the error of take, and no second call after it.
+func endsAtOnce(t *testing.T, what string, each func(take func() error) error) {
+	t.Helper()
+	all, n, enough := 0, 0, errors.New("enough")
+	if err := each(func() error { all++; return nil }); err != nil || all < 2 {
+		t.Fatalf("%d %s, which shows nothing, %v", all, what, err)
+	}
+	if err := each(func() error { n++; return enough }); !errors.Is(err, enough) || n != 1 {
+		t.Errorf("%d of %d %s were read, %v", n, all, what, err)
+	}
 }
 
 func sorted(all []string) []string { slices.Sort(all); return all }

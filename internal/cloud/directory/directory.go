@@ -16,17 +16,14 @@ import (
 
 var (
 	// ErrListChanged says that a list has to start again.
-	ErrListChanged = errors.New("the list has changed since")
+	ErrListChanged = decision.ErrListChanged
 	// ErrLastAdmin refuses what would leave the Cloud without a Platform Admin. Only
 	// somebody who may read that person's rights gets it.
 	ErrLastAdmin = errors.New("the last Platform Admin has to stay")
 )
 
-// FieldError is a request that can never be right, because of this field. It does not
-// repeat what was in it.
-type FieldError struct{ Field string }
-
-func (e FieldError) Error() string { return e.Field + " is not right" }
+// FieldError is a request that can never be right, because of this field.
+type FieldError = decision.FieldError
 
 // Directory is the use cases. It is safe for several requests at once.
 type Directory struct {

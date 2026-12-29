@@ -66,20 +66,32 @@ func logHolds(t *testing.T, path string) bool {
 
 // A reader from before the purge keeps the log. Its end is enough to empty it.
 func TestThePurgedTextGoesWithTheLastOldReader(t *testing.T) {
-	s := team(t)
-	path := string(s.folder)
-	must(t, s.Read(t.Context(), func(v View) error {
-		if _, err := v.Audit(1); err != nil {
-			return err
+	list := func(s *Store, fn func(View) error) error {
+		return s.readOn(t.Context(), s.l, &s.listing, fn)
+	}
+	read := func(s *Store, fn func(View) error) error { return s.Read(t.Context(), fn) }
+	for name, readers := range map[string][2]func(*Store, func(View) error) error{"the list ends last": {list, read}, "the list ends first": {read, list}} {
+		s := team(t)
+		path := string(s.folder)
+		must(t, readers[0](s, func(v View) error {
+			if _, err := v.Audit(1); err != nil {
+				return err
+			}
+			must(t, readers[1](s, func(v View) error {
+				if _, err := v.Audit(1); err != nil {
+					return err
+				}
+				do(t, s, "person.purge", 5, "person", "ada")
+				return nil
+			}))
+			if !logHolds(t, path) {
+				t.Errorf("%s: the reader did not keep the log, so this shows nothing", name)
+			}
+			return nil
+		}))
+		if logHolds(t, path) {
+			t.Errorf("%s: the text stays in the log behind the readers", name)
 		}
-		do(t, s, "person.purge", 5, "person", "ada")
-		if !logHolds(t, path) {
-			t.Error("the reader did not keep the log, so this shows nothing")
-		}
-		return nil
-	}))
-	if logHolds(t, path) {
-		t.Error("the text stays in the log behind the reader")
 	}
 }
 

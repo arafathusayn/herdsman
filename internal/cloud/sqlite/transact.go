@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
@@ -38,8 +39,10 @@ func (s *Store) Close() error {
 		return nil
 	}
 	var errs []error
-	if s.r != nil {
-		errs = append(errs, s.r.Close())
+	for _, r := range []sqlitefile.Conn{s.r, s.l} {
+		if r != nil {
+			errs = append(errs, r.Close())
+		}
 	}
 	if s.w != nil {
 		if s.emptyLog(); s.oldLog.Load() {
@@ -52,14 +55,19 @@ func (s *Store) Close() error {
 
 // Read runs fn in a transaction that sees one state of the data.
 func (s *Store) Read(ctx context.Context, fn func(View) error) error {
+	return s.readOn(ctx, s.r, &s.reading, fn)
+}
+
+// readOn does it on one of the connections, for one caller at a time.
+func (s *Store) readOn(ctx context.Context, on sqlitefile.Conn, one *sync.Mutex, fn func(View) error) error {
 	if err := s.enter(ctx); err != nil {
 		return err
 	}
 	defer s.calls.Done()
 	defer s.readerEnded()
-	s.reading.Lock()
-	defer s.reading.Unlock()
-	return whole(s.r, func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
+	one.Lock()
+	defer one.Unlock()
+	return whole(on, func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
 }
 
 // readerEnded empties the log that a reader has kept from a purge.
