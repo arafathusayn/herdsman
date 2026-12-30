@@ -141,7 +141,7 @@ This is off, and you can leave it out. With it, people can do this in a browser:
 
 - **People.** See whom they may see. An admin of the Cloud can end access, remove somebody, take them back, and make or dismiss admins.
 - **Projects.** See their projects with members and repositories. Whoever may change a project with the command line can do it here too.
-- **Usage.** See their own, that of a project they are the admin of, and as an admin of the Cloud that of everybody. herdsman sends no usage of a project yet, so that page stays empty.
+- **Usage.** See their own, that of a project they are the admin of, and as an admin of the Cloud that of everybody. herdsman sends no usage of a project yet, so that page has something only when another program sent it.
 
 The rights are the same as those of the commands, and a page offers only what its reader may do. A change that takes something away or makes somebody an admin has a page that names the person or the project and asks first. To purge a person, use the command line.
 
@@ -396,7 +396,7 @@ In settings that are there already, it is the value of `endpoints` for your orga
 
 The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and tries again by itself, normally in about an hour, while the daemon runs and usage reporting is on. Look at `herdsman usage status` after that. If the Cloud still refuses them, ask an admin of the Cloud first.
 
-**Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits is deleted. The command says so before it opens the browser, and afterwards how many it deleted.
+**Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits is deleted. The command says so before it opens the browser, and afterwards how many it deleted, if there were any.
 
 A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.
 
