@@ -395,6 +395,27 @@ func TestTheDoctorSaysWhatANewSignInDeletes(t *testing.T) {
 	}
 }
 
+// While the sign-in is not compared with the keychain the port is closed, and a new sign-in is
+// not what opens it.
+func TestAClosedPortWaitsForTheKeychain(t *testing.T) {
+	for _, unchecked := range []bool{true, false} {
+		m := good()
+		m.daemon.ReceiverPort, m.org().Unchecked, m.org().PersonalWaiting = 0, unchecked, new(int64(3))
+		for _, f := range m.look(t) {
+			if f.Check != "receiver" {
+				continue
+			}
+			next, detail := "herdsman auth login --org acme", "somebody is signed in"
+			if unchecked {
+				next, detail = "herdsman daemon restart", "keychain"
+			}
+			if f.State != doctor.Skipped || f.Next != next || !strings.Contains(f.Detail, detail) || unchecked == strings.Contains(f.Detail, "deletes") {
+				t.Errorf("unchecked %v: %+v", unchecked, f)
+			}
+		}
+	}
+}
+
 // A list that two files make together has no one file to correct, and its places are of
 // the whole list.
 func TestAListOfTwoFilesNamesNoWrongPlace(t *testing.T) {

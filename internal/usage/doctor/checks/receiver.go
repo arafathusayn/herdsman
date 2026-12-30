@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/arafathusayn/herdsman/internal/usage/doctor"
@@ -60,6 +61,8 @@ func (c ReceiverCheck) finding(s Settings, d *daemonv1.UsageServiceStatusRespons
 		return failed(s.set("usage.receiver_port", strconv.Itoa(free)), "another program has port %d, so nothing is recorded, and agents that still run may send it their numbers. Stop those agents, change the port, and start them again when this check passes; port %d is free", s.Port, free)
 	case d.GetProblem() != "":
 		return failed(restart, "%s", known(d.GetProblem(), "something is in its way; herdsman usage status shows what"))
+	case d.GetReceiverPort() == 0 && slices.ContainsFunc(d.GetOrgs(), (*daemonv1.UsageOrgStatus).GetUnchecked):
+		return skipped(restart, "its port opens when the daemon has compared the sign-in with the keychain; open the keychain first when it is locked")
 	case d.GetReceiverPort() == 0:
 		org := s.Orgs[0].Name
 		return costly(skipped(logIn(org), "its port opens when somebody is signed in"), address{org: org}.signIn(d))

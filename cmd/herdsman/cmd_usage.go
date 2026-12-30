@@ -240,6 +240,7 @@ type usageOrgJSON struct {
 	Personal []string `json:"personal"`
 	// OwnWaiting is how many reports about the own account wait. A new sign-in deletes them.
 	OwnWaiting *int64             `json:"personal_waiting,omitempty"`
+	Changed    bool               `json:"-"` // the settings, since the sign-in that has "ended"
 	Unasked    []string           `json:"personal_unconfirmed,omitempty"`
 	Addresses  []usageAddressJSON `json:"addresses"`
 	Limits     []usageLimitJSON   `json:"limits"`
@@ -271,7 +272,7 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	}
 	orgs := []usageOrgJSON{}
 	for _, o := range got.GetOrgs() {
-		org := usageOrgJSON{Org: o.GetOrg(), SignIn: o.GetSignIn(), Email: o.GetEmail(), Services: append([]string{}, o.GetServices()...), Personal: append([]string{}, o.GetPersonal()...), Unasked: o.GetPersonalUnconfirmed(), OwnWaiting: o.PersonalWaiting,
+		org := usageOrgJSON{Org: o.GetOrg(), SignIn: o.GetSignIn(), Email: o.GetEmail(), Services: append([]string{}, o.GetServices()...), Personal: append([]string{}, o.GetPersonal()...), Unasked: o.GetPersonalUnconfirmed(), OwnWaiting: o.PersonalWaiting, Changed: o.GetOtherSettings(),
 			Addresses: []usageAddressJSON{}, Limits: []usageLimitJSON{}}
 		if got.GetEnabled() && o.GetSignIn() != "not_set_up" && (o.GetSignIn() != "signed_in" || len(o.GetAddresses()) == 0) {
 			code = 1
@@ -353,7 +354,11 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 		if costs != "" {
 			costs = " Mind that " + costs + "."
 		}
-		fmt.Fprintf(b, "  The sign-in of %s has ended, so nothing is recorded.%s Sign in again with: herdsman auth login --org %s\n", o.Email, costs, o.Org)
+		what := "The sign-in of " + o.Email + " has ended"
+		if o.Changed {
+			what = "The settings changed: the sign-in of " + o.Email + " is for another provider, client or domain than they have now"
+		}
+		fmt.Fprintf(b, "  %s, so nothing is recorded.%s Sign in again with: herdsman auth login --org %s\n", what, costs, o.Org)
 	case "not_set_up":
 		fmt.Fprintf(b, "  %s is still signed in, but the settings do not have it any more, so nothing is recorded. Sign out with: herdsman auth logout --org %s\n", o.Email, o.Org)
 	default:
