@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/acceptance/internal/pty"
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 )
 
@@ -33,10 +34,10 @@ type machine struct {
 }
 
 func (m *machine) env() []string {
-	return []string{
-		"HOME=" + m.home, "PATH=" + m.path, "HERDSMAN_PRIVATE_HOME=" + m.private, "HERDR_SOCKET_PATH=" + m.srv.Socket,
-		"TMPDIR=" + os.TempDir(), "GOCACHE=" + filepath.Join(m.home, "gocache"),
-	}
+	return append(agenttest.GitSettings(),
+		"HOME="+m.home, "PATH="+m.path, "HERDSMAN_PRIVATE_HOME="+m.private, "HERDR_SOCKET_PATH="+m.srv.Socket,
+		"TMPDIR="+os.TempDir(), "GOCACHE="+filepath.Join(m.home, "gocache"),
+	)
 }
 
 func setup(t *testing.T) *machine {

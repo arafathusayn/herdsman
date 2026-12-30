@@ -429,6 +429,36 @@ func TestNewRefusesABranchThatAppearedWhileHerdrFailed(t *testing.T) {
 	}
 }
 
+// The new task starts at what origin has now. When origin cannot be asked it starts at the
+// copy of the last fetch, not at the local branch, and says so.
+func TestTheBaseIsFetchedOrTheWarningSaysItIsNot(t *testing.T) {
+	const warning = "could not fetch main from origin; using the local copy"
+	for name, reachable := range map[string]bool{"origin answers": true, "origin is not reached": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			seed := filepath.Join(w.root, "seed")
+			want := git(t, w.repo, "rev-parse", "refs/remotes/origin/main")
+			git(t, w.repo, "commit", "-q", "--allow-empty", "-m", "local work")
+			git(t, seed, "commit", "-q", "--allow-empty", "-m", "second")
+			git(t, seed, "push", "-q", "origin", "main")
+			var warnings []string
+			if reachable {
+				want = git(t, seed, "rev-parse", "HEAD")
+			} else {
+				git(t, w.repo, "remote", "set-url", "origin", "https://127.0.0.1:1/repo.git")
+				warnings = []string{warning}
+			}
+			resp := w.create(t, "t")
+			if got := git(t, resp.Path, "rev-parse", "HEAD"); got != want {
+				t.Errorf("started at %s, want %s", got, want)
+			}
+			if !slices.Equal(resp.Warnings, warnings) {
+				t.Errorf("warnings %q, want %q", resp.Warnings, warnings)
+			}
+		})
+	}
+}
+
 // A fetch that fails would start the task at an old commit.
 func TestNewFetchesBesideAWorktreeThatIsHalfMade(t *testing.T) {
 	w := newWorld(t)
