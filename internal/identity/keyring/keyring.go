@@ -21,12 +21,12 @@ import (
 	"github.com/arafathusayn/herdsman/internal/identity"
 )
 
-// security is named in full, so that no other program of this name in PATH gets the
-// secret. secret-tool has no fixed place on Linux.
-const security = "/usr/bin/security"
+// Security is the macOS tool. It is named in full, so that no other program of this name in
+// PATH gets the secret. secret-tool has no fixed place on Linux.
+const Security = "/usr/bin/security"
 
 // Run starts a tool and returns what it wrote and its exit code. The error is for
-// a tool that did not run, or errCut.
+// a tool that did not run, or ErrCut.
 type Run func(ctx context.Context, stdin string, name string, args ...string) (stdout, stderr string, code int, err error)
 
 // longest is a little less than the 4096 bytes that security reads as one line. It
@@ -44,8 +44,37 @@ type Store struct {
 // System is the keychain of this machine, for the installation with this home.
 func System(home string) Store {
 	sum := sha256.Sum256([]byte(home))
-	return Store{OS: runtime.GOOS, Run: runWithin(time.Second), Service: "herdsman/usage/" + hex.EncodeToString(sum[:6])}
+	return Store{OS: runtime.GOOS, Run: Tool(), Service: "herdsman/usage/" + hex.EncodeToString(sum[:6])}
 }
+
+// Tool is the Run of this machine.
+func Tool() Run { return runWithin(time.Second) }
+
+// AddLine is the line for the standard input of `security -i` that keeps secret as an item.
+// trusted is the one program that may read the item without a question, or empty. The tool
+// reads some characters as something else, also between quotes, so a word with one of them
+// is an error, and so is a line that is too long. No error has any of the words.
+func AddLine(service, account, secret, trusted string) (string, error) {
+	line := "add-generic-password -U"
+	for _, word := range []struct{ name, flag, text string }{
+		{"service", "-s", service}, {"account", "-a", account}, {"secret", "-w", secret}, {"program", "-T", trusted},
+	} {
+		if word.flag == "-T" && word.text == "" {
+			continue
+		}
+		if strings.ContainsFunc(word.text, misread) {
+			return "", fmt.Errorf("the macOS keychain's tool cannot take the %s: it has a quote, a backslash or a control character", word.name)
+		}
+		line += " " + word.flag + ` "` + word.text + `"`
+	}
+	if line += "\n"; len(line) > longest {
+		return "", fmt.Errorf("the service, the account, the secret and the program are too long together for the macOS keychain's tool, which takes %d bytes", longest)
+	}
+	return line, nil
+}
+
+// misread reports whether security does not take r between double quotes as it is.
+func misread(r rune) bool { return r < ' ' || r == 0x7f || r == '"' || r == '\\' }
 
 // runWithin is a Run that waits so long for the rest of the output when the tool has
 // ended. A child of the tool can hold it open, and can still write to it. The output
@@ -95,21 +124,21 @@ func runWithin(drain time.Duration) Run {
 			code, err = exit.ExitCode(), nil
 		}
 		if err == nil && cut {
-			err = errCut
+			err = ErrCut
 		}
 		return texts[0].String(), texts[1].String(), code, err
 	}
 }
 
-// errCut says that the output of a tool can miss a part, beside its real exit code. It
+// ErrCut says that the output of a tool can miss a part, beside its real exit code. It
 // can work later.
-var errCut = errors.New("the keychain's tool did not end its answer in time")
+var ErrCut = errors.New("the keychain's tool did not end its answer in time")
 
 // write runs a tool that changes an item. Its output does not count, so it can be cut
 // off.
 func (s Store) write(ctx context.Context, stdin, tool string, args ...string) error {
 	_, _, code, err := s.Run(ctx, stdin, tool, args...)
-	if errors.Is(err, errCut) {
+	if errors.Is(err, ErrCut) {
 		err = nil
 	}
 	if err != nil || code != 0 {
@@ -135,12 +164,12 @@ func (s Store) failed(ctx context.Context, err error) error {
 func (s Store) Load(ctx context.Context, name string) ([]byte, error) {
 	tool, args, missing := "secret-tool", []string{"lookup", "service", s.Service, "account", name}, 1
 	if s.OS == "darwin" {
-		tool, args, missing = security, []string{"find-generic-password", "-s", s.Service, "-a", name, "-w"}, 44
+		tool, args, missing = Security, []string{"find-generic-password", "-s", s.Service, "-a", name, "-w"}, 44
 	}
 	out, errs, code, err := s.Run(ctx, "", tool, args...)
 	switch {
-	case errors.Is(err, errCut) && ctx.Err() == nil:
-		return nil, errCut
+	case errors.Is(err, ErrCut) && ctx.Err() == nil:
+		return nil, ErrCut
 	case err != nil:
 		return nil, s.failed(ctx, err)
 	// secret-tool has one exit code for no item and for no keyring. It says
@@ -164,17 +193,17 @@ func (s Store) Save(ctx context.Context, name string, secret []byte) error {
 	text := base64.RawURLEncoding.EncodeToString(secret)
 	tool, args, stdin := "secret-tool", []string{"store", "--label=herdsman sign-in", "service", s.Service, "account", name}, text
 	if s.OS == "darwin" {
-		tool, args = security, []string{"-i"}
-		stdin = fmt.Sprintf("add-generic-password -U -s %q -a %q -w %q\n", s.Service, name, text)
-	}
-	if s.OS == "darwin" && len(stdin) > longest {
-		return errors.New("the provider's refresh token is too long for the macOS keychain's tool")
+		line, err := AddLine(s.Service, name, text, "")
+		if err != nil {
+			return fmt.Errorf("the sign-in cannot be kept: %w", err)
+		}
+		tool, args, stdin = Security, []string{"-i"}, line
 	}
 	if err := s.write(ctx, stdin, tool, args...); err != nil {
 		return err
 	}
 	got, err := s.Load(ctx, name)
-	if errors.Is(err, errCut) {
+	if errors.Is(err, ErrCut) {
 		got, err = s.Load(ctx, name)
 	}
 	if err != nil || !bytes.Equal(got, secret) {
@@ -190,7 +219,7 @@ func (s Store) Delete(ctx context.Context, name string) error {
 	}
 	tool, args := "secret-tool", []string{"clear", "service", s.Service, "account", name}
 	if s.OS == "darwin" {
-		tool, args = security, []string{"delete-generic-password", "-s", s.Service, "-a", name}
+		tool, args = Security, []string{"delete-generic-password", "-s", s.Service, "-a", name}
 	}
 	return s.write(ctx, "", tool, args...)
 }

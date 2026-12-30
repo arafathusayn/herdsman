@@ -99,6 +99,11 @@ func (r *Route) activate(gen string, creds map[string]credential) error {
 			if errors.Is(err, os.ErrNotExist) {
 				// Already moved: the active secret must be this record's.
 				a, aerr := kc.Load("herdsman/"+r.name, name)
+				if aerr != nil && !errors.Is(aerr, os.ErrNotExist) {
+					// Nobody knows whether it is there. That passes, so the
+					// next try finds out.
+					return fmt.Errorf("keychain credential for %q: %w", name, aerr)
+				}
 				if aerr != nil || sha256Hex([]byte(a)) != c.SHA256 {
 					return fmt.Errorf("%w: keychain credential for %q is neither staged nor active", errHeld, name)
 				}
