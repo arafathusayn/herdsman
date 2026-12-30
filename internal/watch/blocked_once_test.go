@@ -97,6 +97,73 @@ func TestAPromptToldAtAWakeIsToldOnce(t *testing.T) {
 	}
 }
 
+// Empty lines at the end count as lines for a read, on both paths.
+func TestAPromptAboveEmptyLinesIsToldOnce(t *testing.T) {
+	for _, agent := range []string{"im-a", "rv-1"} {
+		r := newWaitRig(t)
+		r.shows(agent, longScreen("quiet"))
+		r.says("before", 0)
+		r.env["DEADLINE"] = "600"
+		if out := r.wait("", func() { r.shows(agent, longScreen(prompt)+"\n\n\n\n") }); strings.Count(out, "BLOCKED "+agent) != 1 {
+			t.Errorf("the wake printed %q, want one block", out)
+		}
+		r.env["DEADLINE"] = "0"
+		r.says("the same prompt of "+agent, 0)
+	}
+}
+
+// A wake looks for a prompt of a reviewer in more lines than the scheduled
+// read, which takes it as answered. So a later wake tells it again.
+func TestAWakeSeesAPromptAboveTheScheduledLines(t *testing.T) {
+	r := newWaitRig(t)
+	quiet := longScreen("quiet")
+	r.shows("rv-1", quiet)
+	r.says("before", 0)
+	sample := r.saved("rv-1")["hash-"]
+	wake := func(when string) {
+		t.Helper()
+		r.env["DEADLINE"] = "600"
+		out := r.wait("", func() {
+			r.shows("rv-1", prompt+"\n"+strings.Join(strings.Split(quiet, "\n")[31:], "\n"))
+			r.agents.status["rv-1"] = "idle"
+		})
+		r.env["DEADLINE"] = "0"
+		if strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "BLOCKED rv-1 Password for") {
+			t.Errorf("%s printed %q, want one block", when, out)
+		}
+	}
+	wake("the wake")
+	if after := r.saved("rv-1")["hash-"]; after != sample {
+		t.Errorf("the wake moved the scheduled sample from %q to %q", sample, after)
+	}
+	r.says("the scheduled read", 0)
+	if saved := r.saved("rv-1"); saved["hash-"] != sample {
+		t.Errorf("the sample is %q, want %q: its 30 lines are the same", saved["hash-"], sample)
+	} else if _, ok := saved["blocked-"]; ok {
+		t.Errorf("the scheduled read, which sees no prompt, keeps the block: %q", saved)
+	}
+	wake("the next wake")
+}
+
+// A file that was cut off says nothing, so the prompt is told rather than lost.
+func TestACutOffBlockIsToldAgain(t *testing.T) {
+	for _, agent := range []string{"im-a", "rv-1"} {
+		whole := toldAtAWake(t, agent, "").saved(agent)["blocked-"]
+		for _, broken := range []string{whole[:len(whole)-1], whole[:len(whole)/2], whole[:1], "junk", whole + " more"} {
+			t.Run(agent+" "+broken, func(t *testing.T) {
+				r := toldAtAWake(t, agent, "")
+				if err := os.WriteFile(filepath.Join(r.env["HERDSMAN_STATE"], "blocked-"+agent), []byte(broken), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				r.shows(agent, longScreen("quiet")) // the screen of the last sample, blocked now
+				r.agents.status[agent] = "blocked"
+				r.says("the first read", 1)
+				r.says("the second read", 0)
+			})
+		}
+	}
+}
+
 // The same in the watchers that go on after a wake.
 func TestAWatcherTellsAPromptAtAWakeOnce(t *testing.T) {
 	for name, watcher := range map[string]func(context.Context, Env, Deps) int{"im-a": Implementers, "rv-1": Reviewer} {
@@ -149,7 +216,7 @@ func TestAWakeForAnotherAgentLeavesTheStallCount(t *testing.T) {
 // the screen is not that of its last scheduled read. It ignores the text of a
 // file from this version.
 func TestABlockSavedByAnEarlierVersion(t *testing.T) {
-	stale := func(screen string) string { return hash(screen) + " " + hash(screen) }
+	stale := func(screen string) string { return hash(screen) + " " + hash(screen) + " end" }
 	for name, tc := range map[string]struct {
 		sample, file string // what the earlier version left
 		screen       string

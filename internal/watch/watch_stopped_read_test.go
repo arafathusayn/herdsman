@@ -178,8 +178,8 @@ func (a *stoppedAgents) Read(ctx context.Context, id string, lines int) (string,
 	if !a.reads(ctx, id+" screen") {
 		return "", false
 	}
-	all := strings.Split(a.screen[id], "\n")
-	return strings.Join(all[max(0, len(all)-lines):], "\n"), true
+	all := strings.Split(strings.TrimSuffix(a.screen[id], "\n"), "\n")
+	return strings.Join(all[max(0, len(all)-lines):], "\n") + "\n", true
 }
 
 // waitRig runs `herdsman wait` for the implementer im-a and the reviewer rv-1.
