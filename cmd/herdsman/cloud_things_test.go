@@ -98,6 +98,7 @@ func (olderLink) WhoAmI(context.Context, *daemonv1beta1.WhoAmIRequest) (*daemonv
 // Every order begins with a question to the daemon alone, so what is missing there is not
 // missing at the Cloud.
 func TestAnOrderSaysThatTheDaemonIsOlder(t *testing.T) {
+	inUsualFolder(t)
 	door := cloudDoor{dial: func() (client.Cloud, func(), error) {
 		return client.Cloud{Link: olderLink{}}, func() {}, nil
 	}}

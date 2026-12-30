@@ -262,6 +262,7 @@ func TestAnEmptyClientFileIsRefused(t *testing.T) {
 }
 
 func TestTheAuthCommandsExplainAnOlderDaemon(t *testing.T) {
+	inUsualFolder(t)
 	setup := []string{"setup", "--domain", "example.org", "--client-id", "c1", "--endpoint", "https://reports.example.org", "--company-accounts", "none"}
 	for _, line := range [][]string{{"login"}, {"status"}, {"status", "--json"}, {"logout"}, setup} {
 		d := &authDaemon{err: rpc.Errorf(rpc.Unimplemented, "no such procedure: x")}

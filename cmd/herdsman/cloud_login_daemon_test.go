@@ -90,8 +90,17 @@ func (d *loginDesk) run(ctx context.Context, args ...string) (int, string) {
 	return code, out.String() + errs.String()
 }
 
+// inUsualFolder leaves out the folders that the caller's environment names, because the advice
+// about the daemon depends on them.
+func inUsualFolder(t *testing.T) {
+	t.Helper()
+	t.Setenv("HERDSMAN_STATE_DIR", "")
+	t.Setenv("HERDSMAN_PRIVATE_HOME", "")
+}
+
 // The daemon is started when, and only when, none is there, and the sign-in then goes on once.
 func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
+	inUsualFolder(t)
 	lost := fmt.Errorf("reading the answer: %w", io.ErrUnexpectedEOF)
 	older := rpc.Errorf(rpc.Unimplemented, "no such procedure: x")
 	login := []string{"login", "--url", "https://cloud.example.com"}
@@ -154,6 +163,7 @@ func TestTheCloudCommandsSayHowToGetADaemon(t *testing.T) {
 		"the usual folder, by name": {"", usual + "/", service, self, login},
 		"another private home":      {"", "/srv/private", service, self, after},
 		"a folder of its own":       {"/srv/state", "", self, "herdsman daemon start", after},
+		"both are named":            {"/srv/state", usual, self, "herdsman daemon start", after},
 	} {
 		t.Setenv("HERDSMAN_STATE_DIR", k.state)
 		t.Setenv("HERDSMAN_PRIVATE_HOME", k.private)

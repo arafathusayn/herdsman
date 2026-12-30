@@ -64,6 +64,7 @@ func acmeUsage(address *daemonv1.UsageAddressStatus) *daemonv1.UsageOrgStatus {
 }
 
 func TestUsageStatusSaysWhatIsInTheWay(t *testing.T) {
+	inUsualFolder(t)
 	good := &daemonv1.UsageAddressStatus{Address: "https://a.example", LastSuccess: 1_800_000_000}
 	bad := &daemonv1.UsageAddressStatus{Address: "https://a.example", Waiting: 7, Problem: "it is broken", Advice: "repair it", Refused: 2, LastRefusal: "too old"}
 	for name, c := range map[string]struct {
