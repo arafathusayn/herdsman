@@ -21,6 +21,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
 	"github.com/arafathusayn/herdsman/internal/usage/send/storequeue"
+	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 )
@@ -188,11 +189,9 @@ func (r *reporter) goes(token string) int {
 func (r *reporter) put(id string, tokens int64) {
 	r.t.Helper()
 	at := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
-	if err := outbox.New(r.db, r.name.Org).Deliver(local.Rules{Endpoints: []string{r.name.Endpoint}}, "claude", func(local.Person, string) []local.Event {
-		return []local.Event{{ID: id, Name: local.EventTokens, Time: at, Attributes: map[string]any{
-			"service": "claude", "account.kind": "personal", "day": "2026-12-28", "tokens.total": tokens, "tokens.input": tokens, "tokens.complete": true,
-		}}}
-	}); err != nil {
+	if err := usagetest.Queue(outbox.New(r.db, r.name.Org), local.Rules{Endpoints: []string{r.name.Endpoint}}, "claude", local.Event{ID: id, Name: local.EventTokens, Time: at, Attributes: map[string]any{
+		"service": "claude", "account.kind": "personal", "day": "2026-12-28", "tokens.total": tokens, "tokens.input": tokens, "tokens.complete": true,
+	}}); err != nil {
 		r.t.Fatal(err)
 	}
 }

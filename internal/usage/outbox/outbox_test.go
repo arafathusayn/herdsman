@@ -28,7 +28,7 @@ type office struct {
 	box     *Outbox
 	rules   usage.Rules
 	tracker *usage.Tracker
-	session string
+	session usage.SessionKey
 	now     time.Time
 }
 
@@ -45,7 +45,7 @@ func open(t *testing.T) *office {
 	t.Cleanup(func() { _ = db.Close() })
 	o := &office{t: t, db: db, box: New(db, "acme"), now: time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC), rules: usage.Rules{Endpoints: []string{first}, Services: []string{"claude"}, Accounts: []string{"claude:org"}}}
 	o.signIn("ada")
-	o.tracker = usage.New(o.box, tools.All(), o.rules, func() time.Time { return o.now })
+	o.tracker = usage.New(o.box, usage.NoMemory{}, tools.All(), o.rules, func() time.Time { return o.now })
 	if o.session, err = usagetest.Begin(o.tracker, "claude", o.now); err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +166,7 @@ func TestARemovedServiceLosesItsWaitingReports(t *testing.T) {
 	o := open(t)
 	o.agree()
 	o.use(7)
-	o.must(o.box.Deliver(o.rules, "claude", func(usage.Person, string) []usage.Event {
-		return []usage.Event{{ID: "limit", Name: usage.EventLimit, Service: "claude"}, {ID: "other", Name: usage.EventLimit, Service: "codex"}}
-	}))
+	o.must(usagetest.Queue(o.box, o.rules, "claude", usage.Event{ID: "limit", Name: usage.EventLimit, Service: "claude"}, usage.Event{ID: "other", Name: usage.EventLimit, Service: "codex"}))
 	o.follow(func(r *usage.Rules) { r.Services = []string{"codex"} })
 	o.want(first, usage.EventTokens)
 	o.want(first, usage.EventLimit, 0) // the one of codex
@@ -181,9 +179,7 @@ func TestARemovedServiceLosesItsWaitingReports(t *testing.T) {
 
 func TestReadingsAreThoseOfThePersonSignedIn(t *testing.T) {
 	limit := func(o *office) {
-		o.must(o.box.Deliver(o.rules, "claude", func(usage.Person, string) []usage.Event {
-			return []usage.Event{{ID: "limit", Name: usage.EventLimit, Service: "claude", Time: o.now, Attributes: map[string]any{"service": "claude", "limit.name": "five_hour", "limit.used_percent": 77.0, "limit.resets_at": o.now.Add(time.Hour).Format(time.RFC3339Nano)}}}
-		}))
+		o.must(usagetest.Queue(o.box, o.rules, "claude", usage.Event{ID: "limit", Name: usage.EventLimit, Service: "claude", Time: o.now, Attributes: map[string]any{"service": "claude", "limit.name": "five_hour", "limit.used_percent": 77.0, "limit.resets_at": o.now.Add(time.Hour).Format(time.RFC3339Nano)}}))
 		events, err := store.NextUsageEvents(o.db, store.UsageQueue{Org: "acme", Endpoint: first}, 10)
 		o.must(err)
 		for i, e := range events {
@@ -205,5 +201,45 @@ func TestReadingsAreThoseOfThePersonSignedIn(t *testing.T) {
 		if got, err := o.box.Readings(o.now); err != nil || len(got) != c.want {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
+	}
+}
+
+// Whatever changes between the look at the sign-in and the delivery, nothing of before
+// goes out under it.
+func TestADeliveryUnderAnotherBindingTakesNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(o *office) error
+		taken  bool
+		noYes  bool
+	}{
+		"nothing":                       {func(*office) error { return nil }, true, false},
+		"another service":               {func(o *office) error { return o.box.Agree("codex", o.rules.Endpoints, o.revision()) }, true, false},
+		"signed out":                    {func(o *office) error { return store.SignOutUsage(o.db, "acme") }, false, false},
+		"the sign-in ended":             {func(o *office) error { return store.EndUsage(o.db, "acme") }, false, false},
+		"another person":                {func(o *office) error { o.signIn("bob"); return nil }, false, false},
+		"the same person again":         {func(o *office) error { o.signIn("ada"); return nil }, false, false},
+		"the yes taken back":            {func(o *office) error { return o.box.Withdraw("claude") }, false, false},
+		"another person, no yes":        {func(o *office) error { o.signIn("bob"); return nil }, false, true},
+		"the same person again, no yes": {func(o *office) error { o.signIn("ada"); return nil }, false, true},
+		"another yes":                   {func(o *office) error { o.must(o.box.Withdraw("claude")); o.agree(); return nil }, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := open(t)
+			if !c.noYes {
+				o.agree()
+			}
+			by, err := o.box.Binding(o.rules, "claude")
+			o.must(err)
+			o.must(c.change(o))
+			taken, err := o.box.Deliver(o.rules, usage.Handover{Service: "claude", Binding: by, Events: []usage.Event{
+				{ID: "own", Name: usage.EventTokens, Service: "claude", Personal: true}, {ID: "limit", Name: usage.EventLimit, Service: "claude"},
+			}})
+			if err != nil || taken != c.taken {
+				t.Errorf("taken: %v, %v", taken, err)
+			}
+			if got := len(o.waits(first, usage.EventTokens)) + len(o.waits(first, usage.EventLimit)); got != 0 != c.taken {
+				t.Errorf("%d events wait", got)
+			}
+		})
 	}
 }

@@ -35,22 +35,40 @@ type Body struct {
 	Attributes map[string]any `json:"attributes"`
 }
 
+// Binding implements usage.Outbox.
+func (o *Outbox) Binding(rules usage.Rules, service string) (by usage.Binding, err error) {
+	err = o.db.Tx(func(tx store.Conn) error {
+		by, _, err = o.binding(tx, rules, service)
+		return err
+	})
+	return by, err
+}
+
+// binding also returns the addresses that the personal events may go to.
+func (o *Outbox) binding(tx store.Conn, rules usage.Rules, service string) (by usage.Binding, agreed []string, err error) {
+	person, found, err := store.ReadUsagePerson(tx, o.org)
+	if err != nil || !found || person.Ended {
+		return by, nil, err
+	}
+	yes, _, err := consents{tx, o.org}.Consent(service)
+	if err != nil {
+		return by, nil, err
+	}
+	by.Person = usage.Person{Issuer: person.Issuer, Subject: person.Subject, SignIn: person.SignIn}
+	if agreed = yes.Reaches(person.SignIn, rules.Endpoints); len(agreed) > 0 {
+		by.Series = yes.Series
+	}
+	return by, agreed, nil
+}
+
 // Deliver implements usage.Outbox in one transaction.
-func (o *Outbox) Deliver(rules usage.Rules, service string, build func(who usage.Person, series string) []usage.Event) error {
-	return o.db.Tx(func(tx store.Conn) error {
-		person, found, err := store.ReadUsagePerson(tx, o.org)
-		if err != nil || !found || person.Ended {
+func (o *Outbox) Deliver(rules usage.Rules, h usage.Handover) (taken bool, err error) {
+	err = o.db.Tx(func(tx store.Conn) error {
+		by, agreed, err := o.binding(tx, rules, h.Service)
+		if err != nil || by != h.Binding {
 			return err
 		}
-		yes, _, err := consents{tx, o.org}.Consent(service)
-		if err != nil {
-			return err
-		}
-		agreed, series := yes.Reaches(person.SignIn, rules.Endpoints), ""
-		if len(agreed) > 0 {
-			series = yes.Series
-		}
-		for _, e := range build(usage.Person{Issuer: person.Issuer, Subject: person.Subject, SignIn: person.SignIn}, series) {
+		for _, e := range h.Events {
 			body, err := json.Marshal(Body{Name: e.Name, Time: e.Time.UTC(), Attributes: e.Attributes})
 			if err != nil {
 				return err
@@ -66,6 +84,8 @@ func (o *Outbox) Deliver(rules usage.Rules, service string, build func(who usage
 				}
 			}
 		}
+		taken = true
 		return nil
 	})
+	return taken && err == nil, err
 }
