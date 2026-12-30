@@ -357,18 +357,18 @@ If you named another header, write that one in the place of `X-Real-IP`.
 The `400` is right, because these requests name no tool. The numbers are estimates. They hold for one caller who asked nothing in the 20 seconds before, while nobody else in the same network asks: about 100 answers with `400`, and 5 more for each second. So 5 seconds give about 125.
 
 - **About that many times `400`, and `429` for the rest:** the made-up addresses seem not to have helped. Whether other callers have a limit of their own is for the second test.
-- **250 times `400`, in a few seconds:** the requests may have counted as several callers. The server may not get the address of the caller where it looks for it, or may believe what a caller writes. Your computer may also have used several addresses, such as IPv4 and IPv6. Add `-4` behind `curl` and try again. If it stays like this, look at the settings of the proxy.
+- **250 times `400`, in a few seconds:** the requests may have counted as several callers. The server may not get the address of the caller where it looks for it, or may believe what a caller writes. Your computer may also have used several addresses, such as IPv4 and IPv6. Wait 20 seconds, add `-4` behind `curl` and try again. If it stays like this, look at the settings of the proxy.
 - **`404`:** the server runs without `--mcp`.
 - **Anything else says nothing:** other numbers or other answers, a run of 20 seconds or more, or fewer than 250 answers. Wait 20 seconds and run it again at a quiet time. If it was slow, use `-P 50`.
 
-**2. Does each network have a limit of its own?** This keeps your own network over its limit while it runs, and prints the answers as they come. It ends after 20,000 requests, which can be seconds on a fast line and minutes on a slow one:
+**2. Does each network have a limit of its own?** This asks as fast as it can, which should hold your own network over its limit while it runs. It prints the answers as they come, and ends after 20,000 requests. That can be seconds on a fast line and minutes on a slow one:
 
 ```sh
 curl -s -Z --parallel-max 10 -o /dev/null -w '%{http_code}\n' \
   'https://cloud.example.com/oauth/authorize?n=[1-20000]'
 ```
 
-Wait until nearly every line says `429`, and leave it running. Then open `https://cloud.example.com/oauth/authorize` in two places, ten times in each. Count only what you see while the `429` go on. If the command ends before you are done, start it again and wait for the `429` again:
+Wait until nearly every line says `429`, and leave it running. If that never happens, stop it with Ctrl-C: then this test says nothing here. Then open `https://cloud.example.com/oauth/authorize` in two places, ten times in each. Count only what you see while the `429` go on. If the `429` came but the command ends before you are done, start it again and wait for them again. Each start sends up to 20,000 requests:
 
 - **In the same network,** for example in the browser of this computer. Most times it has to say `Too many questions at one time`. If it never does, the browser and `curl` may use different kinds of address: add `-4` to `curl`, or try another browser or computer there. If the `429` has another page, the proxy made it or changed it. Then these tests cannot tell what the limit of herdsman does.
 - **In another network,** for example on a phone without Wi-Fi. It has to say `This tool is not known here` each time. If it mostly says `Too many questions at one time`, these two networks seem to share one limit.
