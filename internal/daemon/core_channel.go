@@ -201,6 +201,10 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 		return fmt.Errorf("a core channel needs a route name and absolute inbox and repository paths")
 	}
 	d.regMu.Lock()
+	if e := d.refuseStopping(); e != nil {
+		d.regMu.Unlock()
+		return e
+	}
 	rf, err := ReadRoutes(d.cfg.PrivateHome)
 	if err != nil {
 		d.regMu.Unlock()

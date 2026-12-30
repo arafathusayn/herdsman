@@ -308,6 +308,9 @@ func (d *Daemon) newOwner(adopted bool) Owner {
 // admitCreate runs every check of a create that changes nothing, and returns
 // the registry with the new route in it. The caller holds regMu.
 func (d *Daemon) admitCreate(q CreateRequest) (RoutesFile, *APIError) {
+	if e := d.refuseStopping(); e != nil {
+		return RoutesFile{}, e
+	}
 	if !validName(q.Repo) || !validName(q.Route) {
 		return RoutesFile{}, Errf("bad_request", "repo and route must be names of letters, digits, '.', '_' or '-'")
 	}
@@ -364,6 +367,16 @@ func (d *Daemon) createRoute(q CreateRequest, res *CreateResult) *APIError {
 func (d *Daemon) removeRoute(name string) *APIError {
 	d.regMu.Lock()
 	defer d.regMu.Unlock()
+	if e := d.refuseStopping(); e != nil {
+		return e
+	}
+	return d.forgetRoute(name)
+}
+
+// forgetRoute is removeRoute for the caller that holds regMu. The last step of
+// a delete calls it also while the daemon stops: the route's files are gone by
+// then, and Stop waits for the operation before it frees the account lock.
+func (d *Daemon) forgetRoute(name string) *APIError {
 	rf, err := ReadRoutes(d.cfg.PrivateHome)
 	if err != nil {
 		return Errf("internal", "%v", err)

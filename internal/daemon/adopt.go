@@ -109,6 +109,9 @@ func (d *Daemon) checkAdoptInbox(dir string) *APIError {
 // admitAdopt runs the checks of an adoption that change nothing. The caller
 // holds regMu.
 func (d *Daemon) admitAdopt(name string, q AdoptRequest) *APIError {
+	if e := d.refuseStopping(); e != nil {
+		return e
+	}
 	if !validName(name) {
 		return Errf("bad_request", "invalid route name")
 	}
@@ -360,7 +363,11 @@ func (d *Daemon) adoptPending(ctx context.Context, name, dir string, m adoptMark
 	}
 	d.crash("adopt.invalidated")
 	// c. drain old file-mode processes of this inbox.
-	if busy := d.drain(ctx, dir, wait); len(busy) > 0 {
+	busy := d.drain(ctx, dir, wait)
+	if d.refuseStopping() != nil {
+		return AdoptResult{}, Errf("busy", "the daemon is stopping; the adoption of route %s stays pending, and the next start goes on with it", name)
+	}
+	if len(busy) > 0 {
 		return AdoptResult{}, Errf("adopt_busy", "file-mode processes still use this inbox: %s; end them, then run adopt again", strings.Join(busy, "; "))
 	}
 	m.Phase = "publish"
@@ -600,35 +607,41 @@ func (d *Daemon) resumeAdoptions() {
 			continue
 		}
 		seen[e.Inbox] = true
-		if _, owned := ReadOwner(e.Inbox); owned && !pendingAdoption(e.Inbox) {
-			// The adoption committed before its pending entry and the
-			// input lock were cleared: finish that.
-			d.regMu.Lock()
-			pl := d.readPending()
-			pl.Inboxes = slices.DeleteFunc(pl.Inboxes, func(x pendingEntry) bool { return x.Inbox == e.Inbox })
-			_ = d.writePending(pl)
-			d.regMu.Unlock()
-			if err := releaseInputLock(e.Inbox); err != nil {
-				d.logf("route %s: %v", e.Route, err)
-			}
-			d.mu.Lock()
-			delete(d.held, e.Route)
-			d.mu.Unlock()
-			continue
+		d.resumeAdoption(e)
+	}
+}
+
+// resumeAdoption goes on with one pending adoption. It looks at its state under
+// regMu, since another request can have finished it meanwhile.
+func (d *Daemon) resumeAdoption(e pendingEntry) {
+	d.regMu.Lock()
+	defer d.regMu.Unlock()
+	if d.refuseStopping() != nil {
+		return
+	}
+	if _, owned := ReadOwner(e.Inbox); owned && !pendingAdoption(e.Inbox) {
+		// The adoption committed before its pending entry and the
+		// input lock were cleared: finish that.
+		pl := d.readPending()
+		pl.Inboxes = slices.DeleteFunc(pl.Inboxes, func(x pendingEntry) bool { return x.Inbox == e.Inbox })
+		_ = d.writePending(pl)
+		if err := releaseInputLock(e.Inbox); err != nil {
+			d.logf("route %s: %v", e.Route, err)
 		}
 		d.mu.Lock()
-		_, served := d.routes[e.Route]
-		d.held[e.Route] = "adopting"
+		delete(d.held, e.Route)
 		d.mu.Unlock()
-		if served {
-			continue
-		}
-		d.regMu.Lock()
-		_, err := d.adopt(context.Background(), e.Route, e.Inbox, e.Confirm, false)
-		d.regMu.Unlock()
-		if err != nil {
-			d.logf("route %s: adoption still incomplete: %s", e.Route, err.Message)
-		}
+		return
+	}
+	d.mu.Lock()
+	_, served := d.routes[e.Route]
+	d.held[e.Route] = "adopting"
+	d.mu.Unlock()
+	if served {
+		return
+	}
+	if _, err := d.adopt(context.Background(), e.Route, e.Inbox, e.Confirm, false); err != nil {
+		d.logf("route %s: adoption still incomplete: %s", e.Route, err.Message)
 	}
 }
 
@@ -697,7 +710,7 @@ func channelCommand(cmd string) bool {
 
 // drain returns the other processes that run a file-mode channel command
 // on this inbox; with wait it checks again each second up to DrainWait
-// while any remain.
+// while any remain and the daemon does not stop.
 func (d *Daemon) drain(ctx context.Context, dir string, wait bool) []string {
 	tries := 1
 	if wait {
@@ -717,10 +730,20 @@ func (d *Daemon) drain(ctx context.Context, dir string, wait bool) []string {
 				busy = append(busy, p.label())
 			}
 		}
-		if len(busy) == 0 || try >= tries || ctx.Err() != nil {
+		if len(busy) == 0 || try >= tries || ctx.Err() != nil || d.refuseStopping() != nil {
 			return busy
 		}
-		d.sleep(time.Second)
+		d.sleepUnlessStopping(time.Second)
+	}
+}
+
+// sleepUnlessStopping sleeps, and wakes up when the daemon stops.
+func (d *Daemon) sleepUnlessStopping(t time.Duration) {
+	slept := make(chan struct{})
+	go func() { defer close(slept); d.sleep(t) }()
+	select {
+	case <-slept:
+	case <-d.stopping:
 	}
 }
 

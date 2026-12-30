@@ -98,6 +98,10 @@ func (d *Daemon) restoreChannel(del *ops.Operation) error {
 		return nil
 	}
 	d.regMu.Lock()
+	if e := d.refuseStopping(); e != nil {
+		d.regMu.Unlock()
+		return e
+	}
 	rf, err := ReadRoutes(d.cfg.PrivateHome)
 	if err != nil {
 		d.regMu.Unlock()
