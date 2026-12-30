@@ -189,10 +189,22 @@ func (r *Recovery) Unfinished(snapshotID string) (*UndoResult, error) {
 func (r *Recovery) Finish(snapshotID string) error {
 	undos, err := r.unfinished(snapshotID)
 	for _, undo := range undos {
-		mark, _ := unfinishedMark(undo)
-		err = errors.Join(err, os.Remove(mark))
+		err = errors.Join(err, finishOne(undo))
 	}
 	return err
+}
+
+// finishOne drops the mark of one undo, when it is still there and still that
+// undo's. Somebody else can do the same at this moment.
+func finishOne(undo *UndoResult) error {
+	mark, waits := unfinishedMark(undo)
+	if !waits {
+		return nil
+	}
+	if err := os.Remove(mark); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // unfinished lists the undos of a snapshot whose trees have the mark, the newest

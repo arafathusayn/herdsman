@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -71,14 +72,46 @@ func (d *Daemon) finishRouteUndo(ctx context.Context, del *ops.Operation) error 
 	d.regMu.Lock()
 	defer d.regMu.Unlock()
 	left, err := d.recovery.Unfinished(del.ID)
-	if err != nil || left == nil {
-		return err // another request did it
+	if err != nil {
+		return err
+	}
+	if left == nil {
+		return d.confirmChannel(del)
 	}
 	if err := d.restoreChannel(del); err != nil {
 		return err
 	}
 	d.undoFinished(del.ID)
 	return nil
+}
+
+// errUnconfirmed means that an undo has nothing left to do, and that this
+// account's list of routes does not have the channel. Another undo changes
+// nothing about that.
+var errUnconfirmed = errors.New("could not be confirmed")
+
+// confirmChannel looks for the channel of an undo that somebody else finished. It
+// can have been another account with the same repository, which has a list of
+// routes of its own, or the channel was removed again since. The two cannot be
+// told apart, so nothing is registered here. The caller holds regMu.
+func (d *Daemon) confirmChannel(del *ops.Operation) error {
+	ch, ok := restorableChannel(del)
+	if !ok {
+		return nil
+	}
+	rf, err := ReadRoutes(d.cfg.PrivateHome)
+	if err != nil {
+		return err
+	}
+	now, there := rf.Routes[ch.Route]
+	if there && filepath.Clean(now.Inbox) == filepath.Clean(ch.Inbox) {
+		return nil
+	}
+	found := "this account has no channel with this name. It was removed again, or another account that uses this repository finished the undo"
+	if there {
+		found = "the route that has this name now has another inbox, " + now.Inbox
+	}
+	return fmt.Errorf("the files are back, but the channel of route %s %w: %s", ch.Route, errUnconfirmed, found)
 }
 
 // restorableChannel is the channel that a finished delete forgot, when its
@@ -118,6 +151,9 @@ func (d *Daemon) finishUndo(ctx context.Context, q ops.UndoRequest) (*ops.UndoRe
 // channelNote tells whoever asked for an undo that a deleted route's channel is
 // not registered, although its files are back.
 func channelNote(del *ops.Operation, why error) string {
+	if errors.Is(why, errUnconfirmed) {
+		return why.Error()
+	}
 	ch, _ := route.ForgottenChannelOf(del)
 	reason := why.Error()
 	if e, ok := AsAPIError(why); ok {
