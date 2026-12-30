@@ -19,11 +19,11 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage"
 )
 
-// Sink takes what the tools send. A secret names the session.
+// Sink takes what the tools send. It gets no secret, only the name of the session.
 type Sink interface {
-	Known(secret string) bool
-	Line(secret string, raw []byte) error
-	Metrics(secret string, raw []byte) error
+	Known(session usage.SessionKey) bool
+	Line(session usage.SessionKey, raw []byte) error
+	Metrics(session usage.SessionKey, raw []byte) error
 }
 
 const (
@@ -150,10 +150,14 @@ func answer(sink Sink, bodies chan struct{}, logf func(format string, args ...an
 		return http.StatusForbidden
 	}
 	secrets := r.Header.Values(SessionHeader)
-	if len(secrets) != 1 || !sink.Known(secrets[0]) {
+	if len(secrets) != 1 {
 		return http.StatusNotFound
 	}
-	var take func(string, []byte) error
+	session := usage.KeyOf(secrets[0])
+	if !sink.Known(session) {
+		return http.StatusNotFound
+	}
+	var take func(usage.SessionKey, []byte) error
 	switch r.URL.Path {
 	case LinePath:
 		take = sink.Line
@@ -180,7 +184,7 @@ func answer(sink Sink, bodies chan struct{}, logf func(format string, args ...an
 	if status != http.StatusOK {
 		return status
 	}
-	err := take(secrets[0], raw)
+	err := take(session, raw)
 	if _, bad := errors.AsType[*usage.BadMessageError](err); bad {
 		return http.StatusBadRequest
 	}

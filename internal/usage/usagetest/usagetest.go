@@ -5,17 +5,30 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/usage"
 )
 
 // Begin begins a session whose tool starts at a moment.
 func Begin(to interface {
 	Reserve(service string) (secret string, err error)
-	Confirm(secret string, at time.Time) error
-}, service string, at time.Time) (secret string, err error) {
-	if secret, err = to.Reserve(service); err != nil {
-		return "", err
+	Confirm(id usage.SessionKey, at time.Time) error
+}, service string, at time.Time) (usage.SessionKey, error) {
+	secret, err := to.Reserve(service)
+	if err != nil {
+		return usage.SessionKey{}, err
 	}
-	return secret, to.Confirm(secret, at)
+	return usage.KeyOf(secret), to.Confirm(usage.KeyOf(secret), at)
+}
+
+// Queue gives events to an outbox as a session of now would.
+func Queue(to usage.Outbox, rules usage.Rules, service string, events ...usage.Event) error {
+	by, err := to.Binding(rules, service)
+	if err != nil {
+		return err
+	}
+	_, err = to.Deliver(rules, usage.Handover{Service: service, Binding: by, Events: events})
+	return err
 }
 
 // Point is one number of a metrics request.

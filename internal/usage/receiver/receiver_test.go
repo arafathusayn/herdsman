@@ -3,6 +3,7 @@ package receiver_test
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,23 +16,26 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
 )
 
-// sink knows one secret and answers with what it was told to.
+// good is the session of the secret "good", which is the only one that sink knows.
+var good = usage.KeyOf("good")
+
+// sink answers with what it was told to.
 type sink struct {
 	got    []string
 	answer error
 }
 
-func (s *sink) Known(secret string) bool { return secret == "good" }
-func (s *sink) Line(secret string, raw []byte) error {
-	s.got = append(s.got, fmt.Sprintf("line %s %d", secret, len(raw)))
+func (s *sink) Known(id usage.SessionKey) bool { return id == good }
+func (s *sink) Line(_ usage.SessionKey, raw []byte) error {
+	s.got = append(s.got, fmt.Sprintf("line %d", len(raw)))
 	if s.answer != nil && s.answer.Error() == "panic" {
-		panic(secret)
+		panic("a fault")
 	}
 	return s.answer
 }
 
-func (s *sink) Metrics(secret string, raw []byte) error {
-	s.got = append(s.got, fmt.Sprintf("metrics %s %d", secret, len(raw)))
+func (s *sink) Metrics(_ usage.SessionKey, raw []byte) error {
+	s.got = append(s.got, fmt.Sprintf("metrics %d", len(raw)))
 	return s.answer
 }
 
@@ -52,10 +56,10 @@ func TestRequests(t *testing.T) {
 		status                   int
 		got                      string
 	}{
-		{"a line", "POST", "/line", "{}", nil, nil, 200, "line good 2"},
-		{"metrics", "POST", "/v1/metrics", "{}", json, nil, 200, "metrics good 2"},
-		{"packed", "POST", "/v1/metrics", packed(100), map[string]string{"Content-Type": "application/json", "Content-Encoding": "gzip"}, nil, 200, "metrics good 100"},
-		{"the largest", "POST", "/line", strings.Repeat("x", receiver.MaxBody), nil, nil, 200, fmt.Sprintf("line good %d", receiver.MaxBody)},
+		{"a line", "POST", "/line", "{}", nil, nil, 200, "line 2"},
+		{"metrics", "POST", "/v1/metrics", "{}", json, nil, 200, "metrics 2"},
+		{"packed", "POST", "/v1/metrics", packed(100), map[string]string{"Content-Type": "application/json", "Content-Encoding": "gzip"}, nil, 200, "metrics 100"},
+		{"the largest", "POST", "/line", strings.Repeat("x", receiver.MaxBody), nil, nil, 200, fmt.Sprintf("line %d", receiver.MaxBody)},
 		{"too large", "POST", "/line", strings.Repeat("x", receiver.MaxBody+1), nil, nil, 413, ""},
 		{"too large unpacked", "POST", "/line", packed(receiver.MaxBody + 1), map[string]string{"Content-Encoding": "gzip"}, nil, 413, ""},
 		{"not gzip", "POST", "/line", "{}", map[string]string{"Content-Encoding": "gzip"}, nil, 400, ""},
@@ -63,14 +67,15 @@ func TestRequests(t *testing.T) {
 		{"protobuf", "POST", "/v1/metrics", "x", map[string]string{"Content-Type": "application/x-protobuf"}, nil, 415, ""},
 		{"an unknown secret", "POST", "/line", "{}", map[string]string{receiver.SessionHeader: "bad"}, nil, 404, ""},
 		{"an unknown secret, GET", "GET", "/line", "", map[string]string{receiver.SessionHeader: "bad"}, nil, 404, ""},
+		{"the name of a session", "POST", "/line", "{}", map[string]string{receiver.SessionHeader: hex.EncodeToString(good[:])}, nil, 404, ""},
 		{"no secret", "POST", "/line", "{}", map[string]string{receiver.SessionHeader: ""}, nil, 404, ""},
 		{"another path", "POST", "/v1/logs", "{}", json, nil, 404, ""},
 		{"GET", "GET", "/line", "", nil, nil, 405, ""},
 		{"a web page", "POST", "/line", "{}", map[string]string{"Origin": "null"}, nil, 403, ""},
-		{"malformed", "POST", "/line", "{}", nil, &usage.BadMessageError{Err: errors.New("no")}, 400, "line good 2"},
-		{"it ended", "POST", "/line", "{}", nil, usage.ErrUnknown, 404, "line good 2"},
-		{"no store", "POST", "/line", "{}", nil, errors.New("disk"), 503, "line good 2"},
-		{"a fault", "POST", "/line", "{}", nil, errors.New("panic"), 500, "line good 2"},
+		{"malformed", "POST", "/line", "{}", nil, &usage.BadMessageError{Err: errors.New("no")}, 400, "line 2"},
+		{"it ended", "POST", "/line", "{}", nil, usage.ErrUnknown, 404, "line 2"},
+		{"no store", "POST", "/line", "{}", nil, errors.New("disk"), 503, "line 2"},
+		{"a fault", "POST", "/line", "{}", nil, errors.New("panic"), 500, "line 2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, logged := &sink{answer: c.answer}, ""
@@ -168,7 +173,7 @@ type slowSink struct {
 	inside, release chan struct{}
 }
 
-func (s *slowSink) Line(string, []byte) error {
+func (s *slowSink) Line(usage.SessionKey, []byte) error {
 	close(s.inside)
 	<-s.release
 	return nil

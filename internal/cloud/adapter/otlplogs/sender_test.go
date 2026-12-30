@@ -27,9 +27,13 @@ import (
 // outbox is a usage.Outbox of a person who is signed in and shares their own use.
 type outbox struct{ events []local.Event }
 
-func (o *outbox) Deliver(_ local.Rules, _ string, build func(local.Person, string) []local.Event) error {
-	o.events = append(o.events, build(ann, "series")...)
-	return nil
+func (o *outbox) Binding(local.Rules, string) (local.Binding, error) {
+	return local.Binding{Person: ann, Series: "series"}, nil
+}
+
+func (o *outbox) Deliver(_ local.Rules, h local.Handover) (bool, error) {
+	o.events = append(o.events, h.Events...)
+	return true, nil
 }
 
 // say lets an AI tool speak to the code of rc.1 at a moment. It gives the reports that rc.1
@@ -38,7 +42,7 @@ func say(t *testing.T, service string, now time.Time, line []byte, numbers ...us
 	t.Helper()
 	out := &outbox{}
 	at := now
-	tracker := local.New(out, tools.All(), local.Rules{Services: []string{service}, Accounts: []string{"claude:org"}}, func() time.Time { return at })
+	tracker := local.New(out, local.NoMemory{}, tools.All(), local.Rules{Services: []string{service}, Accounts: []string{"claude:org"}}, func() time.Time { return at })
 	secret, err := usagetest.Begin(tracker, service, now)
 	if err != nil {
 		t.Fatal(err)

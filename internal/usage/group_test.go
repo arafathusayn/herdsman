@@ -28,14 +28,14 @@ func newPair(t *testing.T) (*usage.Group, *bench, *bench) {
 
 func TestAnOrganisationGetsNothingOfAnother(t *testing.T) {
 	g, a, b := newPair(t)
-	secret, err := usagetest.Begin(g, "claude", a.now)
-	if err != nil || !g.Known(secret) || len(a.named(usage.EventActive)) != 1 || len(b.named(usage.EventActive)) != 1 {
+	id, err := usagetest.Begin(g, "claude", a.now)
+	if err != nil || !g.Known(id) || len(a.named(usage.EventActive)) != 1 || len(b.named(usage.EventActive)) != 1 {
 		t.Fatal(err)
 	}
 	for _, account := range []string{"org-a", "org-a2", "org-b"} {
-		a.must(g.Line(secret, a.line(account, 40)))
+		a.must(g.Line(id, a.line(account, 40)))
 		a.now, b.now = a.now.Add(1e9), b.now.Add(1e9)
-		a.must(g.Metrics(secret, a.point(account, account, 7)))
+		a.must(g.Metrics(id, a.point(account, account, 7)))
 	}
 	if len(a.limits()) != 2 || len(b.limits()) != 1 {
 		t.Errorf("limits: %v and %v", a.limits(), b.limits())
@@ -43,7 +43,7 @@ func TestAnOrganisationGetsNothingOfAnother(t *testing.T) {
 	if len(a.named(usage.EventTokens)) != 0 || len(b.named(usage.EventTokens)) != 0 {
 		t.Error("the use of a company's account counted as personal")
 	}
-	a.must(g.Metrics(secret, a.point("mine", "my-own", 7)))
+	a.must(g.Metrics(id, a.point("mine", "my-own", 7)))
 	if len(a.named(usage.EventTokens)) != 1 || len(b.named(usage.EventTokens)) != 1 {
 		t.Error("the person's own use is missing")
 	}
@@ -51,18 +51,18 @@ func TestAnOrganisationGetsNothingOfAnother(t *testing.T) {
 
 func TestASessionOutlivesOneOrganisation(t *testing.T) {
 	g, a, b := newPair(t)
-	secret, err := usagetest.Begin(g, "claude", a.now)
+	id, err := usagetest.Begin(g, "claude", a.now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	g.Remove("a")
 	puts := a.puts
-	a.must(g.Metrics(secret, a.point("mine", "my-own", 7)))
+	a.must(g.Metrics(id, a.point("mine", "my-own", 7)))
 	if a.puts != puts || len(b.named(usage.EventTokens)) != 1 {
 		t.Error("the message went to the wrong ones")
 	}
 	g.Remove("b")
-	if g.Known(secret) || !errors.Is(g.Line(secret, []byte("{}")), usage.ErrUnknown) || g.Reports("claude") {
+	if g.Known(id) || !errors.Is(g.Line(id, []byte("{}")), usage.ErrUnknown) || g.Reports("claude") {
 		t.Error("a session of nobody")
 	}
 	if _, err := usagetest.Begin(g, "claude", a.now); !errors.Is(err, usage.ErrOff) {
@@ -80,8 +80,9 @@ func TestAStartWithAnotherSignInCountsForNobody(t *testing.T) {
 			g, a, b := newPair(t)
 			secret, err := g.Reserve("claude")
 			a.must(err)
+			id := usage.KeyOf(secret)
 			change(g, b)
-			if err := g.Confirm(secret, a.now); !errors.Is(err, usage.ErrOff) || g.Known(secret) || a.puts+b.puts != 0 {
+			if err := g.Confirm(id, a.now); !errors.Is(err, usage.ErrOff) || g.Known(id) || a.puts+b.puts != 0 {
 				t.Errorf("%s: %v, %d", name, err, a.puts+b.puts)
 			}
 		}
@@ -97,21 +98,22 @@ func TestARefusedStartLeavesNoTokens(t *testing.T) {
 		g := &usage.Group{}
 		for org, side := range map[string][2]*bench{"a": {a, b}, "b": {b, a}} {
 			side[0].personal = true
-			g.Put(org, usage.New(outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
-				err := side[0].Deliver(rules, service, build)
+			g.Put(org, usage.New(delivery{side[0], func(rules usage.Rules, h usage.Handover) (bool, error) {
+				taken, err := side[0].Deliver(rules, h)
 				if refused && side[0].puts > 0 {
 					side[1].person = &usage.Person{Issuer: "other", Subject: "bob"}
 				}
-				return err
-			}), tools.All(), side[0].rules, func() time.Time { return a.now }))
+				return taken, err
+			}}, usage.NoMemory{}, tools.All(), side[0].rules, func() time.Time { return a.now }))
 		}
 		secret, err := g.Reserve("antigravity")
 		a.must(err)
-		a.must(g.Line(secret, usagetest.Antigravity("x", 0, 0, 0)))
-		a.must(g.Line(secret, usagetest.Antigravity("x", 8, 100, 8)))
-		err = g.Confirm(secret, a.now)
+		id := usage.KeyOf(secret)
+		a.must(g.Line(id, usagetest.Antigravity("x", 0, 0, 0)))
+		a.must(g.Line(id, usagetest.Antigravity("x", 8, 100, 8)))
+		err = g.Confirm(id, a.now)
 		tokens := len(a.named(usage.EventTokens)) + len(b.named(usage.EventTokens))
-		if refused && (!errors.Is(err, usage.ErrOff) || tokens != 0 || g.Known(secret)) || !refused && (err != nil || tokens != 2) {
+		if refused && (!errors.Is(err, usage.ErrOff) || tokens != 0 || g.Known(id)) || !refused && (err != nil || tokens != 2) {
 			t.Errorf("refused %v: %v, %d", refused, err, tokens)
 		}
 	}
@@ -119,18 +121,18 @@ func TestARefusedStartLeavesNoTokens(t *testing.T) {
 
 func TestAFailureOfOneOrganisationIsItsOwn(t *testing.T) {
 	g, a, b := newPair(t)
-	secret, err := usagetest.Begin(g, "claude", a.now)
+	id, err := usagetest.Begin(g, "claude", a.now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	message := a.point("mine", "my-own", 7)
 	a.uncommit = errors.New("full")
-	if err := g.Metrics(secret, message); !errors.Is(err, a.uncommit) || len(b.named(usage.EventTokens)) != 1 {
+	if err := g.Metrics(id, message); !errors.Is(err, a.uncommit) || len(b.named(usage.EventTokens)) != 1 {
 		t.Errorf("%v", err)
 	}
 	// The tool sends it again, and the other one counts it once.
 	a.uncommit = nil
-	a.must(g.Metrics(secret, message))
+	a.must(g.Metrics(id, message))
 	if total, _ := b.tokens(); total != 7 {
 		t.Errorf("counted %d", total)
 	}
@@ -142,10 +144,10 @@ func TestAFailureOfOneOrganisationIsItsOwn(t *testing.T) {
 	if !g.Reports("codex") {
 		t.Error("codex is reported to b")
 	}
-	if secret, err = usagetest.Begin(g, "codex", a.now); err != nil {
+	if id, err = usagetest.Begin(g, "codex", a.now); err != nil {
 		t.Fatal(err)
 	}
-	if g.End(secret); g.Known(secret) {
+	if g.End(id); g.Known(id) {
 		t.Error("it lives on")
 	}
 	a.use(func(r *usage.Rules) { r.Services = []string{"codex"} })
@@ -153,7 +155,7 @@ func TestAFailureOfOneOrganisationIsItsOwn(t *testing.T) {
 	if _, err := usagetest.Begin(g, "codex", a.now); !errors.Is(err, b.failing) {
 		t.Errorf("%v", err)
 	}
-	if err := g.Line("unknown", nil); !errors.Is(err, usage.ErrUnknown) {
+	if err := g.Line(usage.KeyOf("unknown"), nil); !errors.Is(err, usage.ErrUnknown) {
 		t.Error(err)
 	}
 }
@@ -170,19 +172,19 @@ func TestAnAccountMovesInOneStep(t *testing.T) {
 		*bench
 		rules usage.Rules
 	}{"a": {a, listed}, "b": {b, others}} {
-		slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
+		slow := delivery{side, func(rules usage.Rules, h usage.Handover) (bool, error) {
 			if begun {
 				inside <- org
 				<-release
 			}
-			return side.Deliver(rules, service, build)
-		})
+			return side.Deliver(rules, h)
+		}}
 		side.personal = true
-		g.Put(org, usage.New(slow, tools.All(), side.rules, func() time.Time { return a.now }))
+		g.Put(org, usage.New(slow, usage.NoMemory{}, tools.All(), side.rules, func() time.Time { return a.now }))
 	}
-	secret, err := usagetest.Begin(g, "claude", a.now)
+	id, err := usagetest.Begin(g, "claude", a.now)
 	a.must(err)
-	a.must(g.Line(secret, a.line("x", 40)))
+	a.must(g.Line(id, a.line("x", 40)))
 	begun = true
 	a.now = a.now.Add(time.Second)
 	at := func(session, account string) usagetest.Point {
@@ -190,7 +192,7 @@ func TestAnAccountMovesInOneStep(t *testing.T) {
 	}
 	message := usagetest.Claude(at("x", "org"), at("mine", "my-own")) // Both have something to store.
 	sent, changed := make(chan error, 1), make(chan struct{})
-	go func() { sent <- g.Metrics(secret, message) }()
+	go func() { sent <- g.Metrics(id, message) }()
 	// One of them is storing, and the other one, which is changed, has not begun.
 	next := map[string]usage.Rules{"a": others, "b": listed}
 	delete(next, <-inside)
