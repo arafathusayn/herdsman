@@ -84,6 +84,9 @@ message UsageOrgStatus {
   bool other_settings = 10;
   // The sign-in was not compared with the keychain yet, so nothing is recorded.
   bool unchecked = 11;
+  // How many reports about the person's own account wait, at all addresses together. A
+  // new sign-in deletes them. Not set is not known, which is not 0.
+  optional int64 personal_waiting = 12;
 }
 
 // UsageAddressStatus is how the reports to one address go.

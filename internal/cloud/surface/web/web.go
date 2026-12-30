@@ -75,7 +75,8 @@ type Options struct {
 	Figures  Figures
 	// Full is the error of a store that has no room for new content.
 	Full error
-	// Refused gets why a sign-in was refused. The person does not hear it.
+	// Refused gets why a sign-in was refused. The person hears only that an account is not
+	// of this organisation.
 	Refused func(people.Reason)
 	// Trouble gets an error that nobody at a browser can do anything about.
 	Trouble func(error)
@@ -236,7 +237,9 @@ func (o Options) signOut(r *http.Request) error {
 }
 
 // fail says one of two things: the sign-in was refused, or something is wrong here. Why
-// somebody was refused, such as that they were removed, is only for the log.
+// somebody was refused, such as that they were removed, is only for the log. An account from
+// elsewhere is the exception: the provider's proof says that before anybody looks whether the
+// Cloud knows the person, so it tells nothing about them.
 func (o Options) fail(w http.ResponseWriter, err error) {
 	if errors.Is(err, people.ErrProofRefused) || errors.Is(err, people.ErrNotSignedIn) {
 		o.refused(w, people.ReasonOf(err))
@@ -249,7 +252,11 @@ func (o Options) fail(w http.ResponseWriter, err error) {
 func (o Options) refused(w http.ResponseWriter, why people.Reason) {
 	o.Refused(why)
 	o.over(w)
-	show(w, http.StatusForbidden, "refused", nil)
+	page := "refused"
+	if why == people.OtherDomain {
+		page = "elsewhere"
+	}
+	show(w, http.StatusForbidden, page, nil)
 }
 
 func (o Options) over(w http.ResponseWriter) {

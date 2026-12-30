@@ -14,6 +14,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/identity/keyring"
 	"github.com/arafathusayn/herdsman/internal/identity/oidc"
+	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -75,16 +77,19 @@ func (p peopleStore) change(write func(c store.Conn) error, tell func(org string
 	return err
 }
 
-func (p peopleStore) SignIn(ctx context.Context, r identity.Record) error {
+func (p peopleStore) SignIn(ctx context.Context, r identity.Record) (deleted identity.Deleted, err error) {
 	held := store.UsagePerson{Issuer: r.Person.Issuer, Subject: r.Person.Subject, Email: r.Person.Email, Client: r.Client, SignIn: r.ID, SignedIn: p.d.now()}
-	return p.change(func(c store.Conn) error {
+	err = p.change(func(c store.Conn) error {
 		return c.Tx(func(tx store.Conn) error {
 			if err := ctx.Err(); err != nil { // The turn to write can have taken a while.
 				return err
 			}
-			return store.SignInUsageIn(tx, p.org, held)
+			gone, err := store.SignInUsageIn(tx, p.org, held)
+			deleted = identity.Deleted(gone)
+			return err
 		})
 	}, p.d.usage.senders.Resume)
+	return deleted, err
 }
 
 // End interrupts also when the end cannot be written, because the provider has ended
@@ -357,7 +362,37 @@ func (s authRPC) BeginLogin(ctx context.Context, req *daemonv1.AuthServiceBeginL
 	if err != nil {
 		return nil, authFailure(err)
 	}
-	return &daemonv1.AuthServiceBeginLoginResponse{Attempt: attempt.ID, Address: address, Org: org}, nil
+	res := &daemonv1.AuthServiceBeginLoginResponse{Attempt: attempt.ID, Address: address, Org: org}
+	if err := d.ops.Read(func(c store.Conn) error { return c.Tx(func(tx store.Conn) error { return tellReports(tx, res) }) }); err != nil {
+		res.Waiting, res.PersonalOn = nil, nil // Not known. The sign-in itself does not need it.
+		d.logf("usage: the reports that wait for %s cannot be counted: %v", org, err)
+	}
+	return res, nil
+}
+
+// tellReports adds what a new sign-in has an effect on: the reports that wait, and whether
+// the person said yes to those about their own account. The yes of a sign-in that has ended
+// counts too, because its reports still wait.
+func tellReports(c store.Conn, res *daemonv1.AuthServiceBeginLoginResponse) error {
+	waiting, err := store.CountUsageWaiting(c, res.GetOrg())
+	if err != nil {
+		return err
+	}
+	held, _, err := store.ReadUsagePerson(c, res.GetOrg())
+	if err != nil {
+		return err
+	}
+	agreed, _, err := outbox.New(c, res.GetOrg()).Consents()
+	if err != nil {
+		return err
+	}
+	res.Waiting = authReports(waiting.Personal, waiting.Other)
+	res.PersonalOn = new(slices.ContainsFunc(agreed, func(yes usage.Consent) bool { return yes.GivenIn(held.SignIn) }))
+	return nil
+}
+
+func authReports(personal, other int64) *daemonv1.AuthReports {
+	return &daemonv1.AuthReports{Personal: personal, Other: other}
 }
 
 // login finds the sign-in between BeginLogin and FinishLogin, and nil for one that
@@ -386,11 +421,13 @@ func (s authRPC) FinishLogin(ctx context.Context, req *daemonv1.AuthServiceFinis
 	if err != nil {
 		return nil, authFailure(err)
 	}
-	if !wantsSecret {
-		s.d.signInIsChecked(org)
-		s.d.checkUsage()
+	if wantsSecret {
+		return &daemonv1.AuthServiceFinishLoginResponse{NeedsClientSecret: true}, nil
 	}
-	return &daemonv1.AuthServiceFinishLoginResponse{Email: who.Email, NeedsClientSecret: wantsSecret}, nil
+	s.d.signInIsChecked(org)
+	s.d.checkUsage()
+	gone := attempt.Deleted()
+	return &daemonv1.AuthServiceFinishLoginResponse{Email: who.Email, Deleted: authReports(gone.Personal, gone.Other)}, nil
 }
 
 // CancelLogin implements AuthService.

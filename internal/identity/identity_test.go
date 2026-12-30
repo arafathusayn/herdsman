@@ -36,6 +36,7 @@ type fake struct {
 	person  *identity.Record
 	left    bool // the item has to go
 	peopleE error
+	waited  identity.Deleted // goes with the next sign-in
 }
 
 func (f *fake) set(client string) { f.client.Store(&client) }
@@ -118,14 +119,14 @@ func (p people) Read() (identity.Record, bool, error) {
 	return *p.person, true, nil
 }
 
-func (p people) SignIn(ctx context.Context, r identity.Record) error {
+func (p people) SignIn(ctx context.Context, r identity.Record) (identity.Deleted, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return identity.Deleted{}, err
 	}
 	if p.peopleE == nil {
 		p.person, p.left = &r, false
 	}
-	return p.peopleE
+	return p.waited, p.peopleE
 }
 func (p people) End() error     { p.person.Ended = true; return nil }
 func (p people) SignOut() error { p.person, p.left = nil, true; return nil }
@@ -365,6 +366,33 @@ func testASignInThatNobodyClaims(t *testing.T) {
 	a.Close()
 	if _, err := a.Begin(); err == nil {
 		t.Error("it began after the end")
+	}
+}
+
+// What a sign-in deleted is known only when it counts.
+func TestASignInSaysWhatItDeleted(t *testing.T) {
+	f, a, _ := signedIn(t)
+	f.waited, f.secret = identity.Deleted{Personal: 3, Other: 2}, true
+	begin := func() *identity.Attempt {
+		t.Helper()
+		at, err := a.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, wants, err := at.Finish(t.Context(), ""); err != nil || !wants || at.Deleted() != (identity.Deleted{}) {
+			t.Fatalf("before the secret: %v, %v, %+v", wants, err, at.Deleted())
+		}
+		return at
+	}
+	f.peopleE = errors.New("the database is full")
+	at := begin()
+	if _, _, err := at.Finish(t.Context(), "s3"); !errors.Is(err, f.peopleE) || at.Deleted() != (identity.Deleted{}) {
+		t.Errorf("a sign-in that could not be written: %v, %+v", err, at.Deleted())
+	}
+	f.peopleE = nil
+	at = begin()
+	if _, _, err := at.Finish(t.Context(), "s3"); err != nil || at.Deleted() != f.waited {
+		t.Errorf("%v, %+v", err, at.Deleted())
 	}
 }
 

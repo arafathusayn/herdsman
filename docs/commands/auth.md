@@ -36,6 +36,12 @@ from the provider's console, for a provider that demands the client's secret.
 Without it you are asked for the secret, and only then. --org says which
 organisation, when the settings have more than one.
 
+A new sign-in needs a new yes for reports about your own account, and deletes those
+that still wait when it is complete. When somebody else was signed in before, it
+deletes everything that waits then. The command says so before it opens the browser,
+and afterwards how many it deleted, if there were any. A refusal by the address often
+passes by itself, so look at herdsman usage status before you sign in again.
+
 exit codes:
   0  signed in
   1  it did not work; the message says why

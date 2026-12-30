@@ -17,6 +17,9 @@ kept. Without --to it goes back to its original path, or beside it when that
 path is taken. Nothing is overwritten; a conflict stops with both sides named.
 A tree that goes elsewhere while its branch has moved or is checked out in
 another worktree is restored at the recorded commit, on no branch.
+A snapshot that is restored already is refused without --to, and the message
+names the earlier operation and its path. When only a copy went elsewhere and
+the original path is free, the tree goes back there. --to makes another copy.
 
 A note says what did not come back with the tree, such as a repository that is
 not kept with the snapshot, and what to do about it. With --json it is in

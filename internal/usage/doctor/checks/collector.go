@@ -60,15 +60,19 @@ func taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor
 	case o.GetSignIn() == "signed_out":
 		return failed(logIn(a.org), "it answers, but nobody is signed in, so it gets no reports")
 	case o.GetOtherSettings():
-		return failed(logIn(a.org), "it answers, but the sign-in is for another provider, client or domain than the settings have, so it gets no reports")
-	case o.GetSignIn() == "ended", at.GetFix() == "sign_in":
-		return failed(logIn(a.org), "it answers, but the sign-in has ended, so it gets no reports")
+		return costly(failed(logIn(a.org), "it answers, but the sign-in is for another provider, client or domain than the settings have, so it gets no reports"), o)
+	case o.GetSignIn() == "ended":
+		return costly(failed(logIn(a.org), "it answers, but the sign-in has ended, so it gets no reports"), o)
 	case o.GetUnchecked():
 		return skipped(restart, "it answers, but it gets no reports before the daemon has compared the sign-in with the keychain")
-	case at.GetFix() == "access" && before:
-		return failed(logIn(a.org), "it answers, but it does not accept your sign-in any more; it last took a report at %s. When a new sign-in does not help, ask whoever runs it", last)
+	case at.GetFix() == "sign_in": // The sign-in is still good, so the next try can go well.
+		return costly(failed(status(a.org), "it answers, but the last try found no sign-in. "+doctor.TriesAgain+"; look at the command after that. If there still is none then, sign in again"), o)
 	case at.GetFix() == "access":
-		return failed(logIn(a.org), "it answers, but it does not accept your sign-in; ask whoever runs it to let you report when a new sign-in does not help")
+		took := ""
+		if before {
+			took = " It last took a report at " + last + "."
+		}
+		return costly(failed(status(a.org), "it answers, but it did not accept your sign-in.%s "+doctor.TriesAgain+"; look at the command after that. If it still refuses you then, first ask whoever runs it to let you report. Only if that does not help, sign in again", took), o)
 	case at.GetFix() == "address":
 		where, next := s.entry(Org{Name: a.org}.key("endpoints"), a.place)
 		return failed(next, "it answers, but not as one that takes reports, so they are stopped; correct %s", where)

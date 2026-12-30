@@ -176,8 +176,8 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"it does not know": {func(m *machine) { m.gone = checks.ErrDown }, "sign-in", doctor.Skipped, "herdsman daemon start", "only the daemon"},
 		"not reachable":    {func(m *machine) { m.away = errors.New("the address did not answer in time") }, "collector", doctor.Failed, "curl -sSv https://collector.example.org", "the address did not answer in time"},
 		"a certificate":    {func(m *machine) { m.away = checks.ErrCertificate }, "collector", doctor.Failed, "openssl s_client -connect collector.example.org:443 -servername collector.example.org </dev/null", "shows it"},
-		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman auth login --org acme", "does not accept your sign-in any more"},
-		"no token":         {func(m *machine) { m.address().Fix = "sign_in" }, "collector", doctor.Failed, "herdsman auth login --org acme", "sign-in has ended"},
+		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman usage status --org acme", "did not accept your sign-in"},
+		"no token":         {func(m *machine) { m.address().Fix = "sign_in" }, "collector", doctor.Failed, "herdsman usage status --org acme", "found no sign-in"},
 		"reports stopped":  {func(m *machine) { m.address().Fix, m.address().Stopped = "address", true }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "entry 1 of usage.orgs.acme.endpoints"},
 		"no address":       {func(m *machine) { m.settings.Orgs[0].Endpoints = nil }, "collector", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no organisation has an address"},
 		"nor a queue":      {func(m *machine) { m.settings.Orgs[0].Endpoints = nil }, "queue", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no organisation has an address"},
@@ -298,7 +298,7 @@ func TestNoValueOfTheSettingsIsShown(t *testing.T) {
 // An address that asks for a sign-in answers the empty request with 401, whoever is signed
 // in here. What the person needs to know is what became of their own reports.
 func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
-	const signIn = "herdsman auth login --org acme"
+	const signIn, wait = "herdsman auth login --org acme", "herdsman usage status --org acme"
 	took := now.Add(-24 * time.Hour).Local().Format("2006-01-02 15:04")
 	for name, c := range map[string]struct {
 		change func(m *machine)
@@ -310,11 +310,12 @@ func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
 		"nobody is signed in": {func(m *machine) { m.org().SignIn = "signed_out" }, doctor.Failed, signIn, "it answers, but nobody is signed in"},
 		"other settings": {func(m *machine) { m.org().SignIn, m.org().OtherSettings = "ended", true }, doctor.Failed, signIn,
 			"it answers, but the sign-in is for another provider, client or domain than the settings have"},
-		"the sign-in ended":  {func(m *machine) { m.org().SignIn = "ended" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
-		"no new token":       {func(m *machine) { m.address().Fix = "sign_in" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
-		"not compared yet":   {func(m *machine) { m.org().Unchecked = true }, doctor.Skipped, "herdsman daemon restart", "keychain"},
-		"no access any more": {func(m *machine) { m.address().Fix = "access" }, doctor.Failed, signIn, "does not accept your sign-in any more; it last took a report at " + took},
-		"never had access":   {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, doctor.Failed, signIn, "it answers, but it does not accept your sign-in; ask whoever runs it"},
+		"the sign-in ended":   {func(m *machine) { m.org().SignIn = "ended" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
+		"refused, then ended": {func(m *machine) { m.org().SignIn, m.address().Fix = "ended", "access" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
+		"no new token":        {func(m *machine) { m.address().Fix = "sign_in" }, doctor.Failed, wait, "the last try found no sign-in"},
+		"not compared yet":    {func(m *machine) { m.org().Unchecked = true }, doctor.Skipped, "herdsman daemon restart", "keychain"},
+		"no access any more":  {func(m *machine) { m.address().Fix = "access" }, doctor.Failed, wait, "did not accept your sign-in. It last took a report at " + took + ". herdsman tries again by itself, normally in about an hour"},
+		"never had access":    {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, doctor.Failed, wait, "it answers, but it did not accept your sign-in. herdsman tries again by itself, normally in about an hour"},
 		"all refused": {func(m *machine) {
 			m.address().LastSuccess, m.address().Refused, m.address().LastRefusal = 0, 4, "status 422"
 		}, doctor.Failed, "herdsman usage status --org acme", "it answers, but the daemon knows of no report of this account that it took, and of 4 that it refused: status 422"},
@@ -349,6 +350,67 @@ func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
 				if f.Check == "collector" && (f.State != c.state || f.Next != c.next || !strings.Contains(f.Detail, c.says)) {
 					t.Errorf("%s, status %d: %+v", name, status, f)
 				}
+			}
+		}
+	}
+}
+
+// Each line that leads to a new sign-in says what that deletes, when something about the own
+// account waits. One that has time names the wait first, and who can help before the sign-in.
+func TestTheDoctorSaysWhatANewSignInDeletes(t *testing.T) {
+	const signIn, deletes = "herdsman auth login --org acme", "a new sign-in deletes the 3 reports about your own account that wait"
+	for name, c := range map[string]struct {
+		change func(m *machine)
+		lines  map[string]string // of each check that says it, its next step
+	}{
+		"ended":          {func(m *machine) { m.org().SignIn, m.daemon.ReceiverPort = "ended", 0 }, map[string]string{"receiver": signIn, "sign-in": signIn, "collector": signIn}},
+		"other settings": {func(m *machine) { m.org().SignIn, m.org().OtherSettings = "ended", true }, map[string]string{"sign-in": signIn, "collector": signIn}},
+		"refused":        {func(m *machine) { m.address().Fix = "access" }, map[string]string{"collector": "herdsman usage status --org acme"}},
+		"refused always": {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, map[string]string{"collector": "herdsman usage status --org acme"}},
+		"no new token":   {func(m *machine) { m.address().Fix = "sign_in" }, map[string]string{"collector": "herdsman usage status --org acme"}},
+		"not compared":   {func(m *machine) { m.org().Unchecked = true }, nil},
+		"it works":       {func(*machine) {}, nil},
+	} {
+		for _, waiting := range []*int64{new(int64(3)), new(int64(0)), nil} {
+			m := good()
+			m.org().PersonalWaiting = waiting
+			c.change(m)
+			for _, f := range m.look(t) {
+				next, wanted := c.lines[f.Check]
+				if waiting == nil || *waiting == 0 {
+					wanted = false
+				}
+				if strings.Contains(f.Detail, deletes) != wanted || wanted && f.Next != next || !wanted && strings.Contains(f.Detail, "deletes") {
+					t.Errorf("%s: %+v", name, f)
+				}
+				if f.Check != "collector" || !strings.HasPrefix(name, "refused") {
+					continue
+				}
+				wait, ask, again := strings.Index(f.Detail, "tries again by itself"), strings.Index(f.Detail, "ask whoever runs it"), strings.LastIndex(f.Detail, "sign in again")
+				if wait < 0 || ask < wait || again < ask {
+					t.Errorf("%s: the steps are not in their order: %s", name, f.Detail)
+				}
+			}
+		}
+	}
+}
+
+// While the sign-in is not compared with the keychain the port is closed, and a new sign-in is
+// not what opens it.
+func TestAClosedPortWaitsForTheKeychain(t *testing.T) {
+	for _, unchecked := range []bool{true, false} {
+		m := good()
+		m.daemon.ReceiverPort, m.org().Unchecked, m.org().PersonalWaiting = 0, unchecked, new(int64(3))
+		for _, f := range m.look(t) {
+			if f.Check != "receiver" {
+				continue
+			}
+			next, detail := "herdsman auth login --org acme", "somebody is signed in"
+			if unchecked {
+				next, detail = "herdsman daemon restart", "keychain"
+			}
+			if f.State != doctor.Skipped || f.Next != next || !strings.Contains(f.Detail, detail) || unchecked == strings.Contains(f.Detail, "deletes") {
+				t.Errorf("unchecked %v: %+v", unchecked, f)
 			}
 		}
 	}

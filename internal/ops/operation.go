@@ -33,6 +33,17 @@ const (
 	OpStale    OpState = "stale"    // a precondition changed before the first effect
 )
 
+// parked says whether only a person can end the operation.
+func (s OpState) parked() bool { return s == OpStopped || s == OpConflict }
+
+// words is the state as a sentence has it.
+func (s OpState) words() string {
+	if s == OpConflict {
+		return "in conflict"
+	}
+	return string(s)
+}
+
 // StepState is one step's state.
 type StepState string
 
@@ -115,6 +126,9 @@ type Spec struct {
 	Preconditions []Precondition `json:"preconditions,omitempty"`
 	Locks         []string       `json:"locks,omitempty"`
 	Steps         []StepSpec     `json:"steps"`
+	// admit is the last word on the operation: it runs in the transaction that
+	// writes it down, once its locks are free, and an error leaves nothing.
+	admit func(store.Conn) error
 }
 
 // Operation is a journaled operation.
@@ -230,7 +244,8 @@ func specSHA(s Spec) string {
 }
 
 // Submit journals an operation and takes its locks, before any effect. A
-// repeated key returns the operation it already named.
+// repeated key returns the operation it already named. A caller that has gone by
+// the time the journal is free submits nothing.
 func (e *Engine) Submit(ctx context.Context, s Spec) (*Operation, error) {
 	if err := e.normalize(&s); err != nil {
 		return nil, err
@@ -260,6 +275,14 @@ func (e *Engine) Submit(ctx context.Context, s Spec) (*Operation, error) {
 			}
 		}
 		if err := checkLocks(c, s.Locks, e.draining > 0); err != nil {
+			return err
+		}
+		if s.admit != nil {
+			if err := s.admit(c); err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		id = newULID(e.opt.Now())
@@ -398,9 +421,16 @@ func (e *Engine) afterFailure(ctx context.Context, op *Operation, st Step, aerr 
 	return false, e.stop(op.ID, st.Ordinal, OpStopped, fmt.Sprintf("step %d failed (%v) and its effect cannot be told; %s", st.Ordinal, aerr, resumeLine(op.ID, st.Ordinal)))
 }
 
+// resumeLine is how a person ends a parked operation: each command is one that a
+// shell runs as it is.
 func resumeLine(id string, ordinal int) string {
-	return fmt.Sprintf("check it, then resolve with: ops resolve %s %d done|rerun", id, ordinal)
+	resolve := fmt.Sprintf("herdsman daemon ops resolve %s %d", id, ordinal)
+	return fmt.Sprintf("look at it with: herdsman daemon ops show %s; if what step %d does has happened, resolve it with: %s done; if it has not, run the step again with: %s rerun", id, ordinal, resolve, resolve)
 }
+
+// oldResumeLine is in the reasons that versions up to 1.0.0-rc.5 wrote. No such
+// command exists.
+const oldResumeLine = "resolve with: ops resolve "
 
 // newULID is a sortable id: 48 bits of milliseconds and 80 random bits.
 func newULID(t time.Time) string {

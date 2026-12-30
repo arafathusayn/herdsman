@@ -27,7 +27,8 @@ You need:
 
 - a computer that is always on, with a disk that only you and people you trust can reach;
 - a name for it, such as `cloud.example.com`, and a proxy that serves HTTPS under that name;
-- Google Workspace with a domain of your own, such as `example.com`.
+- Google Workspace with a domain of your own, such as `example.com`;
+- `openssl`, which makes the keys below. Small systems and container images often do not have it.
 
 ### 1. Make a client at Google
 
@@ -140,7 +141,7 @@ This is off, and you can leave it out. With it, people can do this in a browser:
 
 - **People.** See whom they may see. An admin of the Cloud can end access, remove somebody, take them back, and make or dismiss admins.
 - **Projects.** See their projects with members and repositories. Whoever may change a project with the command line can do it here too.
-- **Usage.** See their own, that of a project they are the admin of, and as an admin of the Cloud that of everybody.
+- **Usage.** See their own, that of a project they are the admin of, and as an admin of the Cloud that of everybody. herdsman sends no usage of a project yet, so that page has something only when another program sent it.
 
 The rights are the same as those of the commands, and a page offers only what its reader may do. A change that takes something away or makes somebody an admin has a page that names the person or the project and asks first. To purge a person, use the command line.
 
@@ -387,11 +388,17 @@ herdsman auth setup --domain example.com --client-file client.json \
 herdsman usage status
 ```
 
+`client.json` is the file of the client of the type Desktop app, from [step 1](#1-make-a-client-at-google). Ask the administrator who runs your Cloud for it: the Cloud gives it only to `herdsman cloud login`, and not to `herdsman auth`. A later sign-in can ask for the client's secret again. Then add the same file: `herdsman auth login --client-file client.json`.
+
 With `none`, the days are reported and no limits. To see how close the accounts of your organisation are to their limits, name them there, as `claude:<organisation id>`; see [`herdsman auth`](commands/auth.md).
 
 In settings that are there already, it is the value of `endpoints` for your organisation; see the [configuration reference](config.md). What is reported, and what is off until each person says yes, does not change: `herdsman usage show` prints it.
 
-The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and sends them again, at the latest after about an hour. A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.
+The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and tries again by itself, normally in about an hour, while the daemon runs and usage reporting is on. Look at `herdsman usage status` after that. If the Cloud still refuses them, ask an admin of the Cloud first.
+
+**Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits is deleted. The command says so before it opens the browser, and afterwards how many it deleted, if there were any.
+
+A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.
 
 No command shows the usage at the Cloud. A program can ask for it with the [Go SDK](sdk.md). For a weekly report from a file, use an [OpenTelemetry Collector](usage-collector.md).
 

@@ -351,11 +351,6 @@ func TestEveryRefusalLooksTheSame(t *testing.T) {
 	}
 	others := map[string]func(b *browser) string{
 		"unknown to Google": func(b *browser) string { _, v := b.begin("x"); v.Back.Code = "none"; return callback(v.Back) },
-		"another domain": func(b *browser) string {
-			back, v := b.begin("x")
-			v.Refusal = people.Refusal{Reason: people.OtherDomain}
-			return back
-		},
 		"an ended access": func(b *browser) string {
 			back, _ := b.begin("ended")
 			s.Clock.Add(time.Second)
@@ -371,8 +366,74 @@ func TestEveryRefusalLooksTheSame(t *testing.T) {
 			t.Errorf("%s:\n%s\nwant\n%s", name, got, removed)
 		}
 	}
-	if len(s.reasons) != 5 || len(s.troubles) != 0 {
+	if len(s.reasons) != 4 || len(s.troubles) != 0 {
 		t.Error(s.reasons, s.troubles)
+	}
+}
+
+// refusedPage is what everybody gets who is refused, but for the one of
+// TestAnAccountFromElsewhereHearsWhichOneToUse. It has to stay as it is, to the byte.
+const refusedPage = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/style.css">
+<title>Not signed in - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>That did not work</h1>
+<p>A sign-in has to be finished within five minutes, in the browser and the window that began it, and with an account that may come in here.</p>
+<p>Try again. If it goes wrong again, ask an admin of your organisation.</p>
+<form method="post" action="/sign-in"><button>Sign in with Google</button></form>
+</main>
+</body>
+</html>
+`
+
+// An account of no organisation or of another one is refused before this Cloud looks whether
+// it knows the person. So its page can say which account to use, and says nothing else.
+func TestAnAccountFromElsewhereHearsWhichOneToUse(t *testing.T) {
+	const sentence = "<p>Use a Google Workspace account from the organisation that runs this Cloud.</p>\n"
+	s := newSite(t)
+	page := func(why people.Reason) (*http.Response, string) {
+		t.Helper()
+		b := s.browser()
+		back, v := b.begin("x")
+		v.Refusal = people.Refusal{Reason: why}
+		res := b.get(back)
+		return res, text(res)
+	}
+	generic, body := page(people.PersonRemoved)
+	if generic.StatusCode != http.StatusForbidden || body != refusedPage {
+		t.Fatalf("%s\n%s", generic.Status, body)
+	}
+	for _, why := range []people.Reason{people.NoToken, people.WrongKind, people.Expired, people.PastMark, people.Reused, people.AccessEnded, people.EndUndated, people.OlderEpoch,
+		people.LaterClock, people.BadProof, people.OldProof, people.OtherPerson, people.BadChallenge, people.BadState, people.BadNonce, people.Closed, people.OtherTool, people.NotPresent, "one of tomorrow"} {
+		if res, got := page(why); res.StatusCode != http.StatusForbidden || got != refusedPage {
+			t.Errorf("%s: %s\n%s", why, res.Status, got)
+		}
+	}
+	res, got := page(people.OtherDomain)
+	if res.StatusCode != http.StatusForbidden || strings.Count(got, sentence) != 1 || strings.Contains(got, "example.org") || strings.Contains(got, "@") {
+		t.Errorf("%s\n%s", res.Status, got)
+	}
+	// Apart from the sentence, the two pages and their headers are the same.
+	start, end := strings.Index(refusedPage, "<p>"), strings.LastIndex(refusedPage, "</p>\n")+len("</p>\n")
+	if got != refusedPage[:start]+sentence+refusedPage[end:] {
+		t.Errorf("%s", got)
+	}
+	for _, r := range []*http.Response{generic, res} {
+		r.Header.Del("Content-Length")
+		r.Header.Del("Date")
+	}
+	if !maps.EqualFunc(generic.Header, res.Header, slices.Equal) {
+		t.Errorf("headers %v, want %v", res.Header, generic.Header)
+	}
+	if last := s.reasons[len(s.reasons)-1]; last != people.OtherDomain {
+		t.Errorf("the log has %q", last)
 	}
 }
 
