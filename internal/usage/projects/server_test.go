@@ -37,9 +37,9 @@ type history struct {
 type running struct {
 	id, service string
 	counter
-	made, told int64
-	last       time.Time // the end of the last difference
-	late       []chunk
+	made int64
+	last time.Time // the end of the last difference
+	late []chunk
 }
 
 // chunk is one piece of work that the tool has not told yet, and what is true about it.
