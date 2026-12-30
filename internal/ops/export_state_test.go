@@ -88,6 +88,35 @@ func TestExportLeavesTheNoteOfTheCloud(t *testing.T) {
 	}
 }
 
+// They have the secret of a running session and values of the person's own settings.
+func TestExportLeavesTheSettingsOfARunningTool(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	private := []string{
+		filepath.Join("daemon", "usage-app", "one", "secret"),
+		filepath.Join("daemon", "usage-app", "one", "settings.json"),
+		filepath.Join("daemon", "usage-settings", "one.json"),
+	}
+	for _, name := range private {
+		write(t, filepath.Join(r.state, name), "private")
+	}
+	write(t, filepath.Join(r.state, "daemon", "usage-apple"), "kept")
+	dest := filepath.Join(t.TempDir(), "export")
+	if _, err := r.rec.Export(context.Background(), dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range private {
+		if _, err := os.Lstat(filepath.Join(dest, "state", name)); !os.IsNotExist(err) {
+			t.Errorf("%s is in the export: %v", name, err)
+		}
+	}
+	if got := read(t, filepath.Join(dest, "state", "daemon", "usage-apple")); got != "kept" {
+		t.Errorf("a file with a similar name: %q", got)
+	}
+	if err := ops.Import(context.Background(), dest, filepath.Join(t.TempDir(), "state")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An upgrade leaves a copy of the old account database beside the new one.
 func TestExportCopiesADatabaseBackup(t *testing.T) {
 	r := newRig(t, rigOptions{})
