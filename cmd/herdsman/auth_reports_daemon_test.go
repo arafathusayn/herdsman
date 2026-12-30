@@ -30,6 +30,7 @@ type reportsDesk struct {
 	settings *configv1.UsageOrg
 	db       store.Conn
 	socket   string
+	inWait   func() // happens while the browser is open
 }
 
 func newReportsDesk(t *testing.T) *reportsDesk {
@@ -91,6 +92,9 @@ func (k *reportsDesk) login() string {
 		},
 		tty: func() (io.ReadWriteCloser, error) { return nil, os.ErrNotExist },
 		browse: func(address string) {
+			if k.inWait != nil {
+				k.inWait()
+			}
 			if err := k.google.Agree(address); err != nil {
 				k.t.Error(err)
 			}
@@ -170,4 +174,26 @@ func TestSignInsAndTheirReportsWithTheRealDaemon(t *testing.T) {
 	// The two days of before the second sign-in wait too.
 	want("somebody else", k.login(), "(2 now)", "(6 now)", "Signed in as bob@example.org.", "deleted 6 reports that waited: 2 about a personal account and 4 others")
 	want("afterwards", k.status(), "Signed in as bob@example.org.", "https://a.example: no report was taken since the daemon started or you signed in; 0 waiting")
+}
+
+// Nothing waits and nobody said yes when the sign-in begins. A session of the person of before
+// still reports its day while the browser is open, and it goes when somebody else signs in.
+func TestAReportOfTheLastMomentWasAnnounced(t *testing.T) {
+	k := newReportsDesk(t)
+	k.login()
+	k.google.Be("bob@example.org", "example.org")
+	k.inWait = func() {
+		if err := outbox.New(k.db, "acme").Deliver(usagepkg.Rules{Endpoints: k.settings.GetEndpoints()}, "claude", func(usagepkg.Person, string) []usagepkg.Event {
+			return []usagepkg.Event{{ID: "day", Name: usagepkg.EventActive, Time: time.Now()}}
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	before, after, found := strings.Cut(k.login(), "Sign in in your browser")
+	if !found || !strings.Contains(before, "If somebody else was signed in for acme before, every report that still waits when this sign-in is complete is deleted.") {
+		t.Errorf("before the address: %q", before)
+	}
+	if !strings.Contains(after, "Signed in as bob@example.org.\nThis sign-in deleted 2 reports that waited: 0 about a personal account and 2 others.\n") {
+		t.Errorf("afterwards: %q", after)
+	}
 }

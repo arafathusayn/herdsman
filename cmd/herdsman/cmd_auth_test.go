@@ -26,6 +26,7 @@ type authDaemon struct {
 	org              string // the one that it chooses
 	waiting, deleted *daemonv1.AuthReports
 	personalOn       *bool
+	lost             error  // of a question for the status
 	broken           error  // of a sign-in that does not work in the end
 	shownAtBrowse    string // what the person had read when the browser opened
 }
@@ -54,7 +55,7 @@ func (d *authDaemon) Status(context.Context, *daemonv1.AuthServiceStatusRequest)
 	if d.state != "" {
 		res.SignIns = []*daemonv1.AuthSignIn{{Org: "first", State: "signed_in", Email: "bob@example.org"}, {Org: "acme", State: d.state, Email: "ada@example.org", Issuer: "https://id.example.org"}}
 	}
-	return res, d.err
+	return res, errors.Join(d.err, d.lost)
 }
 
 func (d *authDaemon) Logout(_ context.Context, r *daemonv1.AuthServiceLogoutRequest) (*daemonv1.AuthServiceLogoutResponse, error) {

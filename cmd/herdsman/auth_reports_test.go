@@ -17,24 +17,33 @@ func reports(personal, other int64) *daemonv1.AuthReports {
 // Everything about the reports is said before the address is shown and the browser opens.
 func TestALoginSaysWhatItDeletesBeforeTheBrowserOpens(t *testing.T) {
 	yes, no := true, false
+	short := []string{"If somebody else was signed in for acme before, every report that still waits when this sign-in is complete is deleted."}
 	for name, c := range map[string]struct {
 		waiting *daemonv1.AuthReports
 		yes     *bool
-		state   string // of the sign-in, for a daemon that does not count
+		state   string // of the sign-in; empty when the daemon does not name the organisation
 		says    []string
 	}{
-		"both kinds wait":           {reports(3, 2), &yes, "signed_in", []string{"acme", "new yes", "(3 now)", "somebody else", "everything", "(5 now)", "deletes nothing before it is complete"}},
-		"only others wait":          {reports(0, 2), &no, "signed_in", []string{"acme", "new yes", "(0 now)", "somebody else", "(2 now)"}},
-		"a yes and nothing waits":   {reports(0, 0), &yes, "ended", []string{"acme", "new yes", "(0 now)", "somebody else"}},
-		"never a yes":               {reports(0, 0), &no, "signed_in", nil},
-		"the first sign-in":         {reports(0, 0), &no, "signed_out", nil},
-		"an older daemon":           {nil, nil, "signed_in", []string{"acme", "new yes", "those that still wait", "somebody else"}},
-		"an older daemon, ended":    {nil, nil, "ended", []string{"acme", "new yes", "somebody else"}},
-		"an older daemon, no one":   {nil, nil, "signed_out", nil},
-		"half of an answer":         {reports(1, 0), nil, "signed_in", []string{"acme", "(1 now)"}},
-		"an older daemon, no state": {nil, nil, "", nil},
+		"both kinds wait":            {reports(3, 2), &yes, "signed_in", []string{"acme", "new yes", "(3 now)", "somebody else", "everything", "(5 now)", "deletes nothing before it is complete"}},
+		"only others wait":           {reports(0, 2), &no, "signed_in", []string{"acme", "new yes", "(0 now)", "somebody else", "(2 now)"}},
+		"a yes and nothing waits":    {reports(0, 0), &yes, "ended", []string{"acme", "new yes", "(0 now)", "somebody else"}},
+		"never a yes":                {reports(0, 0), &no, "signed_in", short},
+		"never a yes, ended":         {reports(0, 0), &no, "ended", short},
+		"never a yes, not known":     {reports(0, 0), &no, "", short},
+		"never a yes, no answer":     {reports(0, 0), &no, "lost", short},
+		"something waits for no one": {reports(0, 1), &no, "signed_out", []string{"acme", "(1 now)"}},
+		"the first sign-in":          {reports(0, 0), &no, "signed_out", nil},
+		"an older daemon":            {nil, nil, "signed_in", []string{"acme", "new yes", "those that still wait", "somebody else"}},
+		"an older daemon, ended":     {nil, nil, "ended", []string{"acme", "new yes", "somebody else"}},
+		"an older daemon, no one":    {nil, nil, "signed_out", nil},
+		"half of an answer":          {reports(1, 0), nil, "signed_in", []string{"acme", "(1 now)"}},
+		"an older daemon, no state":  {nil, nil, "", []string{"acme", "new yes", "those that still wait", "somebody else"}},
+		"no answer at all":           {nil, nil, "lost", []string{"acme", "new yes", "those that still wait", "somebody else"}},
 	} {
 		d := &authDaemon{waiting: c.waiting, personalOn: c.yes, state: c.state, org: "acme"}
+		if c.state == "lost" {
+			d.lost = errors.New("no answer")
+		}
 		_, out, errs := runAuth(t, d, "", "login")
 		before := out[:strings.Index(out, "Sign in in your browser")]
 		if errs != "" || (before == "") != (c.says == nil) {
@@ -44,6 +53,9 @@ func TestALoginSaysWhatItDeletesBeforeTheBrowserOpens(t *testing.T) {
 			if !strings.Contains(before, want) {
 				t.Errorf("%s: no %q in:\n%s", name, want, before)
 			}
+		}
+		if len(c.says) == 1 && strings.Count(before, "\n") != 2 {
+			t.Errorf("%s: more than one sentence:\n%s", name, before)
 		}
 		if c.waiting == nil && strings.Contains(before, " now)") {
 			t.Errorf("%s: a number that nobody gave:\n%s", name, before)
