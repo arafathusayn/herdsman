@@ -198,6 +198,7 @@ func TestAnUndoThatWaitsForAnExportEndsWithItsCallerAndWithAStop(t *testing.T) {
 	}
 	let <- struct{}{}
 	endsSoon(t, "the stop", stopped)
+	h.stop() // it waits for the end of Serve too
 	if after := accountFiles(t, h, inbox); !slices.Equal(before, after) {
 		t.Fatalf("the account changed: %.600q", after)
 	}
