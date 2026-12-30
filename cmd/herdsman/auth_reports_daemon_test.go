@@ -190,7 +190,7 @@ func TestAReportOfTheLastMomentWasAnnounced(t *testing.T) {
 		}
 	}
 	before, after, found := strings.Cut(k.login(), "Sign in in your browser")
-	if !found || !strings.Contains(before, "If somebody else was signed in for acme before, every report that still waits when this sign-in is complete is deleted.") {
+	if !found || !strings.Contains(before, shortWarning) {
 		t.Errorf("before the address: %q", before)
 	}
 	if !strings.Contains(after, "Signed in as bob@example.org.\nThis sign-in deleted 2 reports that waited: 0 about a personal account and 2 others.\n") {

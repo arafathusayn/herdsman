@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ type loginDesk struct {
 	daemonv1beta1.CloudLinkService // nil: only the methods below are called
 	calls                          []string
 	hello, ensure, begin, finish   error
+	asked                          error // of whoami and logout; nil stands for errNoDaemon
 	during                         func(ctx context.Context)
 	deadline                       time.Time // of BeginLogin
 }
@@ -53,12 +55,12 @@ func (d *loginDesk) CancelLogin(context.Context, *daemonv1beta1.CancelLoginReque
 
 func (d *loginDesk) WhoAmI(context.Context, *daemonv1beta1.WhoAmIRequest) (*daemonv1beta1.WhoAmIResponse, error) {
 	d.calls = append(d.calls, "whoami")
-	return nil, errNoDaemon
+	return nil, cmp.Or(d.asked, error(errNoDaemon))
 }
 
 func (d *loginDesk) Logout(context.Context, *daemonv1beta1.LogoutRequest) (*daemonv1beta1.LogoutResponse, error) {
 	d.calls = append(d.calls, "logout")
-	return nil, errNoDaemon
+	return nil, cmp.Or(d.asked, error(errNoDaemon))
 }
 
 func (d *loginDesk) run(ctx context.Context, args ...string) (int, string) {
@@ -115,6 +117,12 @@ func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
 		"bad usage":                   {loginDesk{hello: errNoDaemon}, []string{"login"}, "", 2, "--help"},
 		"whoami":                      {loginDesk{hello: errNoDaemon}, []string{"whoami"}, "whoami", 1, "not running"},
 		"logout":                      {loginDesk{hello: errNoDaemon}, []string{"logout"}, "logout", 1, "not running"},
+		"whoami, an older daemon":     {loginDesk{asked: older}, []string{"whoami"}, "whoami", 1, "herdsman daemon restart"},
+		"logout, an older daemon":     {loginDesk{asked: older}, []string{"logout"}, "logout", 1, "herdsman daemon restart"},
+		"whoami, another refusal":     {loginDesk{asked: rpc.Errorf(rpc.FailedPrecondition, "this daemon only reads")}, []string{"whoami"}, "whoami", 1, "herdsman cloud whoami: this daemon only reads\n"},
+		"an empty client file":        {loginDesk{}, append(slices.Clone(login), "--client-file", ""), "", 2, "--client-file needs a path"},
+		"an empty client file, =":     {loginDesk{}, append(slices.Clone(login), "--client-file="), "", 2, "--client-file needs a path"},
+		"an emptied client file":      {loginDesk{}, append(slices.Clone(login), "--client-file", "/srv/none.json", "--client-file="), "", 2, "--client-file needs a path"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := k.desk
@@ -122,7 +130,26 @@ func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
 			if got := strings.Join(d.calls, " "); got != k.calls || code != k.code || !strings.Contains(said, k.says) {
 				t.Errorf("%q ended with %d:\n%s", got, code, said)
 			}
+			if strings.Contains(said, "no such procedure") {
+				t.Errorf("it shows the call:\n%s", said)
+			}
 		})
+	}
+}
+
+// A daemon that is not running can be stopped or not installed, and nothing here knows which.
+// Only whoever wants to sign in is sent to the sign-in, because that starts one.
+func TestTheCloudCommandsSayHowToGetADaemon(t *testing.T) {
+	for verb, wantsLogin := range map[string]bool{"whoami": true, "logout": false} {
+		_, said := (&loginDesk{}).run(t.Context(), verb)
+		for _, want := range []string{"not running", "herdsman daemon start", "herdsman daemon install"} {
+			if !strings.Contains(said, want) {
+				t.Errorf("%s lacks %q:\n%s", verb, want, said)
+			}
+		}
+		if got := strings.Contains(said, "If you want to sign in: herdsman cloud login --url <url>"); got != wantsLogin || strings.Contains(said, "cloud login") != wantsLogin {
+			t.Errorf("%s:\n%s", verb, said)
+		}
 	}
 }
 

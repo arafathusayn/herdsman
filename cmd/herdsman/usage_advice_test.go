@@ -52,5 +52,10 @@ func TestUsageStatusTellsChangedSettingsFromAnEnd(t *testing.T) {
 		if _, out, _ := usageCall(t, d, "", "status"); !strings.Contains(out, says) || other && strings.Contains(out, "has ended") {
 			t.Errorf("%v:\n%s", other, out)
 		}
+		// Programs know "ended" for both, and an older daemon does not tell them apart.
+		code, out, _ := usageCall(t, d, "", "status", "--json")
+		if code != 1 || !strings.Contains(out, `"sign_in":"ended"`) || strings.Contains(out, `"settings_changed":true`) != other || strings.Contains(out, "settings_changed") != other {
+			t.Errorf("%v: %d, %s", other, code, out)
+		}
 	}
 }

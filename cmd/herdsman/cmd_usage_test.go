@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // usageDaemon answers as the daemon does.
@@ -100,6 +101,10 @@ func TestUsageStatusSaysWhatIsInTheWay(t *testing.T) {
 		}
 	}
 	if code, _, errs := usageCall(t, &usageDaemon{err: errors.New("no daemon")}, "", "status"); code != 1 || !strings.Contains(errs, "no daemon") {
+		t.Errorf("%d, %s", code, errs)
+	}
+	older := rpc.Errorf(rpc.Unimplemented, "no such procedure: x")
+	if code, _, errs := usageCall(t, &usageDaemon{err: older}, "", "status"); code != 1 || !strings.Contains(errs, "herdsman daemon restart") || strings.Contains(errs, "no such procedure") {
 		t.Errorf("%d, %s", code, errs)
 	}
 }

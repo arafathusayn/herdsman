@@ -190,6 +190,10 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 		fmt.Fprintf(stderr, "herdsman cloud %s: unknown or missing options; see herdsman cloud %s --help\n", verb, verb)
 		return 2
 	}
+	if err := namedFiles(fs, "client-file"); err != nil {
+		fmt.Fprintf(stderr, "herdsman cloud %s: %v\n", verb, err)
+		return 2
+	}
 	fmt.Fprint(stderr, cloudLinkBeta)
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "herdsman cloud %s: %s\n", verb, daemonWords(err))
@@ -235,7 +239,7 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	case "whoami":
 		got, err := service.WhoAmI(ctx, &daemonv1beta1.WhoAmIRequest{})
 		if err != nil {
-			return fail(err)
+			return fail(hintDaemon(err, ". If you want to sign in: herdsman cloud login --url <url>, which starts it, or installs it first"))
 		}
 		if asJSON {
 			return encodeCloudLink(got.GetLink(), stdout)
@@ -245,7 +249,7 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	got, err := service.Logout(ctx, &daemonv1beta1.LogoutRequest{})
 	switch {
 	case err != nil:
-		return fail(err)
+		return fail(hintDaemon(err, ""))
 	case got.GetStillKept():
 		return fail(fmt.Errorf("the sign-in at %s is not used any more, but it is not deleted from this computer yet; the daemon tries again: %s", got.GetAddress(), got.GetUnfinished()))
 	case got.GetAddress() == "":
@@ -277,6 +281,15 @@ func hintOlderDaemon(err error) error {
 		return errors.New("the daemon that runs is older than this command and cannot do this. It was left alone, because it can have work under way. Restart it with herdsman daemon restart, or with herdsman daemon install when its service is of an older herdsman")
 	}
 	return err
+}
+
+// hintDaemon is for a command that starts no daemon. It cannot tell a stopped one from one
+// that is not installed, so it names the way out of both, and more after that.
+func hintDaemon(err error, more string) error {
+	if down, missing := errors.AsType[*rpc.NotRunningError](err); missing {
+		return fmt.Errorf("%w. If it is not installed: herdsman daemon install%s", down, more)
+	}
+	return hintOlderDaemon(err)
 }
 
 func (c cloudLinkCLI) login(ctx context.Context, service daemonv1beta1.CloudLinkService, begin *daemonv1beta1.BeginLoginRequest, stdout io.Writer) (link *daemonv1beta1.CloudLink, err error) {
