@@ -46,6 +46,11 @@ func assertSameHeads(t *testing.T, dir string, reader *Reader) {
 		return
 	}
 	want, parseErr := parseWorktreeList(out)
+	for i := range want {
+		if !filepath.IsAbs(want[i].Path) { // As an older git prints it; the entry is always linked.
+			want[i].Path = filepath.Join(dir, ".git/worktrees/linked", want[i].Path)
+		}
+	}
 	if parseErr != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("heads differ (%v)\n got %+v\nwant %+v", parseErr, got, want)
 	}
