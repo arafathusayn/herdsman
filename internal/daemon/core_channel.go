@@ -201,6 +201,10 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 		return fmt.Errorf("a core channel needs a route name and absolute inbox and repository paths")
 	}
 	d.regMu.Lock()
+	if e := d.refuseStopping(); e != nil {
+		d.regMu.Unlock()
+		return e
+	}
 	rf, err := ReadRoutes(d.cfg.PrivateHome)
 	if err != nil {
 		d.regMu.Unlock()
@@ -213,6 +217,11 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 		}
 	} else {
 		if e := d.nameTaken(rf, q.Route, ""); e != nil {
+			d.regMu.Unlock()
+			return e
+		}
+		rf.Routes[q.Route] = RouteEntry{Inbox: q.Inbox, Repo: q.Repo, Created: d.now().Unix()}
+		if e := roomFor(d.withPending(rf)); e != nil {
 			d.regMu.Unlock()
 			return e
 		}
@@ -235,7 +244,6 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 				return err
 			}
 		}
-		rf.Routes[q.Route] = RouteEntry{Inbox: q.Inbox, Repo: q.Repo, Created: d.now().Unix()}
 		if err := d.writeRoutes(rf); err != nil {
 			d.regMu.Unlock()
 			return err

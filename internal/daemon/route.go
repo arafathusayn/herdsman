@@ -104,6 +104,9 @@ type Route struct {
 	ops  chan func()
 	quit chan struct{}
 	wg   sync.WaitGroup
+	// stopOnce makes the teardown one: a removal and the daemon's stop can
+	// both ask for it.
+	stopOnce sync.Once
 
 	// Actor-owned state.
 	lock       *os.File
@@ -202,15 +205,13 @@ func (r *Route) start() {
 }
 
 // stop ends the actor and frees the route's locks; queued operations are
-// answered busy by do.
+// answered busy by do. It returns when all that is over, whoever began it.
 func (r *Route) stop() {
-	select {
-	case <-r.quit:
-	default:
+	r.stopOnce.Do(func() {
 		close(r.quit)
-	}
-	r.wg.Wait()
-	r.closeFiles()
+		r.wg.Wait()
+		r.closeFiles()
+	})
 }
 
 // closeFiles frees the journal and the route lock (the kernel would on a
