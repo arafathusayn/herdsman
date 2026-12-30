@@ -59,6 +59,60 @@ func wantWayOut(t *testing.T, text, id string) {
 	}
 }
 
+// What a person did: undo twice, then clean the task, then undo again. Clean has
+// a connection of its own to the journal, as the command does.
+func TestUndoTwiceThenCleanThenUndoHangsNowhere(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	h.cfg.Effects = map[string]ops.Effect{"test.stuck": stuckStep{}}
+	h.start()
+	f := newCleanFixture(t, "[]")
+	f.svc.StateDir = h.ph
+	tree, _ := f.addTask("foo", true, time.Unix(1000, 0))
+	sdk := dialOps(t, h.ph)
+	clean := func() WorktreeCleanReport {
+		t.Helper()
+		plan := f.plan(WorktreeCleanPlanRequest{Selector: "foo"})
+		resp, err := f.svc.Clean(soon(t), WorktreeCleanRequest{Dir: f.main, Trees: plannedTrees(t, plan.Plans)})
+		if err != nil || len(resp.Reports) != 1 {
+			t.Fatalf("%+v, %v", resp, err)
+		}
+		return resp.Reports[0]
+	}
+	undo := func(id string) (*daemonv1.UndoResponse, error) {
+		return sdk.Undo(soon(t), &daemonv1.UndoRequest{Snapshot: id})
+	}
+	first := clean()
+	if first.Error != "" {
+		t.Fatal(first.Error)
+	}
+	restored, err := undo(first.Snapshot)
+	if err != nil || restored.GetTarget() != tree {
+		t.Fatalf("%v, %v", restored, err)
+	}
+	_, err = undo(first.Snapshot)
+	if failure := wantFailure(t, err, rpc.FailedPrecondition); !strings.Contains(failure.Message, restored.GetOperationId()) || !strings.Contains(failure.Message, tree) {
+		t.Errorf("%q does not name the first undo", failure.Message)
+	}
+	second := clean()
+	if second.Error != "" {
+		t.Fatal(second.Error)
+	}
+	if restored, err = undo(second.Snapshot); err != nil || restored.GetTarget() != tree {
+		t.Fatalf("%v, %v", restored, err)
+	}
+
+	// Whatever else stops with the task's lock: both say so at once.
+	id := stopped(t, h, ops.TaskLock("foo"))
+	refused := clean()
+	wantWayOut(t, refused.Error, id)
+	if _, err := os.Lstat(tree); err != nil {
+		t.Errorf("the refused clean took the tree: %v", err)
+	}
+	_, err = sdk.Undo(soon(t), &daemonv1.UndoRequest{Snapshot: second.Snapshot, Target: filepath.Join(t.TempDir(), "copy")})
+	wantWayOut(t, wantFailure(t, err, rpc.FailedPrecondition).Message, id)
+}
+
 // A verb of a route waits for an export, but for nothing that a person must end.
 func TestAVerbNamesTheWayOutOfAStoppedOperation(t *testing.T) {
 	h := newHarness(t)

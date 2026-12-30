@@ -111,6 +111,9 @@ const (
 	ResolveRerun
 )
 
+// resolvedByPerson is the detail of a step that is done because a person said so.
+const resolvedByPerson = "resolved by a person"
+
 // CheckResolve says whether Resolve would accept the step. It changes nothing.
 func (e *Engine) CheckResolve(id string, ordinal int) error {
 	return e.Read(func(c store.Conn) error {
@@ -159,7 +162,7 @@ func (e *Engine) Resolve(id string, ordinal int, d Decision) error {
 		}
 		now := e.now()
 		if d == ResolveDone {
-			if err := moveStep(c, id, ordinal, st.State, StepDone, "resolved by a person", now); err != nil {
+			if err := moveStep(c, id, ordinal, st.State, StepDone, resolvedByPerson, now); err != nil {
 				return err
 			}
 			if err := enqueue(c, id, st, now); err != nil {

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -187,17 +188,61 @@ func dropEmptyFolder(p string) error {
 	return nil
 }
 
+// ErrRestoredBefore means that an undo without a target would restore a snapshot
+// a second time.
+var ErrRestoredBefore = errors.New("undo: the snapshot was restored before")
+
+// earlierUndo is a finished undo of a snapshot.
+type earlierUndo struct{ op, target string }
+
+// earlierUndos are the finished undos of a snapshot, newest first. One that a
+// person marked as done is not among them: that frees the task, and does not say
+// whether the tree is there.
+func earlierUndos(c store.Conn, id string) ([]earlierUndo, error) {
+	var out []earlierUndo
+	err := c.Query(`SELECT o.id, s.spec FROM operations o JOIN operation_steps s ON s.op_id = o.id
+		WHERE o.kind = ? AND o.state = 'done' AND s.effect = ? AND s.detail <> ? ORDER BY o.id DESC`, []any{KindUndo, effectUndo, resolvedByPerson}, func(row store.Row) error {
+		var spec undoSpec
+		if json.Unmarshal([]byte(row.Text(1)), &spec) == nil && spec.Snapshot == id {
+			out = append(out, earlierUndo{op: row.Text(0), target: spec.Target})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// refuseRepeat refuses to restore a snapshot again for somebody who did not say
+// where to. An earlier copy at another path is no reason while the original one
+// is free, because the original is not back then.
+func refuseRepeat(c store.Conn, id, target, original string) error {
+	earlier, err := earlierUndos(c, id)
+	if err != nil || len(earlier) == 0 {
+		return err
+	}
+	const again = "if that is gone, or for another copy, name the place: herdsman undo %s --to <new path>"
+	at := slices.IndexFunc(earlier, func(u earlierUndo) bool { return gitrefs.SamePlace(u.target, original) })
+	if at >= 0 {
+		return fmt.Errorf("%w: operation %s put %s back at %s; "+again, ErrRestoredBefore, earlier[at].op, id, earlier[at].target, id)
+	}
+	if target == original {
+		return nil
+	}
+	return fmt.Errorf("%w: operation %s put a copy of %s at %s, and the original path %s is taken; "+again, ErrRestoredBefore, earlier[0].op, id, earlier[0].target, original, id)
+}
+
+// refuseTaken refuses a target that holds something.
+func refuseTaken(target, id string) error {
+	free, err := pathFree(target)
+	if err == nil && !free {
+		err = fmt.Errorf("%w: %s holds other files and the snapshot %s would replace them", snapshot.ErrTargetOccupied, target, id)
+	}
+	return err
+}
+
 func chooseTarget(q UndoRequest, id, original string) (string, bool, error) {
 	if q.Target != "" {
 		if !filepath.IsAbs(q.Target) {
 			return "", false, fmt.Errorf("undo: target %q must be absolute", q.Target)
-		}
-		free, err := pathFree(q.Target)
-		if err != nil {
-			return "", false, err
-		}
-		if !free {
-			return "", false, fmt.Errorf("%w: %s holds other files and the snapshot %s would replace them", snapshot.ErrTargetOccupied, q.Target, id)
 		}
 		return q.Target, q.Target == original, nil
 	}
@@ -248,6 +293,19 @@ func (r *Recovery) UndoFor(caller, ctx context.Context, q UndoRequest) (*UndoRes
 	if err != nil {
 		return nil, err
 	}
+	admit := func(c store.Conn) error {
+		if q.Target == "" {
+			if err := refuseRepeat(c, rec.ID, target, m.Worktree); err != nil {
+				return err
+			}
+		}
+		return refuseTaken(target, rec.ID)
+	}
+	// This look answers at once. The one that decides is made with the locks,
+	// because another undo can end while this one waits for them.
+	if err := r.eng.Read(admit); err != nil {
+		return nil, err
+	}
 	if err := r.refuseStore(rec, target); err != nil {
 		return nil, err
 	}
@@ -260,7 +318,7 @@ func (r *Recovery) UndoFor(caller, ctx context.Context, q UndoRequest) (*UndoRes
 	if err != nil {
 		return nil, err
 	}
-	op, err := r.runFor(caller, ctx, Spec{Kind: KindUndo, Plan: "restore snapshot " + rec.ID + " to " + target,
+	op, err := r.runFor(caller, ctx, Spec{Kind: KindUndo, admit: admit, Plan: "restore snapshot " + rec.ID + " to " + target,
 		Locks: []string{TaskLock(rec.Task), SnapshotLock(rec.ID)},
 		Steps: []StepSpec{{Name: "restore " + rec.ID, Effect: effectUndo, Key: "undo:" + target, Spec: string(spec)}}})
 	if err != nil {

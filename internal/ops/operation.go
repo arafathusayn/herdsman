@@ -126,6 +126,9 @@ type Spec struct {
 	Preconditions []Precondition `json:"preconditions,omitempty"`
 	Locks         []string       `json:"locks,omitempty"`
 	Steps         []StepSpec     `json:"steps"`
+	// admit is the last word on the operation: it runs in the transaction that
+	// writes it down, once its locks are free, and an error leaves nothing.
+	admit func(store.Conn) error
 }
 
 // Operation is a journaled operation.
@@ -273,6 +276,11 @@ func (e *Engine) Submit(ctx context.Context, s Spec) (*Operation, error) {
 		}
 		if err := checkLocks(c, s.Locks, e.draining > 0); err != nil {
 			return err
+		}
+		if s.admit != nil {
+			if err := s.admit(c); err != nil {
+				return err
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err
