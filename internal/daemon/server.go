@@ -305,9 +305,12 @@ func (d *Daemon) newOwner(adopted bool) Owner {
 	return o
 }
 
-// admitCreate runs every check of a create that changes nothing. The caller
-// holds regMu.
+// admitCreate runs every check of a create that changes nothing, and returns
+// the registry with the new route in it. The caller holds regMu.
 func (d *Daemon) admitCreate(q CreateRequest) (RoutesFile, *APIError) {
+	if e := d.refuseStopping(); e != nil {
+		return RoutesFile{}, e
+	}
 	if !validName(q.Repo) || !validName(q.Route) {
 		return RoutesFile{}, Errf("bad_request", "repo and route must be names of letters, digits, '.', '_' or '-'")
 	}
@@ -324,6 +327,10 @@ func (d *Daemon) admitCreate(q CreateRequest) (RoutesFile, *APIError) {
 	if e := d.nameTaken(rf, q.Route, ""); e != nil {
 		return RoutesFile{}, e
 	}
+	rf.Routes[q.Route] = RouteEntry{Inbox: filepath.Join(d.cfg.PrivateHome, q.Repo+"-"+q.Route), Repo: q.Repo, HerdrSocket: q.HerdrSocket, Created: d.now().Unix()}
+	if e := roomFor(d.withPending(rf)); e != nil {
+		return RoutesFile{}, e
+	}
 	return rf, nil
 }
 
@@ -334,7 +341,7 @@ func (d *Daemon) createRoute(q CreateRequest, res *CreateResult) *APIError {
 	if e != nil {
 		return e
 	}
-	dir := filepath.Join(d.cfg.PrivateHome, q.Repo+"-"+q.Route)
+	dir := rf.Routes[q.Route].Inbox
 	if err := mkdirDurable(dir); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return Errf("route_exists", "inbox %s exists; a new route never shares an inbox", dir)
@@ -349,7 +356,6 @@ func (d *Daemon) createRoute(q CreateRequest, res *CreateResult) *APIError {
 	if err := writeDurable(filepath.Join(dir, "state", "owner.json"), append(b, '\n'), 0o600); err != nil {
 		return Errf("internal", "owner: %v", err)
 	}
-	rf.Routes[q.Route] = RouteEntry{Inbox: dir, Repo: q.Repo, HerdrSocket: q.HerdrSocket, Created: d.now().Unix()}
 	if err := d.writeRoutes(rf); err != nil {
 		return Errf("internal", "routes.json: %v", err)
 	}
@@ -361,15 +367,26 @@ func (d *Daemon) createRoute(q CreateRequest, res *CreateResult) *APIError {
 func (d *Daemon) removeRoute(name string) *APIError {
 	d.regMu.Lock()
 	defer d.regMu.Unlock()
+	if e := d.refuseStopping(); e != nil {
+		return e
+	}
+	return d.forgetRoute(name, "")
+}
+
+// forgetRoute is removeRoute for the caller that holds regMu. The last step of
+// a delete calls it also while the daemon stops: the route's files are gone by
+// then, and Stop waits for the operation before it frees the account lock. With
+// an inbox, only a route that has this inbox is meant.
+func (d *Daemon) forgetRoute(name, inbox string) *APIError {
 	rf, err := ReadRoutes(d.cfg.PrivateHome)
 	if err != nil {
 		return Errf("internal", "%v", err)
 	}
-	if _, ok := rf.Routes[name]; !ok {
+	if e, ok := rf.Routes[name]; !ok || inbox != "" && filepath.Clean(e.Inbox) != filepath.Clean(inbox) {
 		return Errf("unknown_route", "route %s is not registered", name)
 	}
 	delete(rf.Routes, name)
-	if err := d.writeRoutes(rf); err != nil {
+	if err := d.shrinkRoutes(rf); err != nil {
 		return Errf("internal", "routes.json: %v", err)
 	}
 	d.mu.Lock()

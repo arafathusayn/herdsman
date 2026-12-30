@@ -622,12 +622,16 @@ func (v *registryView) close() {
 }
 
 // publishRegistry announces the full membership, with each route's current
-// epoch.
+// epoch. A route's actor can be busy for long, and whoever registers a route
+// holds the registry meanwhile, so nothing is announced once the daemon stops:
+// the stream ends then.
 func (v *registryView) publishRegistry() {
 	refs := []RouteRef{}
 	for name, feed := range v.feeds {
 		epoch := ""
-		feed.rt.always(func() { epoch = feed.rt.epoch })
+		if feed.rt.alwaysUnless(feed.rt.d.stopping, func() { epoch = feed.rt.epoch }) {
+			return
+		}
 		refs = append(refs, RouteRef{Route: name, Epoch: epoch})
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].Route < refs[j].Route })
