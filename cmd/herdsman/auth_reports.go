@@ -20,9 +20,10 @@ type loginEffect struct {
 
 func (e loginEffect) saidYes() bool { return e.yes != nil && *e.yes }
 
-// warn says what the sign-in will delete, before there is an address to go to. Reports can
-// still come while the browser is open, so also somebody with nothing waiting hears it. Only
-// when nobody was signed in is there nothing to say.
+// warn says what the sign-in will delete, before there is an address to go to. Reports, and
+// a yes to those about the own account, can still come while the browser is open, so also
+// somebody with nothing waiting hears both rules. Only when nobody was signed in is there
+// nothing to say.
 func (e loginEffect) warn(ctx context.Context, service daemonv1.AuthService, w io.Writer) {
 	personal, all := e.waiting.GetPersonal(), e.waiting.GetPersonal()+e.waiting.GetOther()
 	nothing := !e.saidYes() && all == 0
@@ -30,7 +31,7 @@ func (e loginEffect) warn(ctx context.Context, service daemonv1.AuthService, w i
 		return
 	}
 	if nothing && e.waiting != nil && e.yes != nil {
-		fmt.Fprintf(w, "If somebody else was signed in for %s before, every report that still waits when this sign-in is complete is deleted.\n\n", e.org)
+		fmt.Fprintf(w, "When this sign-in for %s is complete, reports about your own account that wait then are deleted, and new ones need a new yes from you. If somebody else was signed in before, every report that waits then is deleted.\n\n", e.org)
 		return
 	}
 	ownNow, allNow := "", ""
