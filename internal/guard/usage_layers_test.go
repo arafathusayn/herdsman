@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,22 +43,49 @@ func TestUsageReportImportsNoneOfItsAdapters(t *testing.T) {
 	importsOnly(t, "usage/report")
 	importsOnly(t, "usage/report/collectorfile", "internal/usage/report")
 	importsOnly(t, "usage/report/staffcsv")
-	files, err := filepath.Glob(filepath.Join(repoRoot, "internal/usage/report/*.go"))
-	if err != nil {
-		t.Fatal(err)
+	readsAndWritesNothing(t, "usage/report")
+}
+
+// The rules about usage per project get the time, the folders and the answers of the
+// Cloud as values.
+func TestProjectUsageRulesReachNothing(t *testing.T) {
+	importsOnly(t, "usage/projects", "internal/usage")
+	for _, path := range readsAndWritesNothing(t, "usage/projects") {
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(source), "time.Now") || strings.Contains(string(source), "time.Since") {
+			t.Errorf("%s reads a clock; the time comes in as a value", path)
+		}
+	}
+}
+
+// readsAndWritesNothing checks that a package has nothing to reach a file or the network
+// with, and returns its files without the tests.
+func readsAndWritesNothing(t *testing.T, core string) (out []string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(repoRoot, "internal", core, "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no files: %v", err)
 	}
 	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		out = append(out, path)
 		imports, err := fileImports(".", filepath.ToSlash(path))
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, imported := range imports {
 			outside, _, _ := strings.Cut(imported, "/")
-			if !strings.HasSuffix(path, "_test.go") && slices.Contains([]string{"bufio", "encoding", "flag", "io", "net", "os", "path"}, outside) {
-				t.Errorf("%s imports %s; the rules of the report read and write nothing", path, imported)
+			if slices.Contains([]string{"bufio", "encoding", "flag", "io", "net", "os", "path"}, outside) {
+				t.Errorf("%s imports %s; the rules in internal/%s read and write nothing", path, imported, core)
 			}
 		}
 	}
+	return out
 }
 
 // importsOnly checks that a package imports no other package of herdsman than these.

@@ -5,6 +5,7 @@
 package usage
 
 import (
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"strings"
@@ -22,6 +23,13 @@ type Person struct {
 func (p Person) same(other Person) bool {
 	return p.Issuer == other.Issuer && p.Subject == other.Subject
 }
+
+// SessionKey names a session that runs. It is the digest of the secret that the
+// messages of the session come with, so whoever sees it cannot send any.
+type SessionKey [sha256.Size]byte
+
+// KeyOf returns the name of the session that a secret is of.
+func KeyOf(secret string) SessionKey { return sha256.Sum256([]byte(secret)) }
 
 // Event is one fact to report. An event with the ID of an earlier one takes its
 // place.
@@ -48,16 +56,48 @@ const (
 	EventTokens = "herdsman.usage.tokens"
 )
 
+// Binding is whom the reports about a service come from, and under which yes, at one
+// moment. It is the zero value when nobody is signed in or the sign-in has ended.
+type Binding struct {
+	Person Person
+	Series string // of their Consent for the service; empty without one for this sign-in
+}
+
+// Handover is what one step of a session brings to the outbox.
+type Handover struct {
+	Service string
+	Binding Binding // the one that the events were made under
+	Events  []Event
+}
+
 // Outbox is where events wait to be sent.
 type Outbox interface {
-	// Deliver calls build with who is signed in and with the Series of their Consent
-	// for the service, which is empty without one for this sign-in. It queues the
-	// events that build returns for the addresses of the rules that build goes by,
-	// and the personal ones only for those that the consent reaches. All of it is one
-	// step: nobody signs out in between. It calls build once, or not at all when
-	// nobody is signed in or the sign-in has ended.
-	Deliver(rules Rules, service string, build func(who Person, series string) []Event) error
+	// Binding returns the one of now for a service.
+	Binding(rules Rules, service string) (Binding, error)
+	// Deliver queues the events for the addresses of the rules, and the personal ones
+	// only for those that the consent reaches. When the binding is another one by now,
+	// it queues nothing and returns false, and so it does when nobody is signed in. All of it is one step: nobody signs out in
+	// between.
+	Deliver(rules Rules, h Handover) (bool, error)
 }
+
+// Memory keeps what is on its way to the outbox. Nothing is published that it could
+// not keep.
+type Memory interface {
+	// Save keeps a handover before the outbox gets it.
+	Save(session SessionKey, h Handover) error
+	// Clear forgets what Save kept, after the outbox took it or refused it.
+	Clear(session SessionKey, h Handover) error
+}
+
+// NoMemory keeps nothing, and never fails.
+type NoMemory struct{}
+
+// Save implements Memory.
+func (NoMemory) Save(SessionKey, Handover) error { return nil }
+
+// Clear implements Memory.
+func (NoMemory) Clear(SessionKey, Handover) error { return nil }
 
 // Rules are the owner's settings for one organisation at one moment: what it
 // gets, and where. Nobody changes them. Other settings are other Rules.

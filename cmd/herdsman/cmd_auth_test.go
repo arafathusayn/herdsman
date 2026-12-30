@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // authDaemon answers as the daemon does.
@@ -239,6 +241,35 @@ func TestTheClientFileAnswersForTheSecret(t *testing.T) {
 	}
 	if code, _, _ := runAuth(t, &authDaemon{}, settings, append(line, "--client-id", "other")...); code != 2 {
 		t.Errorf("another client: %d", code)
+	}
+}
+
+// An empty variable of a script is no wish to go without the file.
+func TestAnEmptyClientFileIsRefused(t *testing.T) {
+	setup := []string{"setup", "--domain", "example.org", "--client-id", "c1", "--endpoint", "https://reports.example.org", "--company-accounts", "none"}
+	for _, line := range [][]string{{"login"}, setup} {
+		for _, empty := range [][]string{{"--client-file", ""}, {"--client-file="}} {
+			d, settings := &authDaemon{}, filepath.Join(t.TempDir(), "config.toml")
+			code, out, errs := runAuth(t, d, settings, append(slices.Clone(line), empty...)...)
+			if want := "herdsman auth " + line[0] + ": --client-file needs a path\n"; code != 2 || out != "" || errs != want {
+				t.Errorf("%s %q: %d, %q, %q", line[0], empty, code, out, errs)
+			}
+			if _, err := os.Stat(settings); !errors.Is(err, os.ErrNotExist) || len(d.calls) != 0 {
+				t.Errorf("%s %q: the settings: %v, the daemon heard %q", line[0], empty, err, d.calls)
+			}
+		}
+	}
+}
+
+func TestTheAuthCommandsExplainAnOlderDaemon(t *testing.T) {
+	inUsualFolder(t)
+	setup := []string{"setup", "--domain", "example.org", "--client-id", "c1", "--endpoint", "https://reports.example.org", "--company-accounts", "none"}
+	for _, line := range [][]string{{"login"}, {"status"}, {"status", "--json"}, {"logout"}, setup} {
+		d := &authDaemon{err: rpc.Errorf(rpc.Unimplemented, "no such procedure: x")}
+		code, _, errs := runAuth(t, d, filepath.Join(t.TempDir(), "config.toml"), line...)
+		if code != 1 || !strings.Contains(errs, "herdsman daemon restart") || strings.Contains(errs, "no such procedure") {
+			t.Errorf("%q: %d, %s", line, code, errs)
+		}
 	}
 }
 

@@ -22,9 +22,13 @@ import (
 // outbox keeps every event, as a Collector would get them.
 type outbox struct{ events []usage.Event }
 
-func (o *outbox) Deliver(_ usage.Rules, _ string, build func(usage.Person, string) []usage.Event) error {
-	o.events = append(o.events, build(usage.Person{Issuer: "i", Subject: "ada"}, "yes")...)
-	return nil
+func (o *outbox) Binding(usage.Rules, string) (usage.Binding, error) {
+	return usage.Binding{Person: usage.Person{Issuer: "i", Subject: "ada"}, Series: "yes"}, nil
+}
+
+func (o *outbox) Deliver(_ usage.Rules, h usage.Handover) (bool, error) {
+	o.events = append(o.events, h.Events...)
+	return true, nil
 }
 
 // The report reads what herdsman really sends. Nothing else ties the two together,
@@ -55,7 +59,7 @@ func TestTheReportReadsWhatIsSent(t *testing.T) {
 	now := time.Date(2026, 12, 27, 10, 30, 0, 0, time.UTC)
 	reset := time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC)
 	box := &outbox{}
-	tracker := usage.New(box, tools.All(), usage.Rules{Services: []string{"claude", "codex"}, Accounts: []string{"claude:org"}}, func() time.Time { return now })
+	tracker := usage.New(box, usage.NoMemory{}, tools.All(), usage.Rules{Services: []string{"claude", "codex"}, Accounts: []string{"claude:org"}}, func() time.Time { return now })
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
