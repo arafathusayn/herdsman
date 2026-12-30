@@ -11,8 +11,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 )
 
 // MaxPatch bounds the patch text of one diff; the file list stays complete.
@@ -315,7 +318,23 @@ func Worktrees(ctx context.Context, dir string) ([]WorktreeInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseWorktrees(out), nil
+	list := parseWorktrees(out)
+	common := ""
+	for i := range list {
+		if filepath.IsAbs(list[i].Path) {
+			continue
+		}
+		if common == "" {
+			if common, err = git(ctx, dir, maxOutput, "rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
+				return nil, err
+			}
+			common = strings.TrimSpace(common)
+		}
+		if list[i].Path, err = gitrefs.ListedPath(common, list[i].Path); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
 }
 
 func parseWorktrees(out string) []WorktreeInfo {

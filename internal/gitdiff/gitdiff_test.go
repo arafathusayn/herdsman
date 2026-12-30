@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs/oldgittest"
 )
 
 // repo makes a repository on main with one commit, and a feature branch
@@ -248,5 +250,40 @@ func TestPatchPrefixesIgnoreConfig(t *testing.T) {
 		if !strings.Contains(d.Patch, "diff --git a/keep.txt b/keep.txt\n") || !strings.Contains(d.Patch, "+++ b/keep.txt\n") {
 			t.Errorf("%s: patch headers:\n%s", key, d.Patch)
 		}
+	}
+}
+
+// An older git prints the relative path of a worktree as it is written.
+func TestWorktreesOfAnOlderGit(t *testing.T) {
+	main, wt := repo(t)
+	want, err := Worktrees(context.Background(), main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldgittest.List(t, main, map[string]string{wt: ""})
+	inside := filepath.Join(wt, "sub")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{main, wt, inside} {
+		if got, err := Worktrees(context.Background(), dir); err != nil || !slices.Equal(got, want) {
+			t.Errorf("from %s: %+v %v, want %+v", dir, got, err, want)
+		}
+	}
+	if err := os.RemoveAll(wt); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Worktrees(context.Background(), main); err != nil || len(got) != 2 || got[1].Path != want[1].Path || !got[1].Prunable {
+		t.Errorf("without its folder: %+v %v", got, err)
+	}
+}
+
+func TestWorktreesRefusesAPathThatCanBeTwoPlaces(t *testing.T) {
+	main, wt := repo(t)
+	other := filepath.Join(t.TempDir(), "other")
+	run(t, main, "worktree", "add", "-q", "--detach", other)
+	oldgittest.List(t, main, map[string]string{wt: "tree", other: "tree"})
+	if got, err := Worktrees(context.Background(), main); err == nil || !strings.Contains(err.Error(), `"tree"`) {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
