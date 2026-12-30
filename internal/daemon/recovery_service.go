@@ -43,14 +43,16 @@ func heldDuringExport(rpcPath string) bool {
 }
 
 // enterMutation admits a request that changes route or registry state, or
-// gives up with the caller. A waiting export takes the gate ahead of new
-// requests.
+// gives up with the caller or when the daemon stops. A waiting export takes the
+// gate ahead of new requests.
 func (d *Daemon) enterMutation(ctx context.Context) (func(), *APIError) {
 	gaveUp := Errf("busy", "an export is running and this request gave up waiting; retry")
 	for !d.exportGate.TryRLock() {
 		select {
 		case <-ctx.Done():
 			return nil, gaveUp
+		case <-d.stopping:
+			return nil, d.refuseStopping()
 		case <-time.After(mutationPoll):
 		}
 	}
@@ -118,7 +120,7 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	}
 	defer done()
 	request := ops.UndoRequest{Snapshot: q.GetSnapshot(), Target: q.GetTarget()}
-	res, err := s.d.finishUndo(request)
+	res, err := s.d.finishUndo(ctx, request)
 	if err != nil {
 		return nil, rpcFailure(ctx, recoveryError(err))
 	}
@@ -132,9 +134,10 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	if err := RecordRestoredTree(run, s.d.recovery, q.GetSnapshot(), res); err != nil && s.d.cfg.Log != nil {
 		s.d.cfg.Log("undo: the task record of " + res.Target + " was not written back: " + err.Error())
 	}
+	s.d.crash("undo.restored")
 	// The undo of a route delete brings the route back stopped, with the
 	// daemon channel its delete forgot.
-	res.Notes = append(res.Notes, s.d.restoreDeletedRoute(q.GetSnapshot())...)
+	res.Notes = append(res.Notes, s.d.restoreDeletedRoute(ctx, q.GetSnapshot())...)
 	return undoResponse(res), nil
 }
 

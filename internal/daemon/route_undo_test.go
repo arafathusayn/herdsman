@@ -51,7 +51,7 @@ func TestUndoRegistersTheDeletedRoutesChannelAgain(t *testing.T) {
 		t.Fatalf("the route is not served again: %v", e)
 	}
 	// Restoring again changes nothing: the name is registered.
-	if err := h.d.restoreChannel(del); err != nil {
+	if err := registerAgain(h, del); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -84,7 +84,7 @@ func TestUndoRegistersATUIRoutesChannelAgain(t *testing.T) {
 	spec, _ = json.Marshal(map[string]any{"route": "script", "repo": repo, "inbox": script, "socket": h.srv.Socket})
 	scriptDel := &ops.Operation{ID: "op-delete-script", Kind: route.KindDelete, State: ops.OpDone,
 		Steps: []ops.Step{{StepSpec: ops.StepSpec{Effect: "route.forget-channel", Key: "forget-channel", Spec: string(spec)}}}}
-	if err := h.d.restoreChannel(scriptDel); err != nil {
+	if err := registerAgain(h, scriptDel); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := h.d.routeEntry("script"); ok {
@@ -115,7 +115,14 @@ func forgetAndRestore(t *testing.T, h *harness, del *ops.Operation, inbox string
 	if err := os.Rename(aside, inbox); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.d.restoreChannel(del); err != nil {
+	if err := registerAgain(h, del); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// registerAgain is restoreChannel with the lock its caller holds.
+func registerAgain(h *harness, del *ops.Operation) error {
+	h.d.regMu.Lock()
+	defer h.d.regMu.Unlock()
+	return h.d.restoreChannel(del)
 }

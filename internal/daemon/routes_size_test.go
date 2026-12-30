@@ -363,7 +363,7 @@ func TestAnUndoWithoutRoomForTheChannelSaysSoAndCanBeRepeated(t *testing.T) {
 		t.Fatalf("again without room: %v", err)
 	}
 	// An undo to another place wants a second tree, so it is an ordinary one.
-	if res, err := h.d.finishUndo(ops.UndoRequest{Snapshot: snapshot, Target: filepath.Join(h.ph, "elsewhere")}); res != nil || err != nil {
+	if res, err := h.d.finishUndo(ctx, ops.UndoRequest{Snapshot: snapshot, Target: filepath.Join(h.ph, "elsewhere")}); res != nil || err != nil {
 		t.Fatalf("to another place: %+v %v", res, err)
 	}
 	if err := h.client().RemoveRoute(ctx, "filler"); err != nil {
@@ -384,7 +384,7 @@ func TestAnUndoWithoutRoomForTheChannelSaysSoAndCanBeRepeated(t *testing.T) {
 		t.Fatalf("the route is not served: %v", e)
 	}
 	// With the channel back, an undo of the snapshot is an ordinary one again.
-	if res, err := h.d.finishUndo(ops.UndoRequest{Snapshot: snapshot}); res != nil || err != nil {
+	if res, err := h.d.finishUndo(ctx, ops.UndoRequest{Snapshot: snapshot}); res != nil || err != nil {
 		t.Fatalf("%+v %v", res, err)
 	}
 }

@@ -156,7 +156,7 @@ func TestNothingIsRegisteredOnceTheDaemonStops(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(box, "state", "owner.json"), b, 0o600); err != nil {
 				t.Error(err)
 			}
-			refused(t, h.d.restoreChannel(&ops.Operation{ID: "op", Kind: route.KindDelete, State: ops.OpDone, Steps: []ops.Step{{StepSpec: ops.StepSpec{
+			refused(t, registerAgain(h, &ops.Operation{ID: "op", Kind: route.KindDelete, State: ops.OpDone, Steps: []ops.Step{{StepSpec: ops.StepSpec{
 				Effect: "route.forget-channel", Key: "forget-channel", Spec: `{"route":"new","repo":"` + h.ph + `","inbox":"` + box + `"}`}}}}))
 		}},
 		"adopt": {try: func(t *testing.T, h *harness) {
