@@ -78,7 +78,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 	var targets []target
 	for _, name := range watched(env) {
 		panes = append(panes, paneOf(env, name))
-		targets = append(targets, target{name, paneOf(env, name)})
+		targets = append(targets, target{name, paneOf(env, name), implLines})
 	}
 	for _, spec := range reviewers {
 		name, p, found := strings.Cut(spec, ":")
@@ -86,7 +86,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 			p = spec
 		}
 		panes = append(panes, p)
-		targets = append(targets, target{name, p})
+		targets = append(targets, target{name, p, revLines})
 	}
 	d.wakeOn(ctx, panes)
 	start := d.Now()
@@ -130,7 +130,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 				}
 			}
 			pane := paneOf(env, name)
-			text, agent := d.readPane(ctx, pane, 40), d.agentStatus(ctx, pane)
+			text, agent := d.readPane(ctx, pane, implLines), d.agentStatus(ctx, pane)
 			if stopped(ctx) {
 				break // a screen that was not read is no empty one
 			}
@@ -138,7 +138,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 			prev := st.read("hash-" + name)
 			st.write("hash-"+name, h)
 			reason, blocked := screenBlock(agent, text, waitBlockRE, waitWorkRE, waitStalledRE)
-			tell := newBlock(st, name, blocked, h, prev)
+			tell := newBlock(st, name, blocked, h, prev, h)
 			switch {
 			case blocked:
 				if tell {
@@ -177,7 +177,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 			if !strings.Contains(spec, ":") {
 				pane = spec
 			}
-			text, agent := d.readPane(ctx, pane, 30), d.agentStatus(ctx, pane)
+			text, agent := d.readPane(ctx, pane, revLines), d.agentStatus(ctx, pane)
 			if stopped(ctx) {
 				break // a screen that was not read is no empty one
 			}
@@ -185,7 +185,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 			prev := st.read("hash-" + name)
 			st.write("hash-"+name, h)
 			reason, blocked := screenBlock(agent, text, waitBlockRE, waitWorkRE, waitStalledRE)
-			if newBlock(st, name, blocked, h, prev) {
+			if newBlock(st, name, blocked, h, prev, h) {
 				events = append(events, fmt.Sprintf("BLOCKED %s %s %s", name, reason, now))
 			}
 		}
