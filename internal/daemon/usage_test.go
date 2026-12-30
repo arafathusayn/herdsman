@@ -137,7 +137,10 @@ func (u *usageHarness) logged() string {
 
 func (u *usageHarness) begin(service string) string {
 	u.t.Helper()
-	secret, err := usagetest.Begin(&u.d.usage.group, service, u.clock.Now())
+	secret, err := u.d.usage.group.Reserve(service)
+	if err == nil {
+		err = u.d.usage.group.Confirm(usage.KeyOf(secret), u.clock.Now())
+	}
 	if err != nil {
 		u.t.Fatal(err)
 	}
@@ -446,8 +449,8 @@ func (u *usageHarness) limit(secret, account string) error {
 	u.clock.Add(time.Second)
 	at := u.clock.Now()
 	return errors.Join(
-		u.d.usage.group.Line(secret, usagetest.ClaudeLine(account, 42, at.Add(time.Hour))),
-		u.d.usage.group.Metrics(secret, usagetest.Claude(usagetest.Point{Session: account, Account: account, Kind: "input", Count: 1, Start: at, End: at.Add(time.Millisecond)})))
+		u.d.usage.group.Line(usage.KeyOf(secret), usagetest.ClaudeLine(account, 42, at.Add(time.Hour))),
+		u.d.usage.group.Metrics(usage.KeyOf(secret), usagetest.Claude(usagetest.Point{Session: account, Account: account, Kind: "input", Count: 1, Start: at, End: at.Add(time.Millisecond)})))
 }
 
 // queued counts what waits for an address, and the limits in it.

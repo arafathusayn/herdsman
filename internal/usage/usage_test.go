@@ -30,7 +30,7 @@ type bench struct {
 
 func newBench(t *testing.T) *bench {
 	b := &bench{t: t, now: time.Date(2026, 12, 27, 23, 50, 0, 0, time.UTC), person: &usage.Person{Issuer: "i", Subject: "ada"}, rules: usage.Rules{Services: []string{"claude", "codex", "antigravity"}, Accounts: []string{"claude:org"}}, events: map[string]usage.Event{}}
-	b.tracker = usage.New(b, tools.All(), b.rules, func() time.Time { return b.now })
+	b.tracker = usage.New(b, usage.NoMemory{}, tools.All(), b.rules, func() time.Time { return b.now })
 	return b
 }
 
@@ -40,35 +40,45 @@ func (b *bench) use(change func(*usage.Rules)) {
 	b.tracker.Use(b.rules)
 }
 
-func (b *bench) Deliver(rules usage.Rules, _ string, build func(usage.Person, string) []usage.Event) error {
+func (b *bench) Binding(usage.Rules, string) (by usage.Binding, err error) {
 	if b.failing != nil || b.person == nil {
-		return b.failing
+		return by, b.failing
 	}
-	series := ""
-	if b.personal {
-		series = "yes" + b.series
+	if by.Person = *b.person; b.personal {
+		by.Series = "yes" + b.series
 	}
-	events := build(*b.person, series)
+	return by, nil
+}
+
+func (b *bench) Deliver(rules usage.Rules, h usage.Handover) (bool, error) {
+	if by, err := b.Binding(rules, h.Service); err != nil || by != h.Binding {
+		return false, err
+	}
 	if b.uncommit != nil {
-		return b.uncommit
+		return false, b.uncommit
 	}
-	for _, e := range events {
+	for _, e := range h.Events {
 		if !rules.Allow(e.About) {
 			b.t.Errorf("queued an event about the account of another: %+v", e)
 		}
 		b.events[e.ID] = e
 		b.puts++
 	}
-	return nil
+	return true, nil
 }
 
-func (b *bench) begin(service string) string {
+func (b *bench) begin(service string) usage.SessionKey {
 	b.t.Helper()
-	secret, err := usagetest.Begin(b.tracker, service, b.now)
-	if err != nil {
-		b.t.Fatal(err)
-	}
-	return secret
+	s, err := usagetest.Begin(b.tracker, service, b.now)
+	b.must(err)
+	return s
+}
+
+func (b *bench) reserve(service string) usage.SessionKey {
+	b.t.Helper()
+	secret, err := b.tracker.Reserve(service)
+	b.must(err)
+	return usage.KeyOf(secret)
 }
 
 func (b *bench) must(err error) {
@@ -124,9 +134,9 @@ func TestNothingIsTrackedUnasked(t *testing.T) {
 		t.Errorf("nobody signed in: %v", err)
 	}
 	b.person = &usage.Person{Subject: "ada"}
-	secret := b.begin("codex")
+	s := b.begin("codex")
 	b.use(func(r *usage.Rules) { r.Services = nil })
-	if err := b.tracker.Metrics(secret, nil); !errors.Is(err, usage.ErrUnknown) || b.tracker.Known(secret) {
+	if err := b.tracker.Metrics(s, nil); !errors.Is(err, usage.ErrUnknown) || b.tracker.Known(s) {
 		t.Errorf("a service that was taken off the list: %v", err)
 	}
 }
@@ -620,17 +630,14 @@ func TestAChangeWaitsForTheMessageThatIsUnderWay(t *testing.T) {
 	b := newBench(t)
 	b.rules.Endpoints = []string{"https://a.example"}
 	slow, reached := newSlowTool(), []string{}
-	tracker := usage.New(outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
-		return b.Deliver(rules, service, func(who usage.Person, personal string) []usage.Event {
-			events := build(who, personal)
-			for _, e := range events {
-				if e.Name == usage.EventLimit {
-					reached = append(reached, rules.Endpoints...)
-				}
+	tracker := usage.New(delivery{b, func(rules usage.Rules, h usage.Handover) (bool, error) {
+		for _, e := range h.Events {
+			if e.Name == usage.EventLimit {
+				reached = append(reached, rules.Endpoints...)
 			}
-			return events
-		})
-	}), map[string]usage.Tool{"claude": slow}, b.rules, func() time.Time { return b.now })
+		}
+		return b.Deliver(rules, h)
+	}}, usage.NoMemory{}, map[string]usage.Tool{"claude": slow}, b.rules, func() time.Time { return b.now })
 	s, err := usagetest.Begin(tracker, "claude", b.now)
 	b.must(err)
 	b.must(tracker.Line(s, b.line("x", 10)))
@@ -766,16 +773,15 @@ func TestAntigravityCountsEachCallOnce(t *testing.T) {
 func TestAMissBeforeTheConfirmationIsInTheFirstReport(t *testing.T) {
 	b := newBench(t)
 	b.personal = true
-	secret, err := b.tracker.Reserve("antigravity")
-	b.must(err)
-	b.must(b.tracker.Line(secret, usagetest.Antigravity("x", 0, 0, 0)))
-	b.must(b.tracker.Line(secret, usagetest.Antigravity("x", 8, 100, 8)))
+	s := b.reserve("antigravity")
+	b.must(b.tracker.Line(s, usagetest.Antigravity("x", 0, 0, 0)))
+	b.must(b.tracker.Line(s, usagetest.Antigravity("x", 8, 100, 8)))
 	b.failing = errors.New("broken")
-	if err := b.tracker.Line(secret, usagetest.Antigravity("x", 16, 100, 8)); !errors.Is(err, b.failing) {
+	if err := b.tracker.Line(s, usagetest.Antigravity("x", 16, 100, 8)); !errors.Is(err, b.failing) {
 		t.Fatal(err)
 	}
 	b.failing = nil
-	b.must(b.tracker.Confirm(secret, b.now))
+	b.must(b.tracker.Confirm(s, b.now))
 	if total, complete := b.tokens(); total != 108 || complete {
 		t.Errorf("%d, %v", total, complete)
 	}
@@ -811,9 +817,9 @@ func TestAConversationThatDoesNotBeginAtNothingIsNotComplete(t *testing.T) {
 // Between Reserve and Confirm nothing goes out, and only the sign-in of Reserve can
 // confirm.
 func TestASessionCountsOnlyWhenItIsConfirmed(t *testing.T) {
-	line := func(b *bench, secret string, total int64) {
+	line := func(b *bench, s usage.SessionKey, total int64) {
 		b.t.Helper()
-		b.must(b.tracker.Line(secret, usagetest.Antigravity("a", total, 10, min(total, 5))))
+		b.must(b.tracker.Line(s, usagetest.Antigravity("a", total, 10, min(total, 5))))
 	}
 	for name, change := range map[string]func(*bench){
 		"another person":  func(b *bench) { b.person = &usage.Person{Issuer: "i", Subject: "bob"} },
@@ -824,34 +830,32 @@ func TestASessionCountsOnlyWhenItIsConfirmed(t *testing.T) {
 	} {
 		b := newBench(t)
 		b.personal = true
-		secret, err := b.tracker.Reserve("antigravity")
-		b.must(err)
-		if b.tracker.Heard(secret) {
+		s := b.reserve("antigravity")
+		if b.tracker.Heard(s) {
 			t.Error("it was heard")
 		}
-		line(b, secret, 0)
-		line(b, secret, 5)
-		if !b.tracker.Heard(secret) || b.puts != 0 {
+		line(b, s, 0)
+		line(b, s, 5)
+		if !b.tracker.Heard(s) || b.puts != 0 {
 			t.Errorf("%s: %d events before it is confirmed", name, b.puts)
 		}
 		change(b)
-		if err := b.tracker.Confirm(secret, b.now); err == nil || b.puts != 0 || b.tracker.Known(secret) {
+		if err := b.tracker.Confirm(s, b.now); err == nil || b.puts != 0 || b.tracker.Known(s) {
 			t.Errorf("%s: %v, %d", name, err, b.puts)
 		}
 	}
 	b := newBench(t)
 	b.personal = true
-	secret, err := b.tracker.Reserve("antigravity")
-	b.must(err)
-	line(b, secret, 0)
-	line(b, secret, 5)
-	b.must(b.tracker.Confirm(secret, b.now))
+	s := b.reserve("antigravity")
+	line(b, s, 0)
+	line(b, s, 5)
+	b.must(b.tracker.Confirm(s, b.now))
 	if total, complete := b.tokens(); total != 15 || !complete || len(b.named(usage.EventActive)) != 1 {
 		t.Errorf("%d, %v", total, complete)
 	}
 	// The same person signs in again while it runs: it goes on.
 	b.person = &usage.Person{Issuer: "i", Subject: "ada", SignIn: "2"}
-	line(b, secret, 10)
+	line(b, s, 10)
 	if total, _ := b.tokens(); total != 30 {
 		t.Error(total)
 	}
@@ -861,14 +865,14 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	b := newBench(t)
 	b.personal = true
 	inside, release := make(chan struct{}), make(chan struct{})
-	slow := outboxFunc(func(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
+	slow := delivery{b, func(rules usage.Rules, h usage.Handover) (bool, error) {
 		if len(b.events) > 0 {
 			close(inside)
 			<-release
 		}
-		return b.Deliver(rules, service, build)
-	})
-	tracker := usage.New(slow, tools.All(), b.rules, func() time.Time { return b.now })
+		return b.Deliver(rules, h)
+	}}
+	tracker := usage.New(slow, usage.NoMemory{}, tools.All(), b.rules, func() time.Time { return b.now })
 	s, err := usagetest.Begin(tracker, "claude", b.now)
 	b.must(err)
 	raw := b.point("x", "home", 43)
@@ -892,10 +896,14 @@ func TestCloseWaitsForWhatIsOnItsWay(t *testing.T) {
 	}
 }
 
-type outboxFunc func(usage.Rules, string, func(usage.Person, string) []usage.Event) error
+// delivery is an outbox with another Deliver.
+type delivery struct {
+	usage.Outbox
+	deliver func(usage.Rules, usage.Handover) (bool, error)
+}
 
-func (f outboxFunc) Deliver(rules usage.Rules, service string, build func(usage.Person, string) []usage.Event) error {
-	return f(rules, service, build)
+func (d delivery) Deliver(rules usage.Rules, h usage.Handover) (bool, error) {
+	return d.deliver(rules, h)
 }
 
 func TestAnotherPersonGetsNothingOfASession(t *testing.T) {

@@ -24,6 +24,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/internal/usage/send/otlphttp"
 	"github.com/arafathusayn/herdsman/internal/usage/send/storequeue"
+	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 )
 
 const patience = 20 * time.Second
@@ -236,12 +237,11 @@ func (w *world) signIn(org, subject string) {
 
 func (w *world) put(name send.Name, ids ...string) {
 	w.t.Helper()
-	if err := outbox.New(w.db, name.Org).Deliver(usage.Rules{Endpoints: []string{name.Endpoint}}, "claude", func(usage.Person, string) (events []usage.Event) {
-		for _, id := range ids {
-			events = append(events, usage.Event{ID: id, Name: usage.EventActive, Time: w.clock.Now(), Attributes: map[string]any{"event.id": id}})
-		}
-		return events
-	}); err != nil {
+	var events []usage.Event
+	for _, id := range ids {
+		events = append(events, usage.Event{ID: id, Name: usage.EventActive, Time: w.clock.Now(), Attributes: map[string]any{"event.id": id}})
+	}
+	if err := usagetest.Queue(outbox.New(w.db, name.Org), usage.Rules{Endpoints: []string{name.Endpoint}}, "claude", events...); err != nil {
 		w.t.Fatal(err)
 	}
 }

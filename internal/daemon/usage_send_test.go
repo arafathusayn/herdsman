@@ -23,6 +23,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
+	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -127,7 +128,7 @@ func (h *authHarness) report(org string, events ...usage.Event) {
 		}
 		events[i].Time = h.d.now()
 	}
-	if err := outbox.New(h.d.acctDB, org).Deliver(rules, "claude", func(usage.Person, string) []usage.Event { return events }); err != nil {
+	if err := usagetest.Queue(outbox.New(h.d.acctDB, org), rules, "claude", events...); err != nil {
 		h.t.Fatal(err)
 	}
 }
