@@ -116,9 +116,13 @@ func loadOperation(c store.Conn, id string) (*Operation, error) {
 	return op, decodeErr
 }
 
-// firstOpen is the ordinal of the first step that is not done.
+// firstOpen is the ordinal of the first step that is not done, or 0 when all are.
 func (op *Operation) firstOpen() int {
-	return max(0, slices.IndexFunc(op.Steps, func(s Step) bool { return s.State != StepDone }))
+	i := slices.IndexFunc(op.Steps, func(s Step) bool { return s.State != StepDone })
+	if i < 0 {
+		return 0
+	}
+	return op.Steps[i].Ordinal
 }
 
 // List returns every operation, newest first.

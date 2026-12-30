@@ -42,7 +42,7 @@ func Import(ctx context.Context, src, state string) error {
 		return err
 	}
 	if !free {
-		return fmt.Errorf("%w: %s", ErrStateNotEmpty, state)
+		return fmt.Errorf("%w: %s; stop the daemon that uses it, if one runs, then move the folder away and keep it", ErrStateNotEmpty, state)
 	}
 	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
 		return err

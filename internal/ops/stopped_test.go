@@ -301,6 +301,74 @@ func TestAnOldReasonGetsTheRightCommands(t *testing.T) {
 	wantWayOut(t, added, holder.ID, "1")
 }
 
+// The number of a step is the stored one, and not its place among the steps.
+func TestTheSuggestedStepResolvesInAListWithGaps(t *testing.T) {
+	for name, c := range map[string]struct {
+		decision ops.Decision
+		want     ops.OpState
+	}{"done": {ops.ResolveDone, ops.OpDone}, "rerun": {ops.ResolveRerun, ops.OpStopped}} {
+		t.Run(name, func(t *testing.T) {
+			e, db := openEngine(t, ops.Options{Effects: parking(ops.Unknown)})
+			id := submit(t, e, holding()).ID
+			for _, statement := range []string{
+				"UPDATE operation_steps SET ordinal = 7 WHERE op_id = ? AND ordinal = 1",
+				"UPDATE operation_steps SET ordinal = 4 WHERE op_id = ? AND ordinal = 0",
+			} {
+				if _, err := db.Exec(statement, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drive(t, e, id, ops.OpStopped)
+			if _, err := db.Exec("UPDATE operations SET reason = ? WHERE id = ?", "resolve with: ops resolve "+id, id); err != nil {
+				t.Fatal(err)
+			}
+			op, err := e.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantWayOut(t, op.Reason, id, "7")
+			for step, problem := range map[int]string{-1: "has no step -1", 1: "has no step 1", 4: "step 4 of " + id + " is done", 8: "has no step 8"} {
+				for name, try := range map[string]func() error{
+					"check":   func() error { return e.CheckResolve(id, step) },
+					"resolve": func() error { return e.Resolve(id, step, c.decision) },
+				} {
+					if err := try(); err == nil || !strings.Contains(err.Error(), problem) {
+						t.Errorf("%s %d: %v, want %q", name, step, err, problem)
+					}
+				}
+			}
+			if err := e.CheckResolve(id, 7); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Resolve(id, 7, c.decision); err != nil {
+				t.Fatal(err)
+			}
+			drive(t, e, id, c.want)
+		})
+	}
+}
+
+// An earlier step that is open comes first, by its place in the list.
+func TestAnEarlierOpenStepComesFirstInAListWithGaps(t *testing.T) {
+	e, db := openEngine(t, ops.Options{Effects: parking(ops.Unknown)})
+	id := submit(t, e, holding()).ID
+	drive(t, e, id, ops.OpStopped)
+	for _, statement := range []string{
+		"UPDATE operation_steps SET ordinal = 7 WHERE op_id = ? AND ordinal = 1",
+		"UPDATE operation_steps SET ordinal = 4, state = 'pending' WHERE op_id = ? AND ordinal = 0",
+	} {
+		if _, err := db.Exec(statement, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.CheckResolve(id, 7); err == nil || !strings.Contains(err.Error(), "step 4 of "+id+" comes first") {
+		t.Fatalf("%v", err)
+	}
+	if err := e.CheckResolve(id, 4); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A caller can go away between the last look and the turn of the submit.
 func TestACallerThatLeavesBeforeTheInsertSubmitsNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(soon(t))

@@ -72,7 +72,9 @@ func (d *Daemon) resolveOp(id string, step int, q ResolveRequest) (*ops.Operatio
 	return op, nil
 }
 
-// driveLater resumes a resolved operation without holding the request.
+// driveLater goes on with an operation without holding the request. Whoever drove
+// it before can still be on the way out, so it waits for that, or for the end of
+// the daemon.
 func (d *Daemon) driveLater(id string) {
 	d.mu.Lock()
 	ctx := d.opsCtx
@@ -84,7 +86,7 @@ func (d *Daemon) driveLater(id string) {
 	d.mu.Unlock()
 	go func() {
 		defer d.bg.Done()
-		if _, err := d.ops.Drive(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
+		if _, err := d.ops.DriveWaiting(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
 			d.logf("operation %s: %v", id, err)
 		}
 		d.deliverOutbox(ctx)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 )
@@ -134,15 +135,16 @@ func resolvableStep(c store.Conn, id string, ordinal int) (Step, error) {
 	if !op.State.parked() {
 		return Step{}, fmt.Errorf("ops: operation %s is %s, nothing to resolve", id, op.State)
 	}
-	if ordinal < 0 || ordinal >= len(op.Steps) {
+	at := slices.IndexFunc(op.Steps, func(s Step) bool { return s.Ordinal == ordinal })
+	if at < 0 {
 		return Step{}, fmt.Errorf("ops: operation %s has no step %d", id, ordinal)
 	}
-	for _, earlier := range op.Steps[:ordinal] {
+	for _, earlier := range op.Steps[:at] {
 		if earlier.State != StepDone {
 			return Step{}, fmt.Errorf("ops: step %d of %s comes first", earlier.Ordinal, id)
 		}
 	}
-	st := op.Steps[ordinal]
+	st := op.Steps[at]
 	// A pending step is here when this binary lacked its effect.
 	if st.State != StepIntended && st.State != StepConflict && st.State != StepPending {
 		return Step{}, fmt.Errorf("ops: step %d of %s is %s", ordinal, id, st.State)

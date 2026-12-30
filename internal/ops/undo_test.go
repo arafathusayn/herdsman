@@ -1667,8 +1667,14 @@ func TestImportRefusesANonEmptyStateAndABadExport(t *testing.T) {
 	}
 	occupied := t.TempDir()
 	write(t, filepath.Join(occupied, "x"), "x")
-	if err := ops.Import(context.Background(), dest, occupied); !errors.Is(err, ops.ErrStateNotEmpty) {
+	err := ops.Import(context.Background(), dest, occupied)
+	if !errors.Is(err, ops.ErrStateNotEmpty) {
 		t.Fatalf("err = %v", err)
+	}
+	for _, part := range []string{occupied, "stop the daemon", "move the folder away", "keep it"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("%q does not say %q", err, part)
+		}
 	}
 	if err := ops.Import(context.Background(), t.TempDir(), filepath.Join(t.TempDir(), "s")); err == nil {
 		t.Fatal("a folder with no export file was imported")
