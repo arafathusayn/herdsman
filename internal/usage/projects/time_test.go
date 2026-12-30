@@ -293,3 +293,18 @@ func TestAClockThatDriftsALittle(t *testing.T) {
 		}
 	}
 }
+
+// The same for the day: work from just before midnight does not get wholly into the next one.
+func TestMidnightOfASessionThatBeganOnTheSlowSide(t *testing.T) {
+	b := newBench(t)
+	b.since = 13 * hour
+	b.looks()
+	b.set = -900 * time.Millisecond
+	b.begin("s", "codex")
+	b.since = 14*hour - 400*time.Millisecond
+	b.set = 900 * time.Millisecond // Nobody looks at the clock now.
+	start := b.wall()
+	b.since += 2 * second
+	b.set = -900 * time.Millisecond
+	b.counted(b.take("s", delta("", 7, start)), "", projects.Midnight)
+}

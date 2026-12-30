@@ -272,6 +272,32 @@ func (h *history) steps(s *running) {
 	h.say(s)
 }
 
+// unseen begins a session on one side of the second that is allowed. Then the clock goes
+// anywhere within it, the tool works before a yes or a move, and nobody looks at the clock.
+func (h *history) unseen() {
+	h.End()
+	h.looks()
+	base := h.set
+	within := func() { h.set = base + time.Duration(h.IntN(1900)-950)*time.Millisecond }
+	within()
+	h.start()
+	s := h.open[len(h.open)-1]
+	if h.IntN(2) == 0 {
+		h.terms.Yes, h.waiting = nil, nil
+		h.Use(h.terms)
+	}
+	within()
+	s.last = h.wall()
+	h.work(s, 50*time.Millisecond)
+	within()
+	h.See(h.now())
+	h.move([]string{"p", "q"}[h.IntN(2)])
+	h.agree()
+	h.looks()
+	h.since += time.Duration(h.IntN(5000)) * time.Millisecond
+	h.say(s)
+}
+
 func (h *history) step() {
 	h.since += time.Duration(h.IntN(120_000)) * time.Millisecond
 	h.See(h.now())
@@ -317,7 +343,9 @@ func (h *history) step() {
 		}
 	case n == 294 && len(h.open) > 0:
 		h.steps(h.open[h.IntN(len(h.open))])
-	case n > 294 && len(h.open) > 0:
+	case n == 295:
+		h.unseen()
+	case n > 295 && len(h.open) > 0:
 		h.Close(h.open[0].id)
 		h.open = h.open[1:]
 	}
@@ -461,6 +489,46 @@ func TestSmallStepsHideNoOldWork(t *testing.T) {
 						t.Errorf("moves %v, shape %v, restart %v, %d looks: the later work is %v", moves, shape, restart, looks, h.seen)
 					}
 				}
+			}
+		}
+	}
+}
+
+// A session is reserved while the time of day is a little behind that of the start of the
+// run. It goes ahead and back again between two looks at the clock, and stays within the
+// second that is allowed. Work from then is still from before the yes, or the move.
+func TestASessionThatBeganOnTheSlowSide(t *testing.T) {
+	for _, moves := range []bool{false, true} {
+		for _, restart := range []bool{false, true} {
+			h := newHistory(t, 1)
+			h.terms.Yes = []projects.Yes{yes(nil, repository("other", api))}
+			h.Use(h.terms)
+			h.since = second
+			h.looks()
+			base := h.set
+			h.set = base - 900*time.Millisecond
+			h.begin("s", "codex")
+			h.since += 10 * second
+			h.set = base + 900*time.Millisecond // Nobody looks at the clock now.
+			old, link := delta("", 40, h.wall()), h.link
+			h.since += 100 * time.Millisecond
+			h.set = base - 900*time.Millisecond
+			h.See(h.now())
+			if restart {
+				h.Book = projects.Open(h.Kept(), h.now())
+				h.Check("s", folder(web))
+			}
+			if moves {
+				h.move("q")
+			}
+			h.since += 10 * time.Millisecond
+			h.agree()
+			h.looks()
+			h.since += 2 * second
+			h.say(&running{id: "s", late: []chunk{{point: func(projects.Moment) projects.Point { return old }, link: link}}})
+			h.send()
+			if h.Why("s") != "" || h.seen[cloud.Accepted] > 0 || h.Lost()[projects.BeforeRun] != 1 {
+				t.Errorf("moves %v, restart %v: %v, lost %v, %q", moves, restart, h.seen, h.Lost(), h.Why("s"))
 			}
 		}
 	}

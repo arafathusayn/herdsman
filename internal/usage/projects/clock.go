@@ -40,7 +40,9 @@ func (m Moment) even(since Moment) bool {
 	return m.follows(since) && m.moved(since).Abs() <= maxApart && ((m.Elapsed-since.Elapsed)-(m.Awake-since.Awake)).Abs() <= maxApart
 }
 
-// Watch notices when the clocks do not go on together.
+// Watch notices when the clocks do not go on together. It knows only the moments that it is
+// given: a larger step ahead and back that lies wholly between two of them leaves no trace,
+// and work that a tool dated meanwhile can seem to be later than it was.
 type Watch struct {
 	// Base is what the next moments are compared with. It stays while they are even, or
 	// many small steps could add up and nobody would see it.

@@ -147,6 +147,7 @@ func (b *Book) Reserve(id, service string, namesAccount bool, now Moment) {
 	s := &Session{Service: service, NamesAccount: namesAccount, Reserved: now.plain(), Era: b.clock.Era}
 	*s = s.clone()
 	s.follow(b.terms)
+	s.note(b.clock.Base) // It can be further ahead than now, and the clock may go there again.
 	s.note(now)
 	b.sessions[id] = s
 }
