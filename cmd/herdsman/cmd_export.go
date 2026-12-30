@@ -23,10 +23,10 @@ task's own clone, are not in it: they stay in the project's repository. The
 export names each and where it is on standard error, in its export.json and with
 --json. Copy them yourself before you delete the project: work that was never
 pushed can be only there. An undo from the export says what to fetch. A daemon
-from before 1.0.0 cannot name them: the export then warns, and --json has
+from before 0.8.0 cannot name them: the export then warns, and --json has
 "repositories_checked": false.
 
-The daemon has to run. Its start converts the data of an earlier herdsman for
+The daemon has to run. Its start can convert the data of an earlier herdsman for
 good. To be able to go back to that version, export with it before you replace
 the program.
 
@@ -48,7 +48,7 @@ func init() {
 
 // exportWithoutADaemon stands in for the plain advice to start the daemon. A start would
 // convert the very data that somebody wants to save before an upgrade.
-const exportWithoutADaemon = "the daemon is not running (socket %s), and only a running daemon can export. Do not start it yet if you replaced the program since it last ran: a start converts the data of an earlier herdsman for good. To be able to go back, put the earlier version back, start its daemon and export with it. Otherwise start the daemon with: herdsman daemon start"
+const exportWithoutADaemon = "the daemon is not running (socket %s), and only a running daemon can export. Do not start it yet if you replaced the program since it last ran: a start can convert the data of an earlier herdsman for good. To be able to go back, put the earlier version back, start its daemon and export with it. Otherwise start the daemon with: herdsman daemon start"
 
 func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := verbFlags("export", stderr)

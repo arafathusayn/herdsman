@@ -62,7 +62,7 @@ func withFakeImport(t *testing.T, fail error) *[2]string {
 // Without a daemon the advice is to start it, which would convert what somebody wants to
 // save before an upgrade. So the export says that too, and only then.
 func TestAnExportWithoutADaemonWarnsOfTheConversion(t *testing.T) {
-	const warning = "converts the data of an earlier herdsman for good"
+	const warning = "can convert the data of an earlier herdsman for good"
 	for name, k := range map[string]struct {
 		err   error
 		warns bool
