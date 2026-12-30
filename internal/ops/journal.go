@@ -3,6 +3,8 @@ package ops
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 )
@@ -107,7 +109,16 @@ func loadOperation(c store.Conn, id string) (*Operation, error) {
 	if err != nil {
 		return nil, err
 	}
+	if op.State.parked() && strings.Contains(op.Reason, oldResumeLine) {
+		// The reason stays as it was written, and every reader gets the right words.
+		op.Reason += "; that command does not exist, use these: " + resumeLine(id, op.firstOpen())
+	}
 	return op, decodeErr
+}
+
+// firstOpen is the ordinal of the first step that is not done.
+func (op *Operation) firstOpen() int {
+	return max(0, slices.IndexFunc(op.Steps, func(s Step) bool { return s.State != StepDone }))
 }
 
 // List returns every operation, newest first.

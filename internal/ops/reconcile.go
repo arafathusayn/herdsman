@@ -128,7 +128,7 @@ func resolvableStep(c store.Conn, id string, ordinal int) (Step, error) {
 	if err != nil {
 		return Step{}, err
 	}
-	if op.State != OpStopped && op.State != OpConflict {
+	if !op.State.parked() {
 		return Step{}, fmt.Errorf("ops: operation %s is %s, nothing to resolve", id, op.State)
 	}
 	if ordinal < 0 || ordinal >= len(op.Steps) {

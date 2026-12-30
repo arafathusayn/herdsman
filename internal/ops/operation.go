@@ -33,6 +33,17 @@ const (
 	OpStale    OpState = "stale"    // a precondition changed before the first effect
 )
 
+// parked says whether only a person can end the operation.
+func (s OpState) parked() bool { return s == OpStopped || s == OpConflict }
+
+// words is the state as a sentence has it.
+func (s OpState) words() string {
+	if s == OpConflict {
+		return "in conflict"
+	}
+	return string(s)
+}
+
 // StepState is one step's state.
 type StepState string
 
@@ -398,9 +409,16 @@ func (e *Engine) afterFailure(ctx context.Context, op *Operation, st Step, aerr 
 	return false, e.stop(op.ID, st.Ordinal, OpStopped, fmt.Sprintf("step %d failed (%v) and its effect cannot be told; %s", st.Ordinal, aerr, resumeLine(op.ID, st.Ordinal)))
 }
 
+// resumeLine is how a person ends a parked operation: each command is one that a
+// shell runs as it is.
 func resumeLine(id string, ordinal int) string {
-	return fmt.Sprintf("check it, then resolve with: ops resolve %s %d done|rerun", id, ordinal)
+	resolve := fmt.Sprintf("herdsman daemon ops resolve %s %d", id, ordinal)
+	return fmt.Sprintf("look at it with: herdsman daemon ops show %s; if what step %d does has happened, resolve it with: %s done; if it has not, run the step again with: %s rerun", id, ordinal, resolve, resolve)
 }
+
+// oldResumeLine is in the reasons that versions up to 1.0.0-rc.5 wrote. No such
+// command exists.
+const oldResumeLine = "resolve with: ops resolve "
 
 // newULID is a sortable id: 48 bits of milliseconds and 80 random bits.
 func newULID(t time.Time) string {

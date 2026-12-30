@@ -319,7 +319,7 @@ func (s *WorktreeService) teardownOne(ctx context.Context, r *repository, req Wo
 	op, err := s.engine.Submit(ctx, ops.Spec{Kind: "teardown", Plan: "teardown of " + plan.Task, Locks: []string{ops.TaskLock(plan.Task)}, Steps: steps})
 	var locked *ops.LockedError
 	if errors.As(err, &locked) {
-		return nil, fmt.Errorf("task %q is busy with operation %s; if that one stopped, resolve it first", plan.Task, locked.Holder)
+		return nil, fmt.Errorf("task %q is busy with %s", plan.Task, locked.HeldBy())
 	}
 	if err != nil {
 		return nil, err
