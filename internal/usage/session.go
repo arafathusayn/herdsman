@@ -26,6 +26,7 @@ const (
 
 // session is one session of a tool, from its start to its end.
 type session struct {
+	key     SessionKey
 	service string
 	tool    Tool
 	person  Person
@@ -98,9 +99,9 @@ type use struct {
 	at    time.Time
 }
 
-func newSession(service, id string, tool Tool, now time.Time) *session {
+func newSession(service, secret string, tool Tool, now time.Time) *session {
 	return &session{
-		service: service, tool: tool, id: id, started: now,
+		key: KeyOf(secret), service: service, tool: tool, id: digest("session", secret), started: now,
 		accounts: map[string]account{}, held: map[string]map[string]held{}, ready: map[string]labelled{},
 		counters: map[string]Number{}, intervals: map[string]time.Time{}, outputs: map[string]output{}, days: map[string]*day{}, missed: map[string]bool{}, again: map[string]int{},
 		companies: map[string]bool{},
