@@ -2,8 +2,8 @@ package projects
 
 import "time"
 
-// maxApart is how far the clocks of the computer can move apart from the start of a run on.
-// So it is the whole error of a time of day that is turned into elapsed time.
+// maxApart is how far the clocks of the computer can move apart and nobody notices. So it is
+// also how much further ahead the time of day can have been than any moment shows.
 const maxApart = time.Second
 
 // Moment is what the three clocks of the computer said at once. The zero Moment is a clock
@@ -30,6 +30,10 @@ func (m Moment) follows(before Moment) bool {
 func (m Moment) moved(since Moment) time.Duration {
 	return m.plain().Wall.Sub(since.plain().Wall) - (m.Elapsed - since.Elapsed)
 }
+
+// origin is the time of day that it was when nothing had elapsed, if the clock was always
+// as it is now. The further the time of day is ahead, the later it is.
+func (m Moment) origin() time.Time { return m.plain().Wall.Add(-m.Elapsed) }
 
 // even says whether the clocks went on together, without a sleep.
 func (m Moment) even(since Moment) bool {

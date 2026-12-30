@@ -37,6 +37,7 @@ func TestWhichProjectAFolderCountsFor(t *testing.T) {
 		{"in two, and one yes is old", remotes([]string{web}), list(pWeb, qWeb), []projects.Yes{yes(nil, pWeb), yes(nil, qAPI)}, projects.TwoProjects},
 		{"another remote of the project", remotes([]string{web}, api), list(pWeb, pAPI), []projects.Yes{yes(nil, pWeb)}, ""},
 		{"another remote of another project", remotes([]string{web}, api), list(pWeb, qAPI), []projects.Yes{yes(nil, pWeb)}, projects.OtherRemote},
+		{"another remote without an address, and a link without one", remotes([]string{web}, ""), list(pWeb, repository("q", "")), []projects.Yes{yes(nil, pWeb)}, ""},
 		{"another remote that nobody knows", remotes([]string{web}, "example.org/own/web", ""), list(pWeb), []projects.Yes{yes(nil, pWeb)}, ""},
 	} {
 		b := newBench(t)
@@ -98,10 +99,10 @@ func TestAFolderThatChangesStopsItsSessionForGood(t *testing.T) {
 	want("")
 	b.Book = projects.Open(b.Kept(), b.now())
 	b.Use(b.terms)
-	want(projects.NotChecked)
-	b.Check("s", folder(web))
 	want(projects.NoLook)
 	b.looks()
+	want(projects.NotChecked)
+	b.Check("s", folder(web))
 	want("")
 	b.Check("s", folder(api))
 	b.Check("s", folder(web))

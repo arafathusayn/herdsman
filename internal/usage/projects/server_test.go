@@ -24,9 +24,10 @@ type history struct {
 	link    int64
 	place   string // the project that the repository is in
 	open    []*running
-	waiting []projects.Record // the latest copy of each series
-	old     []projects.Record // copies that went out before
-	may     map[string]int64  // what can count at most, by project and account
+	waiting []copied // the latest copy of each series
+	old     []copied // copies that went out before
+	wrong   map[string]bool
+	may     map[string]int64 // what can count at most, by project and account
 	worked  int64
 	seen    map[cloud.Verdict]int
 	left    map[projects.Reason]int // by the books before a restart
@@ -38,13 +39,32 @@ type running struct {
 	counter
 	made, told int64
 	last       time.Time // the end of the last difference
-	late       []func(arrived projects.Moment) projects.Point
+	late       []chunk
+}
+
+// chunk is one piece of work that the tool has not told yet, and what is true about it.
+type chunk struct {
+	point func(arrived projects.Moment) projects.Point
+	link  int64          // of the repository, when it was done
+	yes   []projects.Yes // what the person had said yes to then
+	may   bool           // whose it was could count then
+}
+
+// covers says whether the person had said yes to the link when the work was done.
+func (c chunk) covers(link int64) bool {
+	return c.may && slices.ContainsFunc(c.yes, func(y projects.Yes) bool { return y.Repositories[0].Link == link })
+}
+
+// copied is a record. It is wrong when it has work from outside its link.
+type copied struct {
+	projects.Record
+	wrong bool
 }
 
 func newHistory(t *testing.T, seed uint64) *history {
 	h := &history{
 		bench: newBench(t), Rand: rand.New(rand.NewPCG(seed, 1)), store: &memory.Store{},
-		may: map[string]int64{}, seen: map[cloud.Verdict]int{}, left: map[projects.Reason]int{},
+		may: map[string]int64{}, wrong: map[string]bool{}, seen: map[cloud.Verdict]int{}, left: map[projects.Reason]int{},
 	}
 	h.set = time.Duration(h.IntN(7200)-3600) * second
 	h.Book = projects.Open(projects.Kept{}, h.now())
@@ -117,24 +137,24 @@ func (h *history) start() {
 }
 
 // work lets a tool use some tokens. It says so at once, later, or after more of them.
-func (h *history) work(s *running) {
+func (h *history) work(s *running, took time.Duration) {
 	account, whose := "", projects.Own
 	if s.service == "claude" {
 		if account = []string{"ours", "mine", "theirs"}[h.IntN(3)]; account == "ours" {
 			whose = projects.Company
 		}
 	}
-	h.since += time.Duration(1+h.IntN(300)) * second
+	h.since += took
 	n := int64(1 + h.IntN(100))
 	h.worked += n
-	if s.made += n; account != "theirs" && slices.ContainsFunc(h.terms.Yes, func(y projects.Yes) bool {
-		return y.Repositories[0] == h.linked()
-	}) && (whose == projects.Company || h.terms.Personal[s.service] != "") {
+	s.made += n
+	c := chunk{link: h.link, yes: h.terms.Yes, may: account != "theirs" && (whose == projects.Company || h.terms.Personal[s.service] != "")}
+	if c.covers(h.link) {
 		h.may[h.place+" "+string(whose)] += n
 	}
 	end, made, start := h.wall(), s.made, s.last
 	s.last = end
-	s.late = append(s.late, func(arrived projects.Moment) projects.Point {
+	c.point = func(arrived projects.Moment) projects.Point {
 		switch s.service {
 		case "claude":
 			return delta(account, n, start)
@@ -142,21 +162,35 @@ func (h *history) work(s *running) {
 			return s.reads(made, end, arrived)
 		}
 		return projects.Point{Shape: projects.Call, Counts: total(n)}
-	})
+	}
+	s.late = append(s.late, c)
 }
 
 // say gives what a tool has said by now.
 func (h *history) say(s *running) {
-	m := projects.Message{Arrived: h.now()}
-	for _, point := range s.late {
-		m.Points = append(m.Points, point(m.Arrived))
+	now := h.now()
+	for _, c := range s.late {
+		point, before := c.point(now), h.missing()
+		for _, r := range h.Take(s.id, projects.Message{Arrived: now, Points: []projects.Point{point}}, now) {
+			series := r.Session + r.Run + r.Day
+			if h.missing() == before { // It has the work, and not only a new gap.
+				if !c.covers(r.Link) {
+					h.t.Errorf("work without a yes counts: %+v", r)
+				}
+				h.wrong[series] = h.wrong[series] || c.link != r.Link
+			}
+			h.waiting = append(slices.DeleteFunc(h.waiting, func(o copied) bool { return o.Session+o.Run+o.Day == series }), copied{r, h.wrong[series]})
+		}
 	}
 	s.late = nil
-	for _, r := range h.Take(s.id, m, m.Arrived) {
-		h.waiting = append(slices.DeleteFunc(h.waiting, func(o projects.Record) bool {
-			return o.Session == r.Session && o.Run == r.Run && o.Day == r.Day
-		}), r)
+}
+
+// missing says how many numbers were left out by now.
+func (h *history) missing() (n int) {
+	for _, some := range h.Lost() {
+		n += some
 	}
+	return n
 }
 
 // send gives the server what waits, and some of what it had already.
@@ -169,7 +203,7 @@ func (h *history) send() {
 	h.old, h.waiting = append(h.old, h.waiting...), nil
 	records := make([]cloud.Record, len(batch))
 	for i, r := range batch {
-		records[i] = sent(h.t, r)
+		records[i] = sent(h.t, r.Record)
 	}
 	verdicts, err := h.server.Accept(context.Background(), cloud.Source{Person: "ann", Installation: "mac"}, records)
 	if err != nil {
@@ -180,7 +214,10 @@ func (h *history) send() {
 		if v == cloud.Unreadable || v == cloud.Ahead || v == cloud.Stale {
 			h.t.Errorf("%s: %+v", v, batch[i])
 		}
-		h.Answer(batch[i], projects.Verdict(v))
+		if v == cloud.Accepted && batch[i].wrong {
+			h.t.Errorf("work from outside its link was accepted: %+v", batch[i])
+		}
+		h.Answer(batch[i].Record, projects.Verdict(v))
 	}
 }
 
@@ -204,6 +241,37 @@ func sent(t *testing.T, r projects.Record) cloud.Record {
 	}
 }
 
+// steps lets a tool work before a yes or a move while the clock is a little ahead. After it
+// the clock is a little behind. No single step is noticed.
+func (h *history) steps(s *running) {
+	small := func(sign int) {
+		h.set += time.Duration(sign*h.IntN(950)) * time.Millisecond
+		h.since += time.Duration(h.IntN(100)) * time.Millisecond
+		h.See(h.now())
+	}
+	h.End()
+	h.looks() // The next steps are compared with this moment.
+	if h.IntN(2) == 0 {
+		h.terms.Yes, h.waiting = nil, nil
+		h.Use(h.terms)
+	}
+	small(1)
+	s.last = h.wall()
+	h.work(s, 50*time.Millisecond)
+	h.say(s) // The next reading of a running total begins here.
+	h.work(s, 50*time.Millisecond)
+	small(-1)
+	h.move([]string{"p", "q"}[h.IntN(2)])
+	h.agree()
+	h.looks()
+	small(-1)
+	h.agree()
+	h.End()
+	h.looks()
+	h.since += time.Duration(h.IntN(5000)) * time.Millisecond
+	h.say(s)
+}
+
 func (h *history) step() {
 	h.since += time.Duration(h.IntN(120_000)) * time.Millisecond
 	h.See(h.now())
@@ -211,7 +279,7 @@ func (h *history) step() {
 	case n < 30 && len(h.open) < 4:
 		h.start()
 	case n < 120 && len(h.open) > 0:
-		h.work(h.open[h.IntN(len(h.open))])
+		h.work(h.open[h.IntN(len(h.open))], time.Duration(1+h.IntN(300))*second)
 	case n < 220 && len(h.open) > 0:
 		h.say(h.open[h.IntN(len(h.open))])
 	case n < 260:
@@ -247,7 +315,9 @@ func (h *history) step() {
 		for _, s := range h.open {
 			h.Check(s.id, folder(web))
 		}
-	case n > 293 && len(h.open) > 0:
+	case n == 294 && len(h.open) > 0:
+		h.steps(h.open[h.IntN(len(h.open))])
+	case n > 294 && len(h.open) > 0:
 		h.Close(h.open[0].id)
 		h.open = h.open[1:]
 	}
@@ -260,7 +330,7 @@ func TestTheServerNeverCountsTooMuch(t *testing.T) {
 	var worked, counted int64
 	for seed := range uint64(300) {
 		h := newHistory(t, seed)
-		for range 400 {
+		for range 500 {
 			h.step()
 		}
 		for _, s := range h.open {
@@ -317,6 +387,81 @@ func TestTheServerHasTheSameWords(t *testing.T) {
 	} {
 		if ours != its {
 			t.Errorf("%q is %q there", ours, its)
+		}
+	}
+}
+
+// Small steps of the clock stay under a second against the moment that they are compared
+// with. A look brings a new moment, so more than a second can add up. Work from before a
+// yes, or from before a move, then seems to be from after it. The server cannot see that.
+func TestSmallStepsHideNoOldWork(t *testing.T) {
+	for _, moves := range []bool{false, true} {
+		for _, shape := range []projects.Shape{projects.Difference, projects.Total} {
+			for _, restart := range []bool{false, true} {
+				for _, looks := range []int{0, 5} { // Before the work, and between it and the yes.
+					h := newHistory(t, 1)
+					h.set = 0
+					h.Book = projects.Open(projects.Kept{}, h.now())
+					h.terms.Yes = nil
+					if looks > 0 {
+						h.terms.Yes = []projects.Yes{yes(nil, repository("other", api))}
+					}
+					h.Use(h.terms)
+					h.begin("s", "codex")
+					h.since += 10 * second
+					for range looks {
+						h.set += 600 * time.Millisecond
+						h.See(h.now())
+						h.End() // So that the next look begins another run.
+						h.looks()
+					}
+					h.set += 900 * time.Millisecond
+					h.See(h.now())
+					old := delta("", 40, h.wall())
+					if shape == projects.Total {
+						start := h.wall().Add(-second)
+						old = projects.Point{Shape: shape, Counts: total(40), Start: start, Before: &projects.Before{Start: start, End: h.wall(), Arrived: h.now()}}
+					}
+					h.since += 100 * time.Millisecond
+					if looks == 0 {
+						h.set = -900 * time.Millisecond
+						h.See(h.now())
+					}
+					for range looks {
+						h.End()
+						h.looks()
+						h.set -= 600 * time.Millisecond
+						h.See(h.now())
+					}
+					if restart {
+						h.Book = projects.Open(h.Kept(), h.now())
+						h.Check("s", folder(web))
+					}
+					if moves {
+						h.move("q")
+						h.since += 10 * time.Millisecond
+					}
+					h.agree()
+					h.looks()
+					h.since += 2 * second
+					s := &running{id: "s", late: []chunk{{point: func(projects.Moment) projects.Point { return old }, may: true, link: h.link, yes: h.terms.Yes}}}
+					h.say(s)
+					h.send()
+					if h.Why("s") != "" || h.seen[cloud.Accepted] > 0 || h.Lost()[projects.BeforeRun] != 1 {
+						t.Errorf("moves %v, shape %v, restart %v, %d looks: %v, lost %v, %q", moves, shape, restart, looks, h.seen, h.Lost(), h.Why("s"))
+					}
+					// The session goes on, and its later work counts.
+					h.since += minute
+					start := h.wall()
+					h.since += minute
+					s.late = append(s.late, chunk{point: func(projects.Moment) projects.Point { return delta("", 7, start) }, may: true, link: h.link, yes: h.terms.Yes})
+					h.say(s)
+					h.send()
+					if h.seen[cloud.Accepted] != 1 {
+						t.Errorf("moves %v, shape %v, restart %v, %d looks: the later work is %v", moves, shape, restart, looks, h.seen)
+					}
+				}
+			}
 		}
 	}
 }

@@ -36,7 +36,8 @@ type Kept struct {
 
 // Open goes on with what was kept, or begins with the zero Kept. No session counts before
 // its folder was looked at again. When the clock cannot be compared with the one that was
-// kept, none of them counts any more.
+// kept, none of them counts any more. See changes what is kept, also when nothing counts, so
+// the caller stores it before it goes on.
 func Open(kept Kept, now Moment) *Book {
 	b := &Book{clock: kept.Clock, sessions: map[string]*Session{}, series: map[key]*Record{}, lost: map[Reason]int{}}
 	for id, s := range kept.Sessions {
@@ -71,6 +72,9 @@ func (b *Book) Running() (Run, bool) {
 // See checks the clock. The daemon calls it with each message, and before and after each
 // call to the Cloud. A clock that cannot be read is the zero Moment.
 func (b *Book) See(now Moment) {
+	for _, s := range b.sessions {
+		s.note(now)
+	}
 	if !b.clock.see(now) || b.run != nil && now.Elapsed-b.run.Begun.Elapsed > maxRun {
 		b.End()
 	}
@@ -143,6 +147,7 @@ func (b *Book) Reserve(id, service string, namesAccount bool, now Moment) {
 	s := &Session{Service: service, NamesAccount: namesAccount, Reserved: now.plain(), Era: b.clock.Era}
 	*s = s.clone()
 	s.follow(b.terms)
+	s.note(now)
 	b.sessions[id] = s
 }
 
@@ -163,7 +168,8 @@ func (b *Book) Confirm(id string, before, after *Checkout) {
 }
 
 // Check compares the folder of a session with that of its start. Another answer stops the
-// session for good. nil is no answer: the session waits for the next one.
+// session for good. nil is no answer: what arrives before the next one is left out. Work of
+// that time which arrives after it counts, because the folder proved to be the same.
 func (b *Book) Check(id string, now *Checkout) {
 	s := b.sessions[id]
 	if s == nil || !s.Confirmed || s.Stopped != "" {
@@ -187,11 +193,14 @@ func (b *Book) Why(id string) Reason {
 	return why
 }
 
+// place gives the project of a session and the yes for it, also when it does not count now
+// for another reason.
 func (b *Book) place(s *Session) (Repository, Yes, Reason) {
-	why := Reason("")
+	if s == nil || !s.Confirmed {
+		return Repository{}, Yes{}, NotConfirmed
+	}
+	where, yes, why := b.terms.place(b.list, s.Checkout)
 	switch {
-	case s == nil || !s.Confirmed:
-		why = NotConfirmed
 	case s.Stopped != "":
 		why = s.Stopped
 	case s.Era != b.clock.Era:
@@ -200,14 +209,12 @@ func (b *Book) place(s *Session) (Repository, Yes, Reason) {
 		why = Resting
 	case len(b.terms.Yes) == 0:
 		why = NoYes
-	case !s.Checked:
-		why = NotChecked
 	case b.run == nil:
 		why = NoLook
-	default:
-		return b.terms.place(b.list, s.Checkout)
+	case why == "" && !s.Checked:
+		why = NotChecked
 	}
-	return Repository{}, Yes{}, why
+	return where, yes, why
 }
 
 // Take counts what one message of a tool added. The tracker finds out once what is new in
@@ -222,16 +229,20 @@ func (b *Book) Take(id string, message Message, now Moment) []Record {
 		if p.nothing() {
 			continue
 		}
-		whose, loss := Account(""), why
-		if loss == "" {
+		// Whose it is comes first: only what is meant to be counted can leave a gap.
+		whose, loss := Account(""), Reason("")
+		if yes.Project != "" {
 			whose, loss = b.terms.whose(s, yes, p.Account)
+		}
+		if loss == "" {
+			loss = why
 		}
 		if loss == "" {
 			loss = b.count(id, whose, where, p, message.Arrived, changed)
 		}
 		if loss != "" {
 			b.lost[loss]++
-			b.miss(id, whose, loss, changed)
+			b.miss(id, whose, loss, message.Arrived, changed)
 		}
 	}
 	var out []Record
@@ -248,7 +259,7 @@ func (b *Book) count(id string, whose Account, where Repository, p Point, arrive
 		return why
 	}
 	s := b.sessions[id]
-	first, last, why := b.run.span(p, s.Reserved, arrived)
+	first, last, why := b.run.span(p, s, arrived)
 	if why != "" {
 		return why
 	}
@@ -262,7 +273,7 @@ func (b *Book) count(id string, whose Account, where Repository, p Point, arrive
 		r = &Record{
 			Session: digest("project session", id, string(whose)), Service: s.Service, Day: date, Run: b.run.Name,
 			Project: where.Project, Membership: where.Membership, Repository: where.ID, Link: where.Link,
-			Account: whose, Sample: b.run.Sample, First: first, Last: last, Complete: s.gaps[whose] != b.run.Name,
+			Account: whose, Sample: b.run.Sample, First: first, Last: last, Complete: s.whole(whose, b.run.Name, date),
 			Counts: Counts{}, Accounts: map[string]bool{},
 		}
 		if whose == Own {
@@ -279,7 +290,7 @@ func (b *Book) count(id string, whose Account, where Repository, p Point, arrive
 
 // miss says in the series of a session that something is missing. whose is empty when nobody
 // knows whose the number was.
-func (b *Book) miss(id string, whose Account, why Reason, changed map[key]bool) {
+func (b *Book) miss(id string, whose Account, why Reason, arrived Moment, changed map[key]bool) {
 	if b.run == nil || why.excluded() {
 		return
 	}
@@ -289,10 +300,11 @@ func (b *Book) miss(id string, whose Account, why Reason, changed map[key]bool) 
 			changed[k] = true
 		}
 	}
-	if s := b.sessions[id]; s != nil && why.anywhere() {
+	until := why.until(b.run.date(arrived.Elapsed - b.run.Begun.Elapsed))
+	if s := b.sessions[id]; s != nil && until != "" {
 		for _, account := range []Account{Company, Own} {
 			if whose == "" || whose == account {
-				s.gaps[account] = b.run.Name
+				s.lose(account, gap{b.run.Name, until})
 			}
 		}
 	}

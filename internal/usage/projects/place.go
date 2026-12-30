@@ -101,7 +101,7 @@ func (t Terms) place(list []Repository, folder Checkout) (Repository, Yes, Reaso
 	}
 	for _, addresses := range folder.Remotes {
 		for _, address := range addresses {
-			if address != origin[0] && slices.ContainsFunc(list, func(r Repository) bool { return r.Address == address && r.Project != yes.Project }) {
+			if address != "" && address != origin[0] && slices.ContainsFunc(list, func(r Repository) bool { return r.Address == address && r.Project != yes.Project }) {
 				return none(OtherRemote)
 			}
 		}

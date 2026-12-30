@@ -37,12 +37,15 @@ const (
 // missing. To say so in a record would tell others about another account, or about a no.
 func (r Reason) excluded() bool { return r == OtherOrganisation || r == OwnWithoutYes }
 
-// anywhere says whether the lost work can be of any time in the run, so that a series that
-// begins later has the gap too.
-func (r Reason) anywhere() bool {
+// until gives the last day on which a series that begins later has the gap too. Lost work
+// can be of any time in the run, or of the days until it arrived. It is empty when only the
+// series that are there already have the gap.
+func (r Reason) until(arrived string) string {
 	switch r {
 	case NotChecked, NoAccount, Unclear, WentBack, NoTime:
-		return true
+		return "9999-12-31"
+	case Midnight:
+		return arrived
 	}
-	return false
+	return ""
 }

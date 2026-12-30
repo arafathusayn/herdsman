@@ -198,9 +198,32 @@ func TestMidnight(t *testing.T) {
 	got = append(got, b.take("a", call)...)
 	b.since += minute
 	got = append(got, b.take("s", c.reads(150, b.wall(), b.now()))...)
-	b.counted(got, "p personal 100 true; p personal 3 true; p personal 100 false; p personal 3 false; p personal 20 true; ", projects.Midnight)
+	b.counted(got, "p personal 100 true; p personal 3 true; p personal 100 false; p personal 3 false; p personal 20 false; ", projects.Midnight)
 	if got[0].Day != "2026-12-28" || got[4].Day != "2026-12-29" || got[0].Run != got[4].Run || got[0].Session != got[4].Session {
 		t.Errorf("%+v and %+v", got[0], got[4])
+	}
+}
+
+// Work over midnight is missing on both days, and on no day after them.
+func TestAGapOverMidnight(t *testing.T) {
+	b := newBench(t)
+	b.since = 13*hour + 59*minute
+	b.looks()
+	b.begin("s", "codex")
+	over := delta("", 7, b.wall())
+	b.since += 2 * minute
+	b.take("s", over)
+	b.counted(b.take("s", delta("", 1, b.wall().Add(-second))), "p personal 1 false; ", projects.Midnight)
+	b.since += 24 * hour
+	b.counted(b.take("s", delta("", 1, b.wall().Add(-second))), "p personal 1 true; ", projects.Midnight)
+	// After a loss that can be of any time, one over midnight does not end the gap.
+	b.take("s", projects.Point{Lost: true})
+	over = delta("", 7, b.wall())
+	b.since += 24 * hour
+	b.take("s", over)
+	b.since += 24 * hour
+	if got := b.take("s", delta("", 1, b.wall().Add(-second))); len(got) != 1 || got[0].Complete {
+		t.Errorf("%+v", got)
 	}
 }
 
@@ -250,5 +273,23 @@ func TestTheErrorGoesByTheStartOfTheRun(t *testing.T) {
 	got := b.take("s", delta("", 7, start))
 	if b.counted(got, "p personal 7 true; ", ""); got[0].First != 400*time.Millisecond {
 		t.Errorf("the work began at 500ms, and First is %v", got[0].First)
+	}
+}
+
+// A clock that is a little too slow or too fast ends no session, also after days.
+func TestAClockThatDriftsALittle(t *testing.T) {
+	for _, drift := range []time.Duration{-300 * time.Millisecond, 300 * time.Millisecond} {
+		b := newBench(t)
+		b.looks()
+		b.begin("s", "codex")
+		for range 10 {
+			b.since += 24 * hour
+			b.set += drift
+			b.looks()
+			b.since += minute
+			start := b.wall()
+			b.since += minute
+			b.counted(b.take("s", delta("", 7, start)), "p personal 7 true; ", "")
+		}
 	}
 }

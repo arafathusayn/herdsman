@@ -63,23 +63,23 @@ const (
 // span gives the possible time of the work in a point, from the latest moment that is
 // certainly before it to its arrival, as the time since the run began. All of it has to be
 // in the run. It is never cut to fit.
-func (r Run) span(p Point, reserved, arrived Moment) (first, last time.Duration, why Reason) {
-	if !arrived.even(r.Begun) || reserved.Boot != r.Begun.Boot {
+func (r Run) span(p Point, s *Session, arrived Moment) (first, last time.Duration, why Reason) {
+	if !arrived.even(r.Begun) || s.Reserved.Boot != r.Begun.Boot {
 		return 0, 0, BeforeRun
 	}
-	began := reserved.Elapsed - r.Begun.Elapsed // Below zero when it is before the run.
+	began := s.Reserved.Elapsed - r.Begun.Elapsed // Below zero when it is before the run.
 	last = arrived.Elapsed - r.Begun.Elapsed
 	if first = began; p.Shape != Call {
 		from, ok := p.from()
 		switch {
 		case !ok:
 			return 0, 0, NoTime
-		case from.Before(reserved.Wall):
+		case from.Before(s.Reserved.Wall):
 			return 0, 0, BeforeSession
 		}
 		// No work of a session is from before its reservation, so the later of the two is
 		// still before the work.
-		first = max(from.Sub(r.Begun.Wall)-maxApart, began)
+		first = max(from.Sub(s.Origin)-maxApart-r.Begun.Elapsed, began)
 	}
 	switch { // The sign comes before the rounding, which would hide a part of a millisecond.
 	case first < 0:

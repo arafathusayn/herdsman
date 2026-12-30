@@ -357,3 +357,64 @@ func TestRecordsAreCopies(t *testing.T) {
 	b.Close("s")
 	b.counted(b.take("s", point), "", projects.NotConfirmed)
 }
+
+// While Git gives no answer, a number that is not meant to be counted leaves no gap, or
+// others would see that there is another account or a no.
+func TestExcludedWorkLeavesNoGap(t *testing.T) {
+	for _, c := range []struct {
+		name, account string
+		complete      bool
+		lost          projects.Reason
+	}{
+		{"another organisation", "theirs", true, projects.OtherOrganisation},
+		{"own use without a yes", "mine", true, projects.OwnWithoutYes},
+		{"a company account", "ours", false, projects.NotChecked},
+		{"no account", "", false, projects.NoAccount},
+	} {
+		for _, stopped := range []bool{false, true} {
+			for _, first := range []bool{true, false} { // The series is there already, or begins later.
+				b := newBench(t)
+				b.terms.Personal = nil
+				b.Use(b.terms)
+				b.looks()
+				b.begin("s", "claude")
+				b.since += minute
+				point := func(account string) projects.Point { return delta(account, 7, b.wall().Add(-second)) }
+				if first {
+					b.take("s", point("ours"))
+				}
+				lost := c.lost
+				if b.Check("s", nil); stopped {
+					if b.Check("s", folder(api)); lost == projects.NotChecked {
+						lost = projects.RemotesChanged
+					}
+				}
+				got := b.take("s", point(c.account))
+				if (len(got) == 0) != (c.complete || !first) || b.Lost()[lost] != 1 {
+					t.Errorf("%s, stopped %v, first %v: %+v, %v", c.name, stopped, first, got, b.Lost())
+				}
+				if stopped {
+					continue
+				}
+				b.Check("s", folder(web))
+				if got = b.take("s", point("ours")); len(got) != 1 || got[0].Complete != c.complete {
+					t.Errorf("%s, first %v, after it: %+v", c.name, first, got)
+				}
+			}
+		}
+	}
+}
+
+// What arrives while Git gives no answer is left out. What was done then and arrives after
+// the same answer came again counts.
+func TestWorkWhileGitGaveNoAnswer(t *testing.T) {
+	b := newBench(t)
+	b.looks()
+	b.begin("s", "codex")
+	b.since += minute
+	b.Check("s", nil)
+	during := delta("", 7, b.wall())
+	b.since += minute
+	b.Check("s", folder(web))
+	b.counted(b.take("s", during), "p personal 7 true; ", "")
+}
