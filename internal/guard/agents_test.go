@@ -33,6 +33,9 @@ func keychainReaders(t *testing.T) (packages []string) {
 			if strings.Contains(string(text), "secrets.SetTool(") && dir != "internal/agenttest" {
 				t.Errorf("%s: only a test may put another tool in the place of the keychain's", file)
 			}
+			if strings.Contains(string(text), rootModule+"/internal/agenttest\"") {
+				t.Errorf("%s: only a test may import agenttest, which takes the real keychain away", file)
+			}
 			if strings.Contains(string(text), "secrets.System()") && !slices.Contains(packages, dir) {
 				packages = append(packages, dir)
 			}
@@ -46,6 +49,51 @@ func keychainReaders(t *testing.T) (packages []string) {
 		t.Error("no package reads the keychain; this test looks for the wrong words")
 	}
 	return packages
+}
+
+// ownEnvironment are the packages that give each herdsman they start a list of variables of
+// their own, without those of the caller.
+var ownEnvironment = []string{"acceptance/up", "sdk/conformance/daemon"}
+
+// A herdsman that a test builds is a program of its own: no stand-in reaches it, and on
+// macOS it asks the real keychain for what the caller's HERDSMAN_SECRETS lists. So each
+// package that builds one, in every module and behind every build tag, takes it out.
+func TestABuiltHerdsmanGetsNoSecretReferences(t *testing.T) {
+	var builders []string
+	for _, top := range []string{"acceptance", "bench", "cmd", "examples", "internal", "sdk"} {
+		err := filepath.WalkDir(filepath.Join(repoRoot, top), func(file string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(file, "_test.go") {
+				return err
+			}
+			text, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			dir, err := filepath.Rel(repoRoot, filepath.Dir(file))
+			if err != nil {
+				return err
+			}
+			built := strings.Contains(string(text), `"go", "build"`) &&
+				(strings.Contains(string(text), `cmd/herdsman"`) || dir == "cmd/herdsman")
+			if built && !slices.Contains(builders, dir) && dir != "internal/guard" {
+				builders = append(builders, dir)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(builders) < 5 {
+		t.Errorf("only %v build herdsman; this test looks for the wrong words", builders)
+	}
+	for _, dir := range builders {
+		full := filepath.Join(repoRoot, dir)
+		if !guardsAgents(t, full) && !inTests(t, full, "os.Unsetenv(secrets.RefsVariable)") &&
+			!inTests(t, full, `kv, secretsVariable+"="`) && !slices.Contains(ownEnvironment, dir) {
+			t.Errorf("%s: a herdsman that it starts gets the caller's HERDSMAN_SECRETS", dir)
+		}
+	}
 }
 
 // Every package whose tests can reach code that starts an agent or reads the
@@ -83,6 +131,12 @@ func TestPackagesThatReachAgentsGuardTheirTests(t *testing.T) {
 
 func guardsAgents(t *testing.T, dir string) bool {
 	t.Helper()
+	return inTests(t, dir, "agenttest.Main(m)")
+}
+
+// inTests reports whether a test file of the folder has these words.
+func inTests(t *testing.T, dir, words string) bool {
+	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +146,6 @@ func guardsAgents(t *testing.T, dir string) bool {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Contains(string(text), "agenttest.Main(m)")
+		return strings.Contains(string(text), words)
 	})
 }

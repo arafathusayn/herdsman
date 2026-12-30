@@ -12,12 +12,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
 
 func TestMain(m *testing.M) {
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// A herdsman that a test starts would ask the real keychain for these.
+	os.Unsetenv(secrets.RefsVariable)
 	os.Exit(m.Run())
 }
 

@@ -43,6 +43,43 @@ func TestParseRefs(t *testing.T) {
 	}
 }
 
+// Somebody can put a key where its reference belongs. The error names the variable when
+// there surely is one, and otherwise only the list. It never has anything of the key.
+func TestAKeyInPlaceOfAReferenceIsNotShown(t *testing.T) {
+	const listed, named = "an entry of HERDSMAN_SECRETS is not NAME=service/account", "the entry for API_KEY in HERDSMAN_SECRETS is not NAME=service/account"
+	for spec, want := range map[string]string{
+		"API_KEY=sk-made-up-0123":           named,
+		"API_KEY=/sk-made-up-0123":          named,
+		"API_KEY=sk-made-up-0123/":          named,
+		"GOOD=s/a, API_KEY=sk-made-up-0123": named,
+		"sk-made-up-0123":                   listed,
+		"sk_made_up_0123":                   listed,
+		"sk_made_up_0123=":                  listed, // the end of a key in base64
+		"sk_made_up_0123==":                 listed,
+		"sk-made-up/0123":                   listed,
+		"sk-made-up/0123=":                  listed,
+		"API-KEY=sk-made-up-0123":           listed,
+		"API-KEY=sk-made-up/0123":           listed,
+		"=sk-made-up-0123":                  listed,
+	} {
+		_, err := ParseRefs(spec)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", spec, err, want)
+			continue
+		}
+		for _, part := range []string{"made", "0123", "API-KEY"} {
+			if strings.Contains(err.Error(), part) {
+				t.Errorf("%q: the error has %q: %v", spec, part, err)
+			}
+		}
+	}
+	// With a slash in it, a key has the form of a reference. There is no such item.
+	_, err := FromEnv(func(string) string { return "API_KEY=sk-made/up-0123" }, fakeKeychain{})
+	if err == nil || !strings.Contains(err.Error(), "API_KEY") || strings.Contains(err.Error(), "made") || strings.Contains(err.Error(), "0123") {
+		t.Errorf("a key with a slash: %v", err)
+	}
+}
+
 func TestLoadBuildsEnvironmentFromKeychainOnly(t *testing.T) {
 	set, err := Load(fakeKeychain{"s/a": value}, []Ref{{"TOKEN", "s", "a"}})
 	if err != nil {

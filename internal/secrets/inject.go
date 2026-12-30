@@ -32,6 +32,10 @@ type Keychain interface {
 	Load(service, account string) (string, error)
 }
 
+// noReference is in the error about an entry. The entry is not: it can be the secret, put
+// where its reference belongs.
+const noReference = "not NAME=service/account; it has to name an item of the keychain, not hold the secret"
+
 // ParseRefs reads a reference list. A service may contain slashes; an account
 // may not, so the last slash separates them.
 func ParseRefs(spec string) ([]Ref, error) {
@@ -42,8 +46,13 @@ func ParseRefs(spec string) ([]Ref, error) {
 	for item := range strings.SplitSeq(spec, ",") {
 		name, location, ok := strings.Cut(strings.TrimSpace(item), "=")
 		slash := strings.LastIndexByte(location, '/')
-		if !ok || !envName.MatchString(name) || slash <= 0 || slash == len(location)-1 {
-			return nil, fmt.Errorf("secrets: reference %q is not NAME=service/account", item)
+		switch named := ok && envName.MatchString(name); {
+		case named && slash > 0 && slash < len(location)-1:
+		case named && strings.Trim(location, "=") != "":
+			return nil, fmt.Errorf("secrets: the entry for %s in %s is %s", name, RefsVariable, noReference)
+		default:
+			// Without more behind it, the name can be a key in base64, which ends with =.
+			return nil, fmt.Errorf("secrets: an entry of %s is %s", RefsVariable, noReference)
 		}
 		if slices.ContainsFunc(refs, func(r Ref) bool { return r.Env == name }) {
 			return nil, fmt.Errorf("secrets: %s is listed twice", name)
@@ -118,6 +127,26 @@ func SetTool(program string) (restore func()) {
 	return func() { tool = old }
 }
 
+// longest is more than any secret has that fits into an environment.
+const longest = 1 << 20
+
+// answer keeps what the tool writes, up to longest. More of it ends the tool. The buffer is
+// not embedded, because io.Copy would then go past Write.
+type answer struct {
+	text bytes.Buffer
+	end  func()
+	long bool
+}
+
+func (a *answer) Write(b []byte) (int, error) {
+	if a.text.Len()+len(b) > longest {
+		a.long = true
+		a.end()
+		return 0, errors.New("too long")
+	}
+	return a.text.Write(b)
+}
+
 // systemKeychain runs the platform tool.
 type systemKeychain struct {
 	limit time.Duration // of one run, in which the system can ask a person
@@ -139,11 +168,14 @@ func (k systemKeychain) load(tool, service, account string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), k.limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, toolArgs(service, account)...)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.WaitDelay = &out, k.drain
+	out := &answer{end: cancel}
+	cmd.Stdout, cmd.WaitDelay = out, k.drain
 	err := cmd.Run()
+	if out.long {
+		return "", fmt.Errorf("%s wrote more than %d bytes, which is no secret that herdsman can use", ToolName, longest)
+	}
 	if err == nil {
-		return strings.TrimSuffix(out.String(), "\n"), nil
+		return strings.TrimSuffix(out.text.String(), "\n"), nil
 	}
 	exit, ended := errors.AsType[*exec.ExitError](err)
 	switch {
@@ -154,6 +186,8 @@ func (k systemKeychain) load(tool, service, account string) (string, error) {
 		return "", fmt.Errorf("%s did not end its answer in time; run the command again", ToolName)
 	case !ended:
 		return "", fmt.Errorf("%s could not run", ToolName)
+	case !exit.Exited():
+		return "", fmt.Errorf("%s was ended by a signal before it answered; run the command again", ToolName)
 	case strconv.Itoa(exit.ExitCode()) == notFoundExit:
 		return "", os.ErrNotExist
 	}

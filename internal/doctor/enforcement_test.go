@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -151,6 +152,17 @@ func TestEnforcementSecretReferences(t *testing.T) {
 	}
 	if got := level(t, run(t, p), secrets.ToolName); got != Fail {
 		t.Errorf("level = %s", got)
+	}
+}
+
+// People paste this report into issues.
+func TestEnforcementDoesNotShowAKeyInPlaceOfAReference(t *testing.T) {
+	for _, refs := range []string{"API_KEY=sk-made-up", "API_KEY=sk-made/up", "sk-made-up", "API-KEY=sk-made-up"} {
+		for _, c := range run(t, fakes(t, map[string]string{secrets.RefsVariable: refs})) {
+			if strings.Contains(fmt.Sprintf("%+v", c), "made") {
+				t.Errorf("%s: %+v", refs, c)
+			}
+		}
 	}
 }
 
