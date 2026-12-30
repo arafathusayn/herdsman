@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/routesfile"
 )
 
 // ErrStateNotEmpty means an import would mix with existing state.
@@ -152,7 +153,7 @@ func rebase(p, from, to string) string {
 // rebaseFiles rewrites the inbox paths of the two registry files.
 func rebaseFiles(root, from, to string) error {
 	dir := filepath.Join(root, "daemon")
-	if err := rebaseJSON(filepath.Join(dir, "routes.json"), func(doc map[string]any) {
+	if err := rebaseJSON(filepath.Join(dir, "routes.json"), routesfile.Read, encodeRoutes, func(doc map[string]any) {
 		routes, _ := doc["routes"].(map[string]any)
 		for _, v := range routes {
 			rebaseField(v, from, to)
@@ -160,7 +161,7 @@ func rebaseFiles(root, from, to string) error {
 	}); err != nil {
 		return err
 	}
-	return rebaseJSON(filepath.Join(dir, "adopting.json"), func(doc map[string]any) {
+	return rebaseJSON(filepath.Join(dir, "adopting.json"), os.ReadFile, encodeIndented, func(doc map[string]any) {
 		inboxes, _ := doc["inboxes"].([]any)
 		for _, v := range inboxes {
 			rebaseField(v, from, to)
@@ -176,8 +177,24 @@ func rebaseField(entry any, from, to string) {
 	}
 }
 
-func rebaseJSON(name string, edit func(map[string]any)) error {
-	raw, err := os.ReadFile(name)
+// encodeRoutes is routes.json as the daemon writes it. A longer state path can
+// make it too long, and the daemon would then not start.
+func encodeRoutes(doc map[string]any) ([]byte, error) {
+	b, err := routesfile.Encode(doc, routesfile.MaxWrite)
+	var long *routesfile.TooLongError
+	if errors.As(err, &long) {
+		return nil, fmt.Errorf("import: %w; import into a shorter path, or remove routes from the account and export it again", err)
+	}
+	return b, err
+}
+
+func encodeIndented(doc map[string]any) ([]byte, error) {
+	b, err := json.MarshalIndent(doc, "", "  ")
+	return append(b, '\n'), err
+}
+
+func rebaseJSON(name string, read func(string) ([]byte, error), encode func(map[string]any) ([]byte, error), edit func(map[string]any)) error {
+	raw, err := read(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -191,11 +208,11 @@ func rebaseJSON(name string, edit func(map[string]any)) error {
 		return fmt.Errorf("import: %s: %w", filepath.Base(name), err)
 	}
 	edit(doc)
-	out, err := json.MarshalIndent(doc, "", "  ")
+	out, err := encode(doc)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(name, append(out, '\n'), 0o600)
+	return os.WriteFile(name, out, 0o600)
 }
 
 // rebaseTable rewrites one path column, row by row, since the mapping is not

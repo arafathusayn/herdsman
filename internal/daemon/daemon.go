@@ -24,6 +24,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/routename"
+	"github.com/arafathusayn/herdsman/internal/routesfile"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
@@ -372,7 +373,7 @@ type RoutesFile struct {
 // ReadRoutes reads a private home's routes.json (empty when absent).
 func ReadRoutes(privateHome string) (RoutesFile, error) {
 	rf := RoutesFile{Version: 1, Routes: map[string]RouteEntry{}}
-	b, err := readSmall(filepath.Join(privateHome, "daemon", "routes.json"), 1<<20)
+	b, err := readSmall(filepath.Join(privateHome, "daemon", "routes.json"), routesfile.MaxRead)
 	if errors.Is(err, os.ErrNotExist) {
 		return rf, nil
 	}
@@ -386,11 +387,6 @@ func ReadRoutes(privateHome string) (RoutesFile, error) {
 		rf.Routes = map[string]RouteEntry{}
 	}
 	return rf, nil
-}
-
-func (d *Daemon) writeRoutes(rf RoutesFile) error {
-	b, _ := encode(rf)
-	return writeDurable(d.routesFile(), append(b, '\n'), 0o600)
 }
 
 // DaemonInfo is daemon.json (3.4).

@@ -137,6 +137,9 @@ func (d *Daemon) admitAdoptInbox(name string, q AdoptRequest) *APIError {
 	if e := d.checkAdoptInbox(q.Inbox); e != nil {
 		return e
 	}
+	if e := d.roomToAdopt(name, q.Inbox); e != nil {
+		return e
+	}
 	marker := filepath.Join(q.Inbox, "state", "adopting.json")
 	if _, err := os.Lstat(marker); err == nil {
 		_, e := d.resumeMarker(marker, name, q.Inbox, q.ConfirmPairSHA256)
@@ -207,6 +210,9 @@ func (d *Daemon) nameTaken(rf RoutesFile, name, dir string) *APIError {
 // locks on a refusal, so the adoption stays pending.
 func (d *Daemon) adopt(ctx context.Context, name, dir, confirm string, wait bool) (AdoptResult, *APIError) {
 	if e := d.checkAdoptInbox(dir); e != nil {
+		return AdoptResult{}, e
+	}
+	if e := d.roomToAdopt(name, dir); e != nil {
 		return AdoptResult{}, e
 	}
 	marker := filepath.Join(dir, "state", "adopting.json")
@@ -381,8 +387,7 @@ func (d *Daemon) adoptPending(ctx context.Context, name, dir string, m adoptMark
 		return AdoptResult{}, Errf("internal", "%v", err)
 	}
 	if _, ok := rf.Routes[name]; !ok {
-		repo := strings.TrimSuffix(filepath.Base(dir), "-"+name)
-		rf.Routes[name] = RouteEntry{Inbox: dir, Repo: repo, HerdrSocket: d.cfg.HerdrSocket, Created: d.now().Unix()}
+		rf.Routes[name] = d.adoptedEntry(name, dir)
 		if err := d.writeRoutes(rf); err != nil {
 			return AdoptResult{}, Errf("internal", "routes.json: %v", err)
 		}

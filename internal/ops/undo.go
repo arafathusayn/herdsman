@@ -162,6 +162,26 @@ func UndoneSnapshots(all []*Operation) map[string]bool {
 	return out
 }
 
+// Restored is the result of the last finished undo of a snapshot, without its
+// notes, or nil when there was none.
+func (r *Recovery) Restored(snapshotID string) (*UndoResult, error) {
+	all, err := r.eng.List() // the newest first
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range all {
+		if !UndoneSnapshots([]*Operation{op})[snapshotID] {
+			continue
+		}
+		spec, _, m, err := undoEffect{r}.load(op.Steps[0])
+		if err != nil {
+			return nil, err
+		}
+		return &UndoResult{Op: op, Target: spec.Target, Original: spec.Target == m.Worktree}, nil
+	}
+	return nil, nil
+}
+
 // pathFree is true for a missing path or an empty folder.
 func pathFree(p string) (bool, error) {
 	info, err := os.Lstat(p)

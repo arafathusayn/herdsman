@@ -88,6 +88,9 @@ func recoveryError(err error) *APIError {
 	if errors.Is(err, ops.ErrNotFound) {
 		return Errf("not_found", "%v", err)
 	}
+	if e, ok := AsAPIError(err); ok {
+		return e
+	}
 	return Errf("failed_precondition", "%v", err)
 }
 
@@ -114,8 +117,15 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 		return nil, err
 	}
 	defer done()
-	res, err := s.d.recovery.Undo(run, ops.UndoRequest{Snapshot: q.GetSnapshot(), Target: q.GetTarget()})
+	request := ops.UndoRequest{Snapshot: q.GetSnapshot(), Target: q.GetTarget()}
+	res, err := s.d.finishUndo(request)
 	if err != nil {
+		return nil, rpcFailure(ctx, recoveryError(err))
+	}
+	if res != nil {
+		return undoResponse(res), nil
+	}
+	if res, err = s.d.recovery.Undo(run, request); err != nil {
 		return nil, rpcFailure(ctx, recoveryError(err))
 	}
 	// The tree is back whatever this says, so a failure here is not the undo's.
@@ -124,10 +134,12 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	}
 	// The undo of a route delete brings the route back stopped, with the
 	// daemon channel its delete forgot.
-	if err := s.d.restoreDeletedRoute(q.GetSnapshot()); err != nil {
-		s.d.logf("undo: the channel of the route of %s was not registered again: %v", q.GetSnapshot(), err)
-	}
-	return &daemonv1.UndoResponse{OperationId: res.Op.ID, Target: res.Target, Original: res.Original, Notes: res.Notes}, nil
+	res.Notes = append(res.Notes, s.d.restoreDeletedRoute(q.GetSnapshot())...)
+	return undoResponse(res), nil
+}
+
+func undoResponse(res *ops.UndoResult) *daemonv1.UndoResponse {
+	return &daemonv1.UndoResponse{OperationId: res.Op.ID, Target: res.Target, Original: res.Original, Notes: res.Notes}
 }
 
 // Export copies the account to a new folder.

@@ -216,6 +216,11 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 			d.regMu.Unlock()
 			return e
 		}
+		rf.Routes[q.Route] = RouteEntry{Inbox: q.Inbox, Repo: q.Repo, Created: d.now().Unix()}
+		if e := roomFor(d.withPending(rf)); e != nil {
+			d.regMu.Unlock()
+			return e
+		}
 		if err := os.MkdirAll(filepath.Dir(q.Inbox), 0o700); err != nil {
 			d.regMu.Unlock()
 			return err
@@ -235,7 +240,6 @@ func (ch coreChannel) Open(ctx context.Context, q route.ChannelOpen) error {
 				return err
 			}
 		}
-		rf.Routes[q.Route] = RouteEntry{Inbox: q.Inbox, Repo: q.Repo, Created: d.now().Unix()}
 		if err := d.writeRoutes(rf); err != nil {
 			d.regMu.Unlock()
 			return err
