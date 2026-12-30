@@ -168,15 +168,14 @@ func parseProcStat(stat []byte) (procStat, error) {
 	parse := func(i int) (int64, error) {
 		return strconv.ParseInt(string(fields[i]), 10, 64)
 	}
-	ppid, err := parse(1)
-	if err != nil {
+	var st procStat
+	var err error
+	if st.PPID, err = strconv.Atoi(string(fields[1])); err != nil {
 		return procStat{}, err
 	}
-	var st procStat
 	if len(fields[0]) > 0 {
 		st.State = fields[0][0]
 	}
-	st.PPID = int(ppid)
 	if st.UTicks, err = parse(11); err != nil {
 		return procStat{}, err
 	}

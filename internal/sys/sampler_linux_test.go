@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -325,6 +326,20 @@ func TestParseProcStatErrors(t *testing.T) {
 		if _, err := parseProcStat(bad); err == nil {
 			t.Errorf("bad field %d accepted: %s", idx, bad)
 		}
+	}
+}
+
+// The parent's number is an int, which is shorter on a 32-bit system. One that does not fit
+// is an error, and never the number of another process.
+func TestParseProcStatParent(t *testing.T) {
+	for text, want := range map[string]int{"0": 0, "1": 1, strconv.Itoa(math.MaxInt): math.MaxInt} {
+		if st, err := parseProcStat(fakeStat(1, 2, map[int]string{1: text})); err != nil || st.PPID != want {
+			t.Errorf("the parent %s is %d, %v", text, st.PPID, err)
+		}
+	}
+	beyond := strconv.FormatUint(uint64(math.MaxInt)+1, 10)
+	if st, err := parseProcStat(fakeStat(1, 2, map[int]string{1: beyond})); err == nil {
+		t.Errorf("the parent %s is taken as %d", beyond, st.PPID)
 	}
 }
 
