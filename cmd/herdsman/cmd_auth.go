@@ -49,9 +49,10 @@ organisation, when the settings have more than one.
 
 A new sign-in needs a new yes for reports about your own account, and deletes those
 that still wait when it is complete. When somebody else was signed in before, it
-deletes everything that waits then. The command says so before it opens the browser,
-and afterwards how many it deleted, if there were any. A refusal by the address often
-passes by itself, so look at herdsman usage status before you sign in again.
+deletes everything that waits then. When a sign-in could delete something, the command
+says so before it opens the browser. Afterwards it says how many it deleted, if there
+were any and the daemon gives the number. A refusal by the address often passes by
+itself, so look at herdsman usage status before you sign in again.
 
 exit codes:
   0  signed in
@@ -117,7 +118,7 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 	saved := false
 	at := &daemonv1.AuthServiceBeginLoginRequest{}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "herdsman auth %s: %v\n", verb, err)
+		fmt.Fprintf(stderr, "herdsman auth %s: %v\n", verb, hintOlderDaemon(err))
 		if saved {
 			fmt.Fprintf(stderr, "The settings are saved, and nobody is signed in with them yet. Sign in with: herdsman auth login --org %s\n", at.Org)
 		}
@@ -149,6 +150,10 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
 			fmt.Fprintf(stderr, "herdsman auth %s: it takes no such option; see herdsman auth %s --help\n", verb, verb)
+			return 2
+		}
+		if err := namedFiles(fs, "client-file"); err != nil {
+			fmt.Fprintf(stderr, "herdsman auth %s: %v\n", verb, err)
 			return 2
 		}
 		if file != "" {

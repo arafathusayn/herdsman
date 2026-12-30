@@ -68,7 +68,10 @@ it, because a new sign-in deletes the reports about your own account that wait.
 Then it names the sessions that are counted, but whose tool has sent no
 numbers yet, and at the end which sessions are not counted, and why. Those are
 all Claude Code and Codex sessions in the herdr app, and any other one that
-cannot report safely. --org shows one organisation alone.
+cannot report safely. --org shows one organisation alone. In the JSON,
+"settings_changed" stands beside a sign-in that has "ended" when the saved sign-in no
+longer matches the provider, client or required claims, such as the domain, in the
+current settings. An older daemon does not say that.
 
 exit codes:
   0  the reports go out, or usage is not reported at all
@@ -164,7 +167,7 @@ func runUsage(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "herdsman usage %s: %v\n", verb, err)
+		fmt.Fprintf(stderr, "herdsman usage %s: %v\n", verb, hintOlderDaemon(err))
 		return 1
 	}
 	return code
@@ -240,7 +243,7 @@ type usageOrgJSON struct {
 	Personal []string `json:"personal"`
 	// OwnWaiting is how many reports about the own account wait. A new sign-in deletes them.
 	OwnWaiting *int64             `json:"personal_waiting,omitempty"`
-	Changed    bool               `json:"-"` // the settings, since the sign-in that has "ended"
+	Changed    bool               `json:"settings_changed,omitempty"` // since the sign-in that has "ended"
 	Unasked    []string           `json:"personal_unconfirmed,omitempty"`
 	Addresses  []usageAddressJSON `json:"addresses"`
 	Limits     []usageLimitJSON   `json:"limits"`
@@ -356,7 +359,7 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 		}
 		what := "The sign-in of " + o.Email + " has ended"
 		if o.Changed {
-			what = "The settings changed: the sign-in of " + o.Email + " is for another provider, client or domain than they have now"
+			what = "The settings changed: the saved sign-in of " + o.Email + " no longer matches the provider, client or required claims, such as the domain, in the current settings"
 		}
 		fmt.Fprintf(b, "  %s, so nothing is recorded.%s Sign in again with: herdsman auth login --org %s\n", what, costs, o.Org)
 	case "not_set_up":

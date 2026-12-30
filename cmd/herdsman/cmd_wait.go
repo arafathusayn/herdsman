@@ -130,9 +130,10 @@ func runWait(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	sigCtx, stop := signalContext()
 	defer stop()
-	ctx, cancel := context.WithCancel(sigCtx)
-	defer cancel()
-	wd, code := startWatchdog(watched{command: "wait", stderr: stderr, stop: cancel, signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
+	ctx, cancel := context.WithCancelCause(sigCtx)
+	defer cancel(nil)
+	wd, code := startWatchdog(watched{command: "wait", stderr: stderr, stop: func() { cancel(watch.ErrStopped) },
+		signals: []os.Signal{os.Interrupt, syscall.SIGTERM}})
 	if code != 0 {
 		return code
 	}

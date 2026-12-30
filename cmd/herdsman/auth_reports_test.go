@@ -14,10 +14,13 @@ func reports(personal, other int64) *daemonv1.AuthReports {
 	return &daemonv1.AuthReports{Personal: personal, Other: other}
 }
 
+// shortWarning has both rules, because a yes can still come while the browser is open.
+const shortWarning = "When this sign-in for acme is complete, reports about your own account that wait then are deleted, and new ones need a new yes from you. If somebody else was signed in before, every report that waits then is deleted.\n"
+
 // Everything about the reports is said before the address is shown and the browser opens.
 func TestALoginSaysWhatItDeletesBeforeTheBrowserOpens(t *testing.T) {
 	yes, no := true, false
-	short := []string{"If somebody else was signed in for acme before, every report that still waits when this sign-in is complete is deleted."}
+	short := []string{shortWarning}
 	for name, c := range map[string]struct {
 		waiting *daemonv1.AuthReports
 		yes     *bool
