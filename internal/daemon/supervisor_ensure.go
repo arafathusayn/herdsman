@@ -49,6 +49,9 @@ func (s *Supervisor) ensure(announce func(Ensured), out *EnsureOutcome) error {
 		next, err := s.prepare(tell, out)
 		switch next {
 		case lookAgain:
+			if s.remaining() == 0 {
+				return fmt.Errorf("the service file %s changed again and again for %s", s.UnitPath(), s.wait())
+			}
 		case answers:
 			out.Another = true
 			return nil
@@ -78,6 +81,9 @@ func (s *Supervisor) prepare(tell func(Ensured), out *EnsureOutcome) (step, erro
 		return next, err
 	}
 	installed, err := s.inspect()
+	if errors.Is(err, errNewFile) {
+		return lookAgain, nil
+	}
 	if err != nil {
 		return refused, err
 	}
@@ -102,6 +108,8 @@ func (s *Supervisor) prepare(tell func(Ensured), out *EnsureOutcome) (step, erro
 		return next, err
 	}
 	switch {
+	case errors.Is(unclear, errNewFile):
+		return lookAgain, nil
 	case unclear != nil:
 		return refused, unclear
 	case s.context().Err() != nil:
@@ -271,11 +279,22 @@ func (s *Supervisor) ownUnit() (installed bool, err error) {
 		return false, err
 	}
 	known := u.state == "loaded" && sameExecutable(u.file, path)
+	if known && !installed {
+		// Another command can have made the file after the look at it.
+		if there, err := s.ownFile(); err != nil {
+			return false, err
+		} else if there {
+			return false, errNewFile
+		}
+	}
 	if s.harmless(u.dropIns) && (u.state == "not-found" || installed && known) {
 		return installed, nil
 	}
 	return false, s.notOurs(u)
 }
+
+// errNewFile is a service file that appeared during a look, which begins again then.
+var errNewFile = errors.New("the service file is new")
 
 // ownFile is ownUnit for the file alone.
 func (s *Supervisor) ownFile() (installed bool, err error) {
