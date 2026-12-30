@@ -214,3 +214,66 @@ func TestWhatIsNotClearedGoesOutAgain(t *testing.T) {
 		t.Errorf("%d, %v", total, complete)
 	}
 }
+
+// Changes that follow each other do not hold up the settings for ever, and cost no
+// report that needs no yes.
+func TestManyChangesInARow(t *testing.T) {
+	for name, c := range map[string]struct {
+		changes int
+		passes  bool
+	}{"they settle": {2, true}, "they do not": {1000, false}} {
+		t.Run(name, func(t *testing.T) {
+			k := newKeeper(t)
+			s := k.begin("claude")
+			k.must(k.tracker.Line(s, k.line("x", 10)))
+			left := c.changes
+			var change func()
+			change = func() {
+				k.series += "+"
+				if left--; left > 0 {
+					k.saved = change
+				}
+			}
+			k.saved = change
+			message := k.both(7)
+			if err := k.tracker.Metrics(s, message); (err == nil) != c.passes || !k.tracker.Known(s) {
+				t.Errorf("%v, known: %v", err, k.tracker.Known(s))
+			}
+			if !c.passes && (left == 0 || len(k.named(usage.EventLimit)) != 0) {
+				t.Errorf("%d changes are left, events: %v", left, k.events)
+			}
+			k.saved = nil
+			k.must(k.tracker.Metrics(s, message)) // The tool sends it again.
+			if len(k.named(usage.EventLimit)) != 1 || len(k.named(usage.EventTokens)) != 0 {
+				t.Errorf("events: %v", k.events)
+			}
+		})
+	}
+}
+
+// slowLook is an outbox whose look at the sign-in takes a while.
+type slowLook struct {
+	usage.Outbox
+	look func()
+}
+
+func (s slowLook) Binding(rules usage.Rules, service string) (usage.Binding, error) {
+	s.look()
+	return s.Outbox.Binding(rules, service)
+}
+
+// A tool's time counts when it is at most a minute before the reservation. The wait for
+// the database is no part of that, or use of before midnight gets the next day.
+func TestASessionStartsBeforeTheLookAtTheSignIn(t *testing.T) {
+	b := newBench(t)
+	b.personal = true
+	b.now = time.Date(2026, 12, 28, 0, 0, 30, 0, time.UTC)
+	wait := 30 * time.Second
+	b.tracker = usage.New(slowLook{b, func() { b.now, wait = b.now.Add(wait), 0 }}, usage.NoMemory{}, tools.All(), b.rules, func() time.Time { return b.now })
+	s := b.begin("claude")
+	end := time.Date(2026, 12, 27, 23, 59, 40, 0, time.UTC)
+	b.must(b.tracker.Metrics(s, usagetest.Claude(usagetest.Point{Session: "x", Account: "home", Kind: "input", Count: 7, Start: end.Add(-time.Second), End: end})))
+	if got := b.named(usage.EventTokens); len(got) != 1 || got[0].Attributes["day"] != "2026-12-27" {
+		t.Errorf("%+v", got)
+	}
+}

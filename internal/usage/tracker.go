@@ -1,9 +1,16 @@
 package usage
 
 import (
+	"errors"
 	"sync"
 	"time"
 )
+
+// maxHandovers is how often one message is made again because the binding changed. The
+// settings and the end of the daemon wait for it meanwhile.
+const maxHandovers = 3
+
+var errChanging = errors.New("usage: the sign-in or the consent keeps changing")
 
 // Tracker follows the sessions that herdsman started.
 type Tracker struct {
@@ -62,6 +69,7 @@ func (t *Tracker) Reserve(service string) (secret string, err error) {
 	if secret, err = newSecret(); err != nil {
 		return "", err
 	}
+	start := t.now().UTC() // The look at the sign-in can take a while.
 	by, err := t.outbox.Binding(t.rules, service)
 	switch {
 	case err != nil:
@@ -69,7 +77,7 @@ func (t *Tracker) Reserve(service string) (secret string, err error) {
 	case by == Binding{}:
 		return "", ErrOff
 	}
-	s := newSession(service, secret, tool, t.now().UTC())
+	s := newSession(service, secret, tool, start)
 	s.person = by.Person
 	s.follow(t.rules)
 	t.mu.Lock()
@@ -237,9 +245,10 @@ func (t *Tracker) send(s *session, used []use) error {
 
 // publish brings events to the outbox, and nothing goes there that the memory did not
 // keep. prepare makes them for the binding of now, and is called again when that has
-// changed before the outbox took them. The caller holds t.work and s.mu.
+// changed before the outbox took them. After maxHandovers it gives up, and what waits
+// goes out with the next message. The caller holds t.work and s.mu.
 func (t *Tracker) publish(s *session, prepare func(by Binding) []Event) error {
-	for {
+	for range maxHandovers {
 		by, err := t.outbox.Binding(t.rules, s.service)
 		if err != nil {
 			return err
@@ -259,4 +268,5 @@ func (t *Tracker) publish(s *session, prepare func(by Binding) []Event) error {
 			return err
 		}
 	}
+	return errChanging
 }

@@ -65,7 +65,7 @@ func (o *Outbox) binding(tx store.Conn, rules usage.Rules, service string) (by u
 func (o *Outbox) Deliver(rules usage.Rules, h usage.Handover) (taken bool, err error) {
 	err = o.db.Tx(func(tx store.Conn) error {
 		by, agreed, err := o.binding(tx, rules, h.Service)
-		if err != nil || by != h.Binding {
+		if err != nil || by == (usage.Binding{}) || by != h.Binding {
 			return err
 		}
 		for _, e := range h.Events {

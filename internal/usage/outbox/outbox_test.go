@@ -243,3 +243,14 @@ func TestADeliveryUnderAnotherBindingTakesNothing(t *testing.T) {
 		})
 	}
 }
+
+func TestNobodyDeliversNothing(t *testing.T) {
+	for name, end := range map[string]func(store.Conn, string) error{"signed out": store.SignOutUsage, "the sign-in ended": store.EndUsage} {
+		o := open(t)
+		o.must(end(o.db, "acme"))
+		taken, err := o.box.Deliver(o.rules, usage.Handover{Service: "claude", Events: []usage.Event{{ID: "limit", Name: usage.EventLimit, Service: "claude"}}})
+		if err != nil || taken || len(o.waits(first, usage.EventLimit)) != 0 {
+			t.Errorf("%s: taken %v, %v", name, taken, err)
+		}
+	}
+}

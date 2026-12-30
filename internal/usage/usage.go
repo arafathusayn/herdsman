@@ -76,7 +76,7 @@ type Outbox interface {
 	Binding(rules Rules, service string) (Binding, error)
 	// Deliver queues the events for the addresses of the rules, and the personal ones
 	// only for those that the consent reaches. When the binding is another one by now,
-	// it queues nothing and returns false. All of it is one step: nobody signs out in
+	// it queues nothing and returns false, and so it does when nobody is signed in. All of it is one step: nobody signs out in
 	// between.
 	Deliver(rules Rules, h Handover) (bool, error)
 }
