@@ -26,9 +26,12 @@ type Consent struct {
 	Series string
 }
 
+// GivenIn says whether the person said yes in this sign-in. Nobody did without one.
+func (c Consent) GivenIn(signIn string) bool { return signIn != "" && c.SignIn == signIn }
+
 // Reaches returns those of the addresses that get the reports in a sign-in.
 func (c Consent) Reaches(signIn string, addresses []string) (out []string) {
-	if signIn == "" || c.SignIn != signIn {
+	if !c.GivenIn(signIn) {
 		return nil
 	}
 	for _, address := range addresses {

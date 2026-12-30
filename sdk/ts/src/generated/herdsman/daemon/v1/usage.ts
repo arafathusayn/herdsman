@@ -114,6 +114,11 @@ export interface UsageOrgStatus {
    * The sign-in was not compared with the keychain yet, so nothing is recorded.
    */
   unchecked?: boolean;
+  /**
+   * How many reports about the person's own account wait, at all addresses together. A
+   * new sign-in deletes them. Not set is not known, which is not 0.
+   */
+  personalWaiting?: string;
 }
 
 /**

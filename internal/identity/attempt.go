@@ -27,6 +27,7 @@ type Attempt struct {
 	done     chan struct{} // closed when tokens and err are set
 	tokens   Tokens
 	err      error
+	deleted  Deleted // set when it is claimed
 }
 
 // Begin starts a sign-in, which takes the place of one that is under way.
@@ -173,6 +174,9 @@ func (t *Attempt) Finish(ctx context.Context, secret string) (who Person, wantsS
 	}
 }
 
+// Deleted is what the sign-in deleted. It is known when Finish has returned a person.
+func (t *Attempt) Deleted() Deleted { return t.deleted }
+
 // Cancel ends the sign-in, unless it is claimed already.
 func (t *Attempt) Cancel() {
 	if t.account.attempt.CompareAndSwap(t, nil) {
@@ -230,9 +234,10 @@ func (a *Account) commit(ctx context.Context, t *Attempt) (Person, error) {
 		err = ErrOvertaken
 	}
 	if err == nil {
-		err = a.People.SignIn(ctx, next)
+		t.deleted, err = a.People.SignIn(ctx, next)
 	}
 	if err != nil {
+		t.deleted = Deleted{}
 		ctx, cancel := tidy(ctx)
 		defer cancel()
 		if !found || before == nil {

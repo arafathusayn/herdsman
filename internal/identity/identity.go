@@ -96,12 +96,19 @@ type Record struct {
 // Holds says whether the sign-in is of use for a client.
 func (r Record) Holds(client string) bool { return r.ID != "" && !r.Ended && r.Client == client }
 
+// Deleted counts what waited to be sent and went with a sign-in.
+type Deleted struct {
+	Personal int64 // about the person's own account
+	Other    int64
+}
+
 // People remembers who is signed in.
 type People interface {
 	Read() (Record, bool, error)
-	// SignIn forgets what waits for somebody else, and what was for one sign-in only.
-	// It changes nothing when ctx is over by the time that it may write.
-	SignIn(ctx context.Context, r Record) error
+	// SignIn forgets what waits for somebody else, and what was for one sign-in only,
+	// and counts it in the same step. It changes nothing when ctx is over by the time
+	// that it may write. The count means nothing when there is an error.
+	SignIn(ctx context.Context, r Record) (Deleted, error)
 	// End notes that the sign-in is of no use any more. What waits is kept.
 	End() error
 	// SignOut forgets the person and all that waits for them, and remembers that

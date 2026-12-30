@@ -327,9 +327,12 @@ type UsageOrgStatus struct {
 	// The sign-in is for another provider, client or claim than the settings name now.
 	OtherSettings bool `protobuf:"varint,10,opt,name=other_settings,json=otherSettings,proto3" json:"other_settings,omitempty"`
 	// The sign-in was not compared with the keychain yet, so nothing is recorded.
-	Unchecked     bool `protobuf:"varint,11,opt,name=unchecked,proto3" json:"unchecked,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Unchecked bool `protobuf:"varint,11,opt,name=unchecked,proto3" json:"unchecked,omitempty"`
+	// How many reports about the person's own account wait, at all addresses together. A
+	// new sign-in deletes them. Not set is not known, which is not 0.
+	PersonalWaiting *int64 `protobuf:"varint,12,opt,name=personal_waiting,json=personalWaiting,proto3,oneof" json:"personal_waiting,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *UsageOrgStatus) Reset() {
@@ -437,6 +440,13 @@ func (x *UsageOrgStatus) GetUnchecked() bool {
 		return x.Unchecked
 	}
 	return false
+}
+
+func (x *UsageOrgStatus) GetPersonalWaiting() int64 {
+	if x != nil && x.PersonalWaiting != nil {
+		return *x.PersonalWaiting
+	}
+	return 0
 }
 
 // UsageAddressStatus is how the reports to one address go.
@@ -994,7 +1004,7 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\x0eUsageUncounted\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x14\n" +
 	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xa2\x03\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xe7\x03\n" +
 	"\x0eUsageOrgStatus\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\x12\x17\n" +
 	"\asign_in\x18\x02 \x01(\tR\x06signIn\x12\x14\n" +
@@ -1007,7 +1017,9 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\brevision\x18\t \x01(\tR\brevision\x12%\n" +
 	"\x0eother_settings\x18\n" +
 	" \x01(\bR\rotherSettings\x12\x1c\n" +
-	"\tunchecked\x18\v \x01(\bR\tunchecked\"\xab\x02\n" +
+	"\tunchecked\x18\v \x01(\bR\tunchecked\x12.\n" +
+	"\x10personal_waiting\x18\f \x01(\x03H\x00R\x0fpersonalWaiting\x88\x01\x01B\x13\n" +
+	"\x11_personal_waiting\"\xab\x02\n" +
 	"\x12UsageAddressStatus\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x18\n" +
 	"\awaiting\x18\x02 \x01(\x03R\awaiting\x12!\n" +
@@ -1105,6 +1117,7 @@ func file_herdsman_daemon_v1_usage_proto_init() {
 	if File_herdsman_daemon_v1_usage_proto != nil {
 		return
 	}
+	file_herdsman_daemon_v1_usage_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

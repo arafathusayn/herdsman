@@ -107,6 +107,11 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 			org.OtherSettings = one.GetState() == "ended" && !held.Ended
 			org.Unchecked = !checked && one.GetState() == "signed_in"
 			who = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
+			count, err := store.CountUsageWaiting(c, name)
+			if err != nil {
+				return err
+			}
+			org.PersonalWaiting = &count.Personal
 			box := outbox.New(c, name)
 			readings, err := box.Readings(d.now())
 			if err != nil {
