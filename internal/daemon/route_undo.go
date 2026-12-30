@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
 
 	"github.com/arafathusayn/herdsman/internal/ops"
@@ -25,51 +27,139 @@ func (s *routeService) undone() map[string]bool {
 }
 
 // restoreDeletedRoute registers again the channel of the route whose delete
-// took the snapshot undo just restored. Any other snapshot changes nothing.
-func (d *Daemon) restoreDeletedRoute(snapshot string) error {
+// took the snapshot that undo just restored, and returns what the caller has to
+// know when that failed. After any other snapshot nothing is left to do.
+func (d *Daemon) restoreDeletedRoute(ctx context.Context, snapshot string) (notes []string) {
 	del, err := d.ops.Get(snapshot)
-	if err != nil {
-		return nil // not an operation's snapshot
+	if err != nil || del.Kind != route.KindDelete {
+		d.undoFinished(snapshot)
+		return nil
 	}
-	return d.restoreChannel(del)
+	if err := d.finishRouteUndo(ctx, del); err != nil {
+		d.logf("undo: the channel of the route of %s was not registered again: %v", snapshot, err)
+		return []string{channelNote(del, err)}
+	}
+	return nil
+}
+
+// undoFinished drops the mark of an undo with nothing left to do. A mark that
+// stays can only make a later undo look at the same again.
+func (d *Daemon) undoFinished(snapshot string) {
+	if err := d.recovery.Finish(snapshot); err != nil {
+		d.logf("undo: the mark of an unfinished undo of %s stays: %v", snapshot, err)
+	}
+}
+
+// finishRouteUndo registers the channel that a delete forgot, once after its
+// files are back. It changes the registry and the inbox, so it holds the gate
+// that keeps both out of an export's copy, and takes it before regMu as every
+// other request does. That cannot lock up: the undo's operation has ended, so
+// while this waits for the gate it holds no lock of the journal that an export
+// needs, and whoever has regMu never waits for the gate. Both looks, at what is
+// left to do and at the inbox, are under regMu, since somebody can have changed
+// either during the wait.
+func (d *Daemon) finishRouteUndo(ctx context.Context, del *ops.Operation) error {
+	if !d.exportGate.TryRLock() { // a caller that left counts only once there is a wait
+		release, e := d.enterMutation(ctx)
+		if e != nil {
+			return e
+		}
+		defer release()
+	} else {
+		defer d.exportGate.RUnlock()
+	}
+	d.regMu.Lock()
+	defer d.regMu.Unlock()
+	left, err := d.recovery.Unfinished(del.ID)
+	if err != nil || left == nil {
+		return err // another request did it
+	}
+	if err := d.restoreChannel(del); err != nil {
+		return err
+	}
+	d.undoFinished(del.ID)
+	return nil
+}
+
+// restorableChannel is the channel that a finished delete forgot, when its
+// inbox is there and the daemon's.
+func restorableChannel(del *ops.Operation) (route.ForgottenChannel, bool) {
+	if del.Kind != route.KindDelete || del.State != ops.OpDone {
+		return route.ForgottenChannel{}, false
+	}
+	ch, ok := route.ForgottenChannelOf(del)
+	if !ok || !validName(ch.Route) || !filepath.IsAbs(ch.Inbox) {
+		return route.ForgottenChannel{}, false
+	}
+	_, owned := ReadOwner(ch.Inbox)
+	return ch, owned
+}
+
+// finishUndo repeats only the last part of an earlier undo of the snapshot: the
+// tree is back, and its mark says that the route's channel is still to be
+// registered. The result is that of the earlier undo, or nil when no tree has
+// such a mark; then the snapshot is restored as usual. A tree without the mark
+// can be one whose channel somebody removed afterwards.
+func (d *Daemon) finishUndo(ctx context.Context, q ops.UndoRequest) (*ops.UndoResult, error) {
+	del, err := d.ops.Get(q.Snapshot)
+	if err != nil {
+		return nil, nil // not an operation's snapshot
+	}
+	if _, ok := restorableChannel(del); !ok {
+		return nil, nil
+	}
+	earlier, err := d.recovery.Unfinished(q.Snapshot)
+	if err != nil || earlier == nil || (q.Target != "" && filepath.Clean(q.Target) != earlier.Target) {
+		return nil, err
+	}
+	return earlier, d.finishRouteUndo(ctx, del)
+}
+
+// channelNote tells whoever asked for an undo that a deleted route's channel is
+// not registered, although its files are back.
+func channelNote(del *ops.Operation, why error) string {
+	ch, _ := route.ForgottenChannelOf(del)
+	reason := why.Error()
+	if e, ok := AsAPIError(why); ok {
+		reason = e.Message
+	}
+	return fmt.Sprintf("the files are back, but the channel of route %s was not registered again: %s. Once that is solved, run herdsman undo %s again: it registers the channel and restores nothing twice", ch.Route, reason, del.ID)
 }
 
 // restoreChannel registers the channel a finished delete forgot, once undo
 // has put its inbox back. Only an inbox the daemon owns comes back as a
 // channel: a script-owned TUI inbox was never registered. A name registered
-// again since, at any inbox, is left alone.
+// again since is left alone, and that is an error when it has another inbox. The
+// caller holds regMu.
 func (d *Daemon) restoreChannel(del *ops.Operation) error {
-	if del.Kind != route.KindDelete || del.State != ops.OpDone {
+	ch, ok := restorableChannel(del)
+	if !ok {
 		return nil
 	}
-	ch, ok := route.ForgottenChannelOf(del)
-	if !ok || !validName(ch.Route) || !filepath.IsAbs(ch.Inbox) {
-		return nil
+	if e := d.refuseStopping(); e != nil {
+		return e
 	}
-	if _, owned := ReadOwner(ch.Inbox); !owned {
-		return nil
-	}
-	d.regMu.Lock()
 	rf, err := ReadRoutes(d.cfg.PrivateHome)
 	if err != nil {
-		d.regMu.Unlock()
 		return err
 	}
-	if _, taken := rf.Routes[ch.Route]; taken {
-		d.regMu.Unlock()
-		return nil
+	if now, taken := rf.Routes[ch.Route]; taken {
+		if filepath.Clean(now.Inbox) == filepath.Clean(ch.Inbox) {
+			return nil
+		}
+		return Errf("already_exists", "another route has this name, with the inbox %s", now.Inbox)
 	}
 	if e := d.nameTaken(rf, ch.Route, ""); e != nil {
-		d.regMu.Unlock()
 		return e
 	}
 	rf.Routes[ch.Route] = RouteEntry{Inbox: ch.Inbox, Repo: ch.Repo, HerdrSocket: ch.HerdrSocket, Created: d.now().Unix()}
+	if e := roomFor(d.withPending(rf)); e != nil {
+		return e
+	}
 	if err := d.writeRoutes(rf); err != nil {
-		d.regMu.Unlock()
 		return err
 	}
 	d.openRoute(ch.Route, rf.Routes[ch.Route])
-	d.regMu.Unlock()
 	d.logf("route %s: its channel is registered again at %s, which undo restored", ch.Route, ch.Inbox)
 	return nil
 }

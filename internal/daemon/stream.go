@@ -234,7 +234,11 @@ func (r *Route) unsubscribe(s *subscriber) { delete(r.subs, s) }
 // always runs fn on the actor outside the operation rules (a degraded or
 // removed route, a full queue) and waits for it; a stopped route runs
 // nothing, and its stop has already dropped every stream.
-func (r *Route) always(fn func()) {
+func (r *Route) always(fn func()) { r.alwaysUnless(nil, fn) }
+
+// alwaysUnless is always for a caller that does not want to wait any more once
+// stopping is closed. It reports whether it gave up; fn then never runs.
+func (r *Route) alwaysUnless(stopping <-chan struct{}, fn func()) (gaveUp bool) {
 	done := make(chan struct{})
 	// state: 0 queued, 1 started, 2 withdrawn. Callers read what fn wrote as
 	// soon as this returns, so a stop withdraws fn only while it is queued and
@@ -249,7 +253,9 @@ func (r *Route) always(fn func()) {
 	select {
 	case r.ops <- op:
 	case <-r.quit:
-		return
+		return false
+	case <-stopping:
+		return true
 	}
 	select {
 	case <-done:
@@ -257,7 +263,13 @@ func (r *Route) always(fn func()) {
 		if !state.CompareAndSwap(0, 2) {
 			<-done
 		}
+	case <-stopping:
+		if state.CompareAndSwap(0, 2) {
+			return true
+		}
+		<-done
 	}
+	return false
 }
 
 // detach forgets a closed stream, whatever the route's state, so no

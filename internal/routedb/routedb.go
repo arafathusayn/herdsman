@@ -18,6 +18,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/inbox"
 	"github.com/arafathusayn/herdsman/internal/routename"
+	"github.com/arafathusayn/herdsman/internal/routesfile"
 	"github.com/arafathusayn/herdsman/internal/statedir"
 )
 
@@ -138,7 +139,7 @@ func ClassifyInbox(dir, privateHome string) (Mode, string, error) {
 // with inbox dir.
 func InboxRoute(privateHome, dir string) (string, error) {
 	p := filepath.Join(privateHome, "daemon", "routes.json")
-	b, err := inbox.ReadBounded(p, 1<<20)
+	b, err := inbox.ReadBounded(p, routesfile.MaxRead)
 	if err != nil {
 		return "", fmt.Errorf("%s cannot be read: %v", p, err)
 	}
