@@ -130,11 +130,14 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 				}
 			}
 			pane := paneOf(env, name)
-			text := d.readPane(ctx, pane, 40)
+			text, agent := d.readPane(ctx, pane, 40), d.agentStatus(ctx, pane)
+			if stopped(ctx) {
+				break // a screen that was not read is no empty one
+			}
 			h := hash(text)
 			prev := st.read("hash-" + name)
 			st.write("hash-"+name, h)
-			reason, blocked := screenBlock(d.agentStatus(ctx, pane), text, waitBlockRE, waitWorkRE, waitStalledRE)
+			reason, blocked := screenBlock(agent, text, waitBlockRE, waitWorkRE, waitStalledRE)
 			tell := newBlock(st, name, blocked, h, prev)
 			switch {
 			case blocked:
@@ -174,11 +177,14 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 			if !strings.Contains(spec, ":") {
 				pane = spec
 			}
-			text := d.readPane(ctx, pane, 30)
+			text, agent := d.readPane(ctx, pane, 30), d.agentStatus(ctx, pane)
+			if stopped(ctx) {
+				break // a screen that was not read is no empty one
+			}
 			h := hash(text)
 			prev := st.read("hash-" + name)
 			st.write("hash-"+name, h)
-			reason, blocked := screenBlock(d.agentStatus(ctx, pane), text, waitBlockRE, waitWorkRE, waitStalledRE)
+			reason, blocked := screenBlock(agent, text, waitBlockRE, waitWorkRE, waitStalledRE)
 			if newBlock(st, name, blocked, h, prev) {
 				events = append(events, fmt.Sprintf("BLOCKED %s %s %s", name, reason, now))
 			}
@@ -186,7 +192,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 		// Health: the user's periodic check of every agent runs here, so a quiet
 		// route needs no orchestrator turn. Each flag is reported once, until it clears.
 		events = append(events, watchdogHealth(d.WatchdogFlags, st, now)...)
-		if specs := env.get("HERDSMAN_STATUS_SPECS"); specs != "" {
+		if specs := env.get("HERDSMAN_STATUS_SPECS"); specs != "" && !stopped(ctx) {
 			events = append(events, health(ctx, env, d, st, specs, healthEvery, helperLimit(deadline-d.Now().Sub(start), poll), now)...)
 		}
 		// The pass's events are printed even when a state write failed: an
@@ -194,7 +200,7 @@ func Wait(ctx context.Context, env Env, d Deps) int {
 		if !printSaved(d, st, "wait", events) {
 			return 1
 		}
-		if len(events) > 0 {
+		if len(events) > 0 || stopped(ctx) {
 			return 0
 		}
 		elapsed := d.Now().Sub(start)

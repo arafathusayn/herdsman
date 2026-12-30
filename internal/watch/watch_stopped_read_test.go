@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,9 +101,12 @@ func TestAStopKeepsTheEventsBeforeIt(t *testing.T) {
 	if _, err := os.Stat(file("next-8.txt")); !os.IsNotExist(err) {
 		t.Errorf("the half read snapshot is there: %v", err)
 	}
-	again, _ := r.run("7 8", "state", 0)
-	if n := strings.Count(out.String()+again, "PR 7 NEW head"); n != 1 {
-		t.Errorf("the new head was printed %d times: %q, then %q", n, out.String(), again)
+	const head = "PR 7 NEW head"
+	if n := strings.Count(out.String(), head); n != 1 {
+		t.Errorf("the stopped run printed the new head %d times: %q", n, out.String())
+	}
+	if again, _ := r.run("7 8", "state", 0); strings.Contains(again, head) {
+		t.Errorf("the run after it printed the new head again: %q", again)
 	}
 }
 
@@ -139,6 +145,194 @@ func TestAStoppedPaneReadIsNoEmptyScreen(t *testing.T) {
 			}
 			if after, _ := os.ReadFile(filepath.Join(state, "hash-"+name)); !bytes.Equal(before, after) {
 				t.Errorf("the screen was saved as %q, before %q", after, before)
+			}
+		})
+	}
+}
+
+// stoppedAgents are herdr-core agents whose watcher is stopped in the middle
+// of one call, named "<agent> screen" or "<agent> status". That call and all
+// after it give nothing.
+type stoppedAgents struct {
+	screen map[string]string
+	status map[string]herdr.Status
+	stopAt string
+	stop   context.CancelCauseFunc
+}
+
+func (a *stoppedAgents) reads(ctx context.Context, call string) bool {
+	if a.stopAt == call {
+		a.stop(ErrStopped)
+	}
+	return ctx.Err() == nil
+}
+
+func (a *stoppedAgents) Status(ctx context.Context, id string) (herdr.Status, bool) {
+	if !a.reads(ctx, id+" status") {
+		return "", false
+	}
+	return a.status[id], true
+}
+
+func (a *stoppedAgents) Read(ctx context.Context, id string, _ int) (string, bool) {
+	if !a.reads(ctx, id+" screen") {
+		return "", false
+	}
+	return a.screen[id], true
+}
+
+// waitRig runs `herdsman wait` for the implementer im-a and the reviewer rv-1.
+type waitRig struct {
+	t      *testing.T
+	env    map[string]string
+	agents *stoppedAgents
+	checks int // health checks that ran
+}
+
+func newWaitRig(t *testing.T) *waitRig {
+	return &waitRig{t: t, env: map[string]string{"HERDSMAN_IMPLEMENTERS": "im-a", "HERDSMAN_EXEC_im_a": "im-a", "HERDSMAN_REVIEWERS": "rv-1:exec:rv-1",
+		"HERDSMAN_REPORTS": t.TempDir(), "HERDSMAN_STATE": t.TempDir(), "DEADLINE": "0", "POLL": "60"},
+		agents: &stoppedAgents{screen: map[string]string{}, status: map[string]herdr.Status{}}}
+}
+
+// wait is one run, stopped in the call stopAt ("" for none). An event ends its
+// first sleep when onEvent is set, which that function can prepare.
+func (r *waitRig) wait(stopAt string, onEvent func()) string {
+	r.t.Helper()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	r.agents.stop, r.agents.stopAt = cancel, stopAt
+	if onEvent != nil {
+		r.agents.stopAt = ""
+	}
+	now := time.Now()
+	event := new(atomic.Bool)
+	var out bytes.Buffer
+	code := Wait(ctx, func(k string) (string, bool) { v, ok := r.env[k]; return v, ok }, Deps{Stdout: &out, Stderr: &out, Agents: r.agents,
+		Now: func() time.Time { return now }, event: event,
+		Sleep: func(time.Duration) bool {
+			if ctx.Err() != nil || onEvent == nil {
+				return false
+			}
+			onEvent()
+			onEvent, r.agents.stopAt = nil, stopAt
+			event.Store(true)
+			return true
+		},
+		Status: func(context.Context, io.Writer, string) { r.checks++ }})
+	if code != 0 {
+		r.t.Fatalf("exit %d, %q", code, out.String())
+	}
+	return out.String()
+}
+
+// saved is what the waiter keeps about the screen of an agent.
+func (r *waitRig) saved(name string) map[string]string {
+	r.t.Helper()
+	kept := map[string]string{}
+	for _, key := range []string{"hash-", "blocked-", "stall-", "goaldone-"} {
+		b, err := os.ReadFile(filepath.Join(r.env["HERDSMAN_STATE"], key+name))
+		if err == nil {
+			kept[key] = string(b)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			r.t.Fatal(err)
+		}
+	}
+	return kept
+}
+
+var waitReads = []struct{ agent, call string }{{"im-a", "screen"}, {"im-a", "status"}, {"rv-1", "screen"}, {"rv-1", "status"}}
+
+// A stop in the middle of a read of the waiter leaves what is saved about that
+// agent. The event before it, which is saved already, is printed once.
+func TestAStoppedReadOfTheWaiterIsNoEmptyScreen(t *testing.T) {
+	for _, at := range waitReads {
+		for name, agent := range map[string]struct {
+			screen string
+			status herdr.Status
+		}{"blocked": {"quiet", "blocked"}, "working": {"Pursuing goal", "working"}} {
+			t.Run(at.agent+" "+at.call+" "+name, func(t *testing.T) {
+				r := newWaitRig(t)
+				r.agents.screen[at.agent], r.agents.status[at.agent] = agent.screen, agent.status
+				r.wait("", nil)
+				before := r.saved(at.agent)
+				if before["hash-"] == "" {
+					t.Fatalf("nothing is saved: %q", before)
+				}
+				if out := r.wait(at.agent+" "+at.call, nil); out != "" {
+					t.Errorf("a stop without an event printed %q", out)
+				}
+				if after := r.saved(at.agent); !maps.Equal(before, after) {
+					t.Errorf("a stop without an event saved %q, before %q", after, before)
+				}
+
+				if err := os.WriteFile(filepath.Join(r.env["HERDSMAN_REPORTS"], "a.md"), []byte("done"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				out := r.wait(at.agent+" "+at.call, nil)
+				if strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "REPORT a ") {
+					t.Errorf("the stopped run printed %q, want only the report", out)
+				}
+				if after := r.saved(at.agent); !maps.Equal(before, after) {
+					t.Errorf("the stop saved %q, before %q", after, before)
+				}
+				if again := r.wait("", nil); strings.Contains(again, "REPORT") || strings.Contains(again, "BLOCKED") {
+					t.Errorf("the run after the stop printed %q", again)
+				}
+			})
+		}
+	}
+}
+
+// The same while the waiter looks again because of an event from Herdr.
+func TestAStopWhileAnEventIsLookedAtIsNoEmptyScreen(t *testing.T) {
+	for _, at := range waitReads {
+		t.Run(at.agent+" "+at.call, func(t *testing.T) {
+			r := newWaitRig(t)
+			r.agents.screen["im-a"], r.agents.screen["rv-1"] = "quiet", "quiet"
+			r.agents.status[at.agent] = "blocked"
+			r.wait("", nil)
+			before := r.saved(at.agent)
+			if _, ok := before["blocked-"]; !ok {
+				t.Fatalf("the block is not saved: %q", before)
+			}
+			r.env["DEADLINE"] = "600"
+			out := r.wait(at.agent+" "+at.call, func() { r.agents.status["im-a"] = "blocked" })
+			if at.agent == "im-a" { // the first one that is read, so there is no event before the stop
+				if out != "" {
+					t.Errorf("the stopped run printed %q", out)
+				}
+			} else if strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "BLOCKED im-a ") {
+				t.Errorf("the stopped run printed %q, want only the block of im-a", out)
+			}
+			if after := r.saved(at.agent); !maps.Equal(before, after) {
+				t.Errorf("the stop saved %q, before %q", after, before)
+			}
+			r.env["DEADLINE"] = "0"
+			if again := r.wait("", nil); strings.Contains(again, "BLOCKED") {
+				t.Errorf("the run after the stop printed %q", again)
+			}
+		})
+	}
+}
+
+// A stopped waiter does not start the health check, which would put off the
+// next one.
+func TestAStoppedWaiterLeavesTheHealthCheckDue(t *testing.T) {
+	for _, at := range waitReads {
+		t.Run(at.agent+" "+at.call, func(t *testing.T) {
+			r := newWaitRig(t)
+			r.env["HERDSMAN_STATUS_SPECS"] = "im-a"
+			if err := os.WriteFile(filepath.Join(r.env["HERDSMAN_STATE"], "health-at"), []byte("1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.wait(at.agent+" "+at.call, nil)
+			if r.checks != 0 {
+				t.Error("the health check ran after the stop")
+			}
+			r.wait("", nil)
+			if r.checks != 1 {
+				t.Errorf("the next run made %d health checks, want 1", r.checks)
 			}
 		})
 	}
