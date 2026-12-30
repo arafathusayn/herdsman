@@ -22,12 +22,19 @@ type authDaemon struct {
 	err     error
 	calls   []string
 	begun   *daemonv1.AuthServiceBeginLoginRequest
+
+	org              string // the one that it chooses
+	waiting, deleted *daemonv1.AuthReports
+	personalOn       *bool
+	lost             error  // of a question for the status
+	broken           error  // of a sign-in that does not work in the end
+	shownAtBrowse    string // what the person had read when the browser opened
 }
 
 func (d *authDaemon) BeginLogin(_ context.Context, r *daemonv1.AuthServiceBeginLoginRequest) (*daemonv1.AuthServiceBeginLoginResponse, error) {
 	d.begun = r
 	d.calls = append(d.calls, "begin")
-	return &daemonv1.AuthServiceBeginLoginResponse{Attempt: "a1", Address: "https://id.example.org/authorize"}, d.err
+	return &daemonv1.AuthServiceBeginLoginResponse{Attempt: "a1", Address: "https://id.example.org/authorize", Org: d.org, Waiting: d.waiting, PersonalOn: d.personalOn}, d.err
 }
 
 func (d *authDaemon) FinishLogin(_ context.Context, r *daemonv1.AuthServiceFinishLoginRequest) (*daemonv1.AuthServiceFinishLoginResponse, error) {
@@ -35,7 +42,7 @@ func (d *authDaemon) FinishLogin(_ context.Context, r *daemonv1.AuthServiceFinis
 	if r.GetClientSecret() != d.needs {
 		return &daemonv1.AuthServiceFinishLoginResponse{NeedsClientSecret: true}, nil
 	}
-	return &daemonv1.AuthServiceFinishLoginResponse{Email: "ada@example.org"}, nil
+	return &daemonv1.AuthServiceFinishLoginResponse{Email: "ada@example.org", Deleted: d.deleted}, d.broken
 }
 
 func (d *authDaemon) CancelLogin(context.Context, *daemonv1.AuthServiceCancelLoginRequest) (*daemonv1.AuthServiceCancelLoginResponse, error) {
@@ -48,7 +55,7 @@ func (d *authDaemon) Status(context.Context, *daemonv1.AuthServiceStatusRequest)
 	if d.state != "" {
 		res.SignIns = []*daemonv1.AuthSignIn{{Org: "first", State: "signed_in", Email: "bob@example.org"}, {Org: "acme", State: d.state, Email: "ada@example.org", Issuer: "https://id.example.org"}}
 	}
-	return res, d.err
+	return res, errors.Join(d.err, d.lost)
 }
 
 func (d *authDaemon) Logout(_ context.Context, r *daemonv1.AuthServiceLogoutRequest) (*daemonv1.AuthServiceLogoutResponse, error) {
@@ -61,7 +68,7 @@ func runAuth(t *testing.T, d *authDaemon, file string, args ...string) (code int
 	a := authCLI{
 		dial:   func() (daemonv1.AuthService, func(), error) { return d, func() {}, nil },
 		tty:    func() (io.ReadWriteCloser, error) { return nil, errors.New("no terminal") },
-		browse: func(address string) { d.calls = append(d.calls, "open "+address) },
+		browse: func(address string) { d.calls, d.shownAtBrowse = append(d.calls, "open "+address), out.String() },
 		secret: func(context.Context) (string, error) {
 			if d.needs == "" {
 				return "", errors.New("no secret was given")
@@ -249,7 +256,7 @@ func TestAnInterruptEndsTheQuestionForTheSecret(t *testing.T) {
 	// The sign-in that waited for it is stopped too.
 	d := &authDaemon{needs: "another"}
 	a := authCLI{browse: func(string) {}, secret: func(context.Context) (string, error) { return "", errors.New("stopped") }}
-	if _, err := a.login(t.Context(), d, &daemonv1.AuthServiceBeginLoginRequest{}, io.Discard); err == nil || strings.Join(d.calls, ",") != "begin,finish,cancel" {
+	if err := a.login(t.Context(), d, &daemonv1.AuthServiceBeginLoginRequest{}, io.Discard); err == nil || strings.Join(d.calls, ",") != "begin,finish,cancel" {
 		t.Errorf("%v, %v", err, d.calls)
 	}
 }

@@ -51,6 +51,14 @@
 <p>Try again. If it goes wrong again, ask an admin of your organisation.</p>
 {{template "again"}}{{end}}
 
+{{define "elsewhere"}}{{template "head"}}<title>Not signed in - Herdsman Cloud</title>
+</head>
+<body>
+<main class="narrow">
+<h1>That did not work</h1>
+<p>Use a Google Workspace account from the organisation that runs this Cloud.</p>
+{{template "again"}}{{end}}
+
 {{define "no-cookie"}}{{template "head"}}<title>Not signed in - Herdsman Cloud</title>
 </head>
 <body>

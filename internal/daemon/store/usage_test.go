@@ -179,6 +179,71 @@ func TestUsageSignInAndOut(t *testing.T) {
 	signIn(usageAda, "")
 }
 
+// What a sign-in deletes is counted by what it is about, over all addresses, and only what
+// waits. Another organisation has no part in it.
+func TestUsageSignInCountsWhatItDeletes(t *testing.T) {
+	c := usageStore(t, filepath.Join(dir(t), "a.db"))
+	bob, here, there := usageAda, usageAt.Org, "other"
+	bob.Subject = "2"
+	put := func(org, endpoint, id string, personal bool) {
+		t.Helper()
+		if err := c.Tx(func(tx Conn) error {
+			return PutUsageEventIn(tx, UsageQueue{org, endpoint}, NewUsageEvent{ID: id, Personal: personal, Body: []byte(id)})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(org string, want UsageWaiting) {
+		t.Helper()
+		if got, err := CountUsageWaiting(c, org); err != nil || got != want {
+			t.Errorf("%s: %+v wait, %v, want %+v", org, got, err, want)
+		}
+	}
+	signIn := func(org string, p UsagePerson, want UsageWaiting) {
+		t.Helper()
+		if err := c.Tx(func(tx Conn) error {
+			got, err := SignInUsageIn(tx, org, p)
+			if got != want {
+				t.Errorf("%s: %+v deleted, want %+v", org, got, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signIn(here, usageAda, UsageWaiting{})
+	signIn(there, usageAda, UsageWaiting{})
+	put(here, usageAt.Endpoint, "sent", true)
+	markUsage(t, c, nextUsage(t, c, 1)[0], UsageSent, true) // History is nothing that waits.
+	for _, endpoint := range []string{usageAt.Endpoint, "https://b.example"} {
+		put(here, endpoint, "own", true)
+		put(here, endpoint, "day", false)
+	}
+	put(here, usageAt.Endpoint, "limit", false)
+	put(there, usageAt.Endpoint, "own", true)
+	count(here, UsageWaiting{Personal: 2, Other: 3})
+
+	signIn(here, usageAda, UsageWaiting{Personal: 2})
+	count(here, UsageWaiting{Other: 3})
+	put(here, "https://b.example", "own", true)
+	signIn(here, bob, UsageWaiting{Personal: 1, Other: 3})
+	count(here, UsageWaiting{})
+	count(there, UsageWaiting{Personal: 1})
+
+	// Without a commit they are all still there.
+	put(here, usageAt.Endpoint, "own", true)
+	full := errors.New("the disk is full")
+	if err := c.Tx(func(tx Conn) error {
+		if got, err := SignInUsageIn(tx, here, bob); err != nil || got.Personal != 1 {
+			t.Errorf("%+v, %v", got, err)
+		}
+		return full
+	}); !errors.Is(err, full) {
+		t.Fatal(err)
+	}
+	count(here, UsageWaiting{Personal: 1})
+}
+
 func agreeUsage(t *testing.T, c Conn, org, service string) {
 	t.Helper()
 	if err := c.Tx(func(tx Conn) error {

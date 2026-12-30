@@ -2,7 +2,7 @@
 
 The [threat model](threat-model.md) has the picture with the numbers of the borders, what matters most, and what nothing prevents.
 
-Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosure, **D**enial of service, **E**levation of privilege. Tests without a package are in `internal/cloud/access`; those with another name before them are in the package of that name. No server puts the packages together yet. The rights, the sign-in and the vault were tested with a store in memory. The store in SQLite was tested by itself, with its own kinds of links. "Open" marks a control without a test, because the code that needs it is not there.
+Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering, **R**epudiation, **I**nformation disclosure, **D**enial of service, **E**levation of privilege. Tests without a package are in `internal/cloud/access`; those with another name before them are in the package of that name. `herdsman cloud serve` puts the packages together, but for `vault`, `transport` and `webhook`: those are for task tools, no program uses them yet, and they were tested by themselves. "The program" is a test in `cmd/herdsman` with the real one. "Open" marks a control without a test, most often because the code that needs it is not there.
 
 ## 1. herdsman to the Cloud
 
@@ -11,22 +11,22 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 | S | Somebody uses a stolen session of the Cloud | A session is a random word. The Cloud stores only its hash, and reads its state for each request. It ends after 5 minutes, and its family 24 hours after the last proof of the provider | people: `TestNoTokenIsStoredOrPrinted`, `TestSignInAndItsTimes`, `TestNewMark` |
 | S | **A renewal token is stolen**, or used twice | Each works once. A second use ends the whole family, for the thief and for the person. If the store cannot write that, the server refuses the family all the same and tries again. Only a server that dies before a try worked forgets it | people: `TestRenewal`, `TestAStolenSignInCountsForNothingUntilTheStoreCanEndIt`, `TestTheServerStopsWithAStolenSignIn`, `TestADeadServerForgetsAStolenSignInUntilTheUsedTokenComesAgain` |
 | S | Somebody uses a stolen token of 1.0.0-rc.1, which is one of the provider | It can only send usage, and opens none. Its signature, issuer, client and age are checked | `TestOnlyReadingOpensData`, `TestTheRightsAreWhatTheOwnerDecided`; googleid: `TestSignatures`, `TestClaims`; people: `TestUsageToken` |
-| T | Usage is sent in another person's name | The person comes from the token, never from the report | `TestTheRightsAreWhatTheOwnerDecided`; reading the report: open |
+| T | Usage is sent in another person's name | The person comes from the token, never from the report | `TestTheRightsAreWhatTheOwnerDecided`; intake: `TestTheRecordingIsKeptForThePersonOfTheCredential` |
 | R | "I did not send that" | The person and the time of arrival are stored with each record | Open |
 | I | **A member names a foreign repository** to learn whether it exists, or to put work into that project | The project is decided once, from the times in which it had both the person and the repository. Without one the work counts for no project, and the reply is the same as for a repository that nobody has | `TestARefusalTellsNothing`; the decision about the project, which belongs to the usage, and the reply over the network: open |
-| D | Very many or very large reports | Limits for each person, and on size | Open |
-| E | A member asks for what only an admin may do | Data stays sealed without a decision, and a change needs a permit | `TestTheRightsAreWhatTheOwnerDecided`, `TestSealedDataStaysClosed`, `TestOnlyReadingOpensData`; that every handler asks: open |
+| D | Very many or very large reports | Limits for each person, and on size | intake: `TestTheBodiesOfAllRequestsHaveALimit`, `TestASlowSenderHoldsUpOnlyItself`; usage: `TestOnePersonCannotFillTheStore` |
+| E | A member asks for what only an admin may do | Data stays sealed without a decision, and a change needs a permit | `TestTheRightsAreWhatTheOwnerDecided`, `TestSealedDataStaysClosed`, `TestOnlyReadingOpensData`; that every handler asks: rpc and web: `TestEveryRouteIsHeldAgainstTheTable`, `TestAChangeGoesByTheTable` |
 
 ## 2. Browser
 
 | | Threat | Control | Test |
 | --- | --- | --- | --- |
-| S, T | Another site sends requests with the person's session | A cookie with `__Host-` and `SameSite`, and a check of `Origin` | Open |
-| R | An admin denies a change of rights | Each decision goes to the audit, and one that cannot be recorded is a no. No action deletes from it. A change of rights leaves a receipt | `TestEveryRefusalIsRecorded`, `TestAGuardNeedsAllItsParts`, `TestTheRightsAreWhatTheOwnerDecided`; sqlite, for the changes: `TestAStoppedWriteChangesNothing`; the audit of what was read or refused, also after a transaction is undone: open |
-| I | A list, a total, an error or a page number tells about hidden rows | One reply for every refusal. Rows are filtered before they are counted, sorted or cut into pages. The place in a list is encrypted, and bound to its question. Members get no totals but their own | `TestTheTermsOfAListAreTheEvaluator`, `TestATotalNeedsItsOwnFilter`, `TestACursorEndsWhenAnythingItStandsForChanges`, `TestACursorKnowsWhatItsListIsMadeOf`; count, order and pages of the query with hidden rows in between: open |
+| S, T | Another site sends requests with the person's session | A cookie with `__Host-` and `SameSite`, and a check of `Origin` | guard: `TestOnlyTheCookieOpensAPage`, `TestARouteForABrowserHasToBeSafe`; web: `TestAnotherSiteChangesNothing`, `TestAnotherSiteMakesNoChange` |
+| R | An admin denies a change of rights | Each decision goes to the audit, and one that cannot be recorded is a no. No action deletes from it. A change of rights leaves a receipt | `TestEveryRefusalIsRecorded`, `TestAGuardNeedsAllItsParts`, `TestTheRightsAreWhatTheOwnerDecided`; sqlite, for the changes: `TestAStoppedWriteChangesNothing`; rpc, for what was read or refused: `TestNoAnswerWithoutItsEntry`, `TestAChangeGoesByTheTable`; an entry after a transaction is undone: open |
+| I | A list, a total, an error or a page number tells about hidden rows | One reply for every refusal. Rows are filtered before they are counted, sorted or cut into pages. The place in a list is encrypted, and bound to its question. Members get no totals but their own | `TestTheTermsOfAListAreTheEvaluator`, `TestATotalNeedsItsOwnFilter`, `TestACursorEndsWhenAnythingItStandsForChanges`, `TestACursorKnowsWhatItsListIsMadeOf`; the lists of the server: rpc: `TestAListGoesByTheTable`, `TestEachListOfProjectsGoesByTheTable`, `TestTheUsageOfPeopleGoesByTheTable`; web: `TestAPageGoesByTheTable`, `TestAListHasEverythingThatItsReaderMaySee`; how long an answer takes: open |
 | D | Many sign-ins that are never finished | They expire, and their number is limited | Open |
-| E | Somebody raises their own rights, alone or with others, for example with a role inside a change of members | Only admins change rights, and a Project Admin only inside the own project. To appoint an admin is an action of its own, on a type of its own | `TestNobodyRaisesTheirOwnRights`, `TestAPermitNamesTheExactLink`; that the store changes only what the permit names: open |
-| E | A script in the title of a task runs in an admin's browser | Text is written as text, and a content policy allows no foreign script | Open |
+| E | Somebody raises their own rights, alone or with others, for example with a role inside a change of members | Only admins change rights, and a Project Admin only inside the own project. To appoint an admin is an action of its own, on a type of its own | `TestNobodyRaisesTheirOwnRights`, `TestAPermitNamesTheExactLink`; what each kind of person can change at the server: rpc and web: `TestAChangeGoesByTheTable`; a store that changes something else than the permit names: open |
+| E | A script in the title of a task runs in an admin's browser | Text is written as text, and a content policy allows no script | web: `TestThePagesHaveNoScriptAndEscapeWhatTheyShow`. No page shows the title of a task yet |
 
 ## 3. AI tool over MCP
 
@@ -66,7 +66,7 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 | S | A Cloud gives a secret that is no secret, or a wrong one | It has to be short and printable. It goes to Google alone, only when Google demands one, and once. No other secret is tried after a refusal | cloudlink: `TestWhatCannotBeASecret`, `TestWhereTheClientsSecretComesFrom`; daemon: `TestTheDaemonUsesTheSecretOfTheCloud` |
 | T | A changed token | The signature is checked with the issuer's keys | googleid: `TestSignatures` |
 | R | An account changes its address | The address is only shown; the person stays the same | people: `TestTheShownEmailIsOfTheNewestProof` |
-| I | Tokens end up in a log | No token is logged, and own tokens are stored only as hashes | people: `TestNoTokenIsStoredOrPrinted`; the log of the server: open |
+| I | Tokens end up in a log | No token is logged, and own tokens are stored only as hashes | people: `TestNoTokenIsStoredOrPrinted`; the log of the server: guard: `TestTheLogHasOnlyOurNames`; server: `TestTheServersOwnLogNamesNobody` |
 | D | The provider does not answer | Nobody new gets in; sessions go on until they end | Open |
 | E | **Somebody was removed, or an admin ended their sign-ins, and a token is still valid** | The person is read for each question. Removed means no, and so does a sign-in from before the end | `TestSomebodyWhoIsRemovedHasNothingAtOnce`, `TestEndedSignInsHaveNothing`; people: `TestTheRulesOfAnEnd`, `TestOpenAnswers`; a check when a job is sent: open |
 
@@ -81,7 +81,7 @@ Each line names the threat by its letter in STRIDE: **S**poofing, **T**ampering,
 | I | **A copy of the database shows access keys** | They are encrypted for one place each, and the key for that is outside the database | vault: `TestTheStoreHasNoPlainKeyAndNoEqualOnes`, `TestAKeyOpensOnlyInItsPlace`; a backup: `TestWhatABackupHas`, `TestNoTraceOfManySignIns` |
 | I | **Purged data stays** in an older backup | Backups are encrypted, and the operator deletes old ones. Until then the data is in them | Encryption: `TestABackupComesBackInANewFolder`; an end of old backups: open |
 | D | **The disk is full**, and a removal or an end of access cannot be stored | Space is kept free that only such changes may use | sqlite: `TestTheReserveIsForRestrictionsOnly`, `TestAFileAtItsLimitStillTakesARemoval`, and on a small disk that is really full, when one is named: `TestAFullDiskStillTakesARemoval` |
-| D | The last Platform Admin goes, and nobody can manage | The last one with access cannot be removed or lose the role | `TestNobodyRaisesTheirOwnRights`; two at once: open |
+| D | The last Platform Admin goes, and nobody can manage | The last one with access cannot be removed or lose the role | `TestNobodyRaisesTheirOwnRights`; two at once: sqlite: `TestTwoAdminsWhoRemoveEachOther`, `TestTwoAdminsWhoRevokeEachOther` |
 
 ## 6. Task tool
 

@@ -72,11 +72,12 @@ usage: herdsman usage personal on|off <service> [--org <name>]
 Your organisation gets nothing about how much you use your own account, unless
 you switch it on here. The service is claude, codex or another one from the
 settings. It shows what will be sent and where, and asks you to type yes, at a
-terminal. The yes is for that sign-in and those addresses. After a new sign-in, or
-for an address that is added later, nothing is sent until you say yes again;
-herdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still
-wait. --org says which organisation, when there is more than one. Off without it
-counts for all of them.
+terminal. The yes is for that sign-in and those addresses. A new sign-in deletes
+the reports about it that still wait. After one, or for an address that is added
+later, nothing is sent until you say yes again; herdsman usage status tells you so.
+Off needs no question, and also deletes the reports about it that still wait.
+--org says which organisation, when there is more than one. Off without it counts
+for all of them.
 
 exit codes:
   0  done
@@ -157,7 +158,10 @@ usage: herdsman usage status [--org <name>] [--json]
 Says whether usage is reported, and for each organisation who is signed in and
 how much of your limits you had used at the last look. For each address it says
 when it last took a report, how many wait, and what to do when something is in
-the way. Then it names the sessions that are counted, but whose tool has sent no
+the way. When an address refuses a sign-in that is still good, herdsman tries again
+by itself, normally in about an hour: look again then, and do not sign in to hurry
+it, because a new sign-in deletes the reports about your own account that wait.
+Then it names the sessions that are counted, but whose tool has sent no
 numbers yet, and at the end which sessions are not counted, and why. Those are
 all Claude Code and Codex sessions in the herdr app, and any other one that
 cannot report safely. --org shows one organisation alone.

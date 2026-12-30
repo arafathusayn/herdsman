@@ -535,7 +535,7 @@ func TestUsageGoesByTheTable(t *testing.T) {
 	if strings.Contains(page, "Incomplete") {
 		t.Error("it is complete")
 	}
-	contains(t, s.browsers["lead"].get("/usage/projects"), 200, "The whole project, since you are its admin", "Incomplete")
+	contains(t, s.browsers["lead"].get("/usage/projects"), 200, "The whole project, since you are its admin", "Incomplete", "herdsman does not send it yet")
 	if page := text(s.browsers["member"].get("/usage/projects")); strings.Contains(page, "The whole project") {
 		t.Error("a member sees the total of a project")
 	}

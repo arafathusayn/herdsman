@@ -93,25 +93,49 @@ func ReadUsagePerson(c Conn, org string) (UsagePerson, bool, error) {
 // somebody else's, and would go out under the new name. What waits about a personal
 // account goes in any case, because the yes to it was given in another sign-in.
 func SignInUsage(c Conn, org string, p UsagePerson) error {
-	return c.Tx(func(tx Conn) error { return SignInUsageIn(tx, org, p) })
+	return c.Tx(func(tx Conn) error { _, err := SignInUsageIn(tx, org, p); return err })
 }
 
-// SignInUsageIn is SignInUsage inside a transaction that is open.
-func SignInUsageIn(tx Conn, org string, p UsagePerson) error {
+// UsageWaiting counts the events that wait for an organisation, in all of its queues.
+type UsageWaiting struct {
+	Personal int64 // about the person's own account
+	Other    int64
+}
+
+// CountUsageWaiting counts what waits for an organisation.
+func CountUsageWaiting(c Conn, org string) (n UsageWaiting, err error) {
+	err = c.Query("SELECT personal, count(*) FROM usage_outbox WHERE org = ? AND state = 'queued' GROUP BY personal", []any{org}, func(r Row) error {
+		if r.Int64(0) != 0 {
+			n.Personal = r.Int64(1)
+		} else {
+			n.Other = r.Int64(1)
+		}
+		return nil
+	})
+	return n, err
+}
+
+// SignInUsageIn is SignInUsage inside a transaction that is open. It returns how many
+// events that waited it deleted; without a commit they are still there.
+func SignInUsageIn(tx Conn, org string, p UsagePerson) (deleted UsageWaiting, err error) {
 	held, found, err := ReadUsagePerson(tx, org)
 	if err != nil {
-		return err
+		return UsageWaiting{}, err
+	}
+	if deleted, err = CountUsageWaiting(tx, org); err != nil {
+		return UsageWaiting{}, err
 	}
 	if !found || held.Issuer != p.Issuer || held.Subject != p.Subject {
 		err = signOutUsage(tx, org)
 	} else {
+		deleted.Other = 0 // Those stay.
 		_, err = tx.Exec("DELETE FROM usage_outbox WHERE org = ? AND personal = 1 AND state = 'queued'", org)
 	}
 	if err != nil {
-		return err
+		return UsageWaiting{}, err
 	}
 	_, err = tx.Exec("INSERT OR REPLACE INTO usage_person(org, issuer, subject, email, client, ended, signed_in, signed_out, sign_in) VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)", org, p.Issuer, p.Subject, p.Email, p.Client, p.SignedIn.Unix(), p.SignIn)
-	return err
+	return deleted, err
 }
 
 // EndUsage notes that a sign-in is of no use any more. The events that wait stay

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/approvals"
+	"github.com/arafathusayn/herdsman/internal/usage/doctor"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
@@ -61,7 +62,10 @@ const usageStatusHelp = `usage: herdsman usage status [--org <name>] [--json]
 Says whether usage is reported, and for each organisation who is signed in and
 how much of your limits you had used at the last look. For each address it says
 when it last took a report, how many wait, and what to do when something is in
-the way. Then it names the sessions that are counted, but whose tool has sent no
+the way. When an address refuses a sign-in that is still good, herdsman tries again
+by itself, normally in about an hour: look again then, and do not sign in to hurry
+it, because a new sign-in deletes the reports about your own account that wait.
+Then it names the sessions that are counted, but whose tool has sent no
 numbers yet, and at the end which sessions are not counted, and why. Those are
 all Claude Code and Codex sessions in the herdr app, and any other one that
 cannot report safely. --org shows one organisation alone.
@@ -77,11 +81,12 @@ const usagePersonalHelp = `usage: herdsman usage personal on|off <service> [--or
 Your organisation gets nothing about how much you use your own account, unless
 you switch it on here. The service is claude, codex or another one from the
 settings. It shows what will be sent and where, and asks you to type yes, at a
-terminal. The yes is for that sign-in and those addresses. After a new sign-in, or
-for an address that is added later, nothing is sent until you say yes again;
-herdsman usage status tells you so. Off needs no question, and also deletes the reports about it that still
-wait. --org says which organisation, when there is more than one. Off without it
-counts for all of them.
+terminal. The yes is for that sign-in and those addresses. A new sign-in deletes
+the reports about it that still wait. After one, or for an address that is added
+later, nothing is sent until you say yes again; herdsman usage status tells you so.
+Off needs no question, and also deletes the reports about it that still wait.
+--org says which organisation, when there is more than one. Off without it counts
+for all of them.
 
 exit codes:
   0  done
@@ -228,14 +233,17 @@ type usageAddressJSON struct {
 }
 
 type usageOrgJSON struct {
-	Org       string             `json:"org"`
-	SignIn    string             `json:"sign_in"`
-	Email     string             `json:"email,omitempty"`
-	Services  []string           `json:"services"`
-	Personal  []string           `json:"personal"`
-	Unasked   []string           `json:"personal_unconfirmed,omitempty"`
-	Addresses []usageAddressJSON `json:"addresses"`
-	Limits    []usageLimitJSON   `json:"limits"`
+	Org      string   `json:"org"`
+	SignIn   string   `json:"sign_in"`
+	Email    string   `json:"email,omitempty"`
+	Services []string `json:"services"`
+	Personal []string `json:"personal"`
+	// OwnWaiting is how many reports about the own account wait. A new sign-in deletes them.
+	OwnWaiting *int64             `json:"personal_waiting,omitempty"`
+	Changed    bool               `json:"-"` // the settings, since the sign-in that has "ended"
+	Unasked    []string           `json:"personal_unconfirmed,omitempty"`
+	Addresses  []usageAddressJSON `json:"addresses"`
+	Limits     []usageLimitJSON   `json:"limits"`
 }
 
 type usageUncountedJSON struct {
@@ -264,7 +272,7 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	}
 	orgs := []usageOrgJSON{}
 	for _, o := range got.GetOrgs() {
-		org := usageOrgJSON{Org: o.GetOrg(), SignIn: o.GetSignIn(), Email: o.GetEmail(), Services: append([]string{}, o.GetServices()...), Personal: append([]string{}, o.GetPersonal()...), Unasked: o.GetPersonalUnconfirmed(),
+		org := usageOrgJSON{Org: o.GetOrg(), SignIn: o.GetSignIn(), Email: o.GetEmail(), Services: append([]string{}, o.GetServices()...), Personal: append([]string{}, o.GetPersonal()...), Unasked: o.GetPersonalUnconfirmed(), OwnWaiting: o.PersonalWaiting, Changed: o.GetOtherSettings(),
 			Addresses: []usageAddressJSON{}, Limits: []usageLimitJSON{}}
 		if got.GetEnabled() && o.GetSignIn() != "not_set_up" && (o.GetSignIn() != "signed_in" || len(o.GetAddresses()) == 0) {
 			code = 1
@@ -339,7 +347,18 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 	case "signed_in":
 		fmt.Fprintf(b, "  Signed in as %s.\n", o.Email)
 	case "ended":
-		fmt.Fprintf(b, "  The sign-in of %s has ended, so nothing is recorded. Sign in again with: herdsman auth login --org %s\n", o.Email, o.Org)
+		costs := ""
+		if o.OwnWaiting != nil {
+			costs = doctor.SignInCosts(*o.OwnWaiting)
+		}
+		if costs != "" {
+			costs = " Mind that " + costs + "."
+		}
+		what := "The sign-in of " + o.Email + " has ended"
+		if o.Changed {
+			what = "The settings changed: the sign-in of " + o.Email + " is for another provider, client or domain than they have now"
+		}
+		fmt.Fprintf(b, "  %s, so nothing is recorded.%s Sign in again with: herdsman auth login --org %s\n", what, costs, o.Org)
 	case "not_set_up":
 		fmt.Fprintf(b, "  %s is still signed in, but the settings do not have it any more, so nothing is recorded. Sign out with: herdsman auth logout --org %s\n", o.Email, o.Org)
 	default:
@@ -350,7 +369,7 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 		if len(o.Personal) > 0 {
 			own = strings.Join(o.Personal, ", ")
 		}
-		fmt.Fprintf(b, "  Company accounts: %s. Your own account: %s.\n", strings.Join(o.Services, ", "), own)
+		fmt.Fprintf(b, "  Services: %s. Your own account: %s.\n", strings.Join(o.Services, ", "), own)
 	}
 	if o.SignIn == "signed_in" {
 		for _, service := range o.Unasked {

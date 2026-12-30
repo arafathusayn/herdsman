@@ -206,8 +206,8 @@ func (k *crashed) Save(ctx context.Context, name string, secret []byte) error {
 // noDatabase is one that a sign-in does not reach any more.
 type noDatabase struct{ peopleStore }
 
-func (noDatabase) SignIn(context.Context, identity.Record) error {
-	return errors.New("the daemon is gone")
+func (noDatabase) SignIn(context.Context, identity.Record) (identity.Deleted, error) {
+	return identity.Deleted{}, errors.New("the daemon is gone")
 }
 
 // What a person said yes to in one sign-in does not go out under the next one, and
