@@ -118,7 +118,7 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 	saved := false
 	at := &daemonv1.AuthServiceBeginLoginRequest{}
 	fail := func(err error) int {
-		fmt.Fprintf(stderr, "herdsman auth %s: %v\n", verb, err)
+		fmt.Fprintf(stderr, "herdsman auth %s: %v\n", verb, hintOlderDaemon(err))
 		if saved {
 			fmt.Fprintf(stderr, "The settings are saved, and nobody is signed in with them yet. Sign in with: herdsman auth login --org %s\n", at.Org)
 		}
@@ -150,6 +150,10 @@ func (a authCLI) run(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		if fs.Parse(args) != nil || fs.NArg() > 0 {
 			fmt.Fprintf(stderr, "herdsman auth %s: it takes no such option; see herdsman auth %s --help\n", verb, verb)
+			return 2
+		}
+		if err := namedFiles(fs, "client-file"); err != nil {
+			fmt.Fprintf(stderr, "herdsman auth %s: %v\n", verb, err)
 			return 2
 		}
 		if file != "" {
