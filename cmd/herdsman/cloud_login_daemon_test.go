@@ -138,18 +138,53 @@ func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
 }
 
 // A daemon that is not running can be stopped or not installed, and nothing here knows which.
-// Only whoever wants to sign in is sent to the sign-in, because that starts one.
+// Only whoever wants to sign in is sent to the sign-in. It starts the daemon of the usual
+// folder alone, and the service commands refuse the folder of HERDSMAN_STATE_DIR.
 func TestTheCloudCommandsSayHowToGetADaemon(t *testing.T) {
-	for verb, wantsLogin := range map[string]bool{"whoami": true, "logout": false} {
-		_, said := (&loginDesk{}).run(t.Context(), verb)
-		for _, want := range []string{"not running", "herdsman daemon start", "herdsman daemon install"} {
-			if !strings.Contains(said, want) {
-				t.Errorf("%s lacks %q:\n%s", verb, want, said)
+	const (
+		service = "start it with: herdsman daemon start (socket /srv/daemon.sock). If it is not installed: herdsman daemon install"
+		self    = "in another terminal, with the same environment: herdsman daemon run"
+		login   = ". If you want to sign in: herdsman cloud login --url <url>, which starts it, or installs it first\n"
+		after   = ". If you want to sign in, do that first, and then: herdsman cloud login --url <url>\n"
+	)
+	t.Setenv("HOME", t.TempDir())
+	usual := filepath.Join(os.Getenv("HOME"), ".herdsman-private")
+	for name, k := range map[string]struct{ state, private, says, never, whoami string }{
+		"the usual folder":          {"", "", service, self, login},
+		"the usual folder, by name": {"", usual + "/", service, self, login},
+		"another private home":      {"", "/srv/private", service, self, after},
+		"a folder of its own":       {"/srv/state", "", self, "herdsman daemon start", after},
+	} {
+		t.Setenv("HERDSMAN_STATE_DIR", k.state)
+		t.Setenv("HERDSMAN_PRIVATE_HOME", k.private)
+		for verb, end := range map[string]string{"whoami": k.whoami, "logout": "\n"} {
+			_, said := (&loginDesk{}).run(t.Context(), verb)
+			if !strings.Contains(said, "the daemon is not running") || !strings.HasSuffix(said, k.says+end) || strings.Contains(said, k.never) || k.state != "" && strings.Contains(said, "herdsman daemon install") {
+				t.Errorf("%s, %s:\n%s", name, verb, said)
 			}
 		}
-		if got := strings.Contains(said, "If you want to sign in: herdsman cloud login --url <url>"); got != wantsLogin || strings.Contains(said, "cloud login") != wantsLogin {
-			t.Errorf("%s:\n%s", verb, said)
+	}
+}
+
+// What a daemon does not do is no proof of its age. A bare 404 names no reason at all.
+func TestTheHintAboutAnOlderDaemonIsNoVerdict(t *testing.T) {
+	const may = "the daemon does not support this request. It may be older than this command."
+	bare := rpc.ParseError(http.StatusNotFound, []byte("404 page not found"))
+	if !bare.Guessed() {
+		t.Fatal("the 404 names its reason")
+	}
+	for name, err := range map[string]error{"a missing procedure": rpc.Errorf(rpc.Unimplemented, "no such procedure: x"), "a bare 404": bare} {
+		for state, restart := range map[string]string{"": "herdsman daemon restart", "/srv/state": "herdsman daemon run"} {
+			t.Setenv("HERDSMAN_STATE_DIR", state)
+			said := hintOlderDaemon(err).Error()
+			if !strings.HasPrefix(said, may) || !strings.Contains(said, "If it is older, ") || !strings.Contains(said, restart) || state != "" && strings.Contains(said, "daemon restart") {
+				t.Errorf("%s in %q: %s", name, state, said)
+			}
 		}
+	}
+	other := rpc.ParseError(http.StatusBadGateway, nil)
+	if got := hintOlderDaemon(other); got != error(other) {
+		t.Errorf("another failure became %v", got)
 	}
 }
 
