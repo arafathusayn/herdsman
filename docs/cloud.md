@@ -179,7 +179,7 @@ herdsman cloud whoami
 
 Your browser opens at Google. Sign in there with your work account. A computer is signed in to one Cloud, as one person.
 
-The daemon of herdsman keeps the sign-in. When it is not running, `herdsman cloud login` starts it. When it is not installed either, the command installs it as a service of your user. It tells you so first. When it comes out otherwise, such as when another command was faster or you stop this one, it tells you what it did. From then on the daemon starts at each login and goes on with recorded work. What the command installed stays, also when the sign-in fails. `herdsman daemon stop` stops it, and `herdsman daemon uninstall` removes it.
+The daemon of herdsman keeps the sign-in. When it is not running, `herdsman cloud login` starts it. When it is not installed either, the command installs it as a service of your user. It tells you so first. When it comes out otherwise, such as when another command was faster or you stop this one, it tells you what it did. From then on the daemon starts at each login and goes on with recorded work. What the command installed stays, also when the sign-in fails. `herdsman daemon stop` stops it, and `herdsman daemon uninstall` removes it. On Linux the daemon ends soon after your last session on the computer; on a server that you reach over SSH, `loginctl enable-linger` keeps it running.
 
 **Sign in at Google only when you started it yourself, with the address of your own Cloud.** A fake program can show you the same page of Google. If you sign in there, somebody else may get into the Cloud as you. If that happened, tell an admin at once, who can [end your access](#when-somebody-should-not-get-in).
 
