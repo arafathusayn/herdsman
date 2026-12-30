@@ -81,7 +81,7 @@ func (o *EnsureOutcome) deeds(err error) string {
 		text = "this command installed and started nothing"
 	case o.Announced == Installs:
 		// What was announced as the way back would take away somebody else's file.
-		text = fmt.Sprintf("somebody else made the service file %s meanwhile. This command only %s", o.File, o.service(err))
+		text = fmt.Sprintf("somebody else made the service file %s meanwhile. This command %s", o.File, o.service(err))
 		if o.Started != FactNo {
 			text += ". To stop it again: herdsman daemon stop"
 		}
