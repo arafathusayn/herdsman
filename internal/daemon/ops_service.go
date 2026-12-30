@@ -97,7 +97,7 @@ func (d *Daemon) driveLater(id string) {
 	d.mu.Unlock()
 	go func() {
 		defer d.bg.Done()
-		for again := true; again; again = d.askedAgain(id) {
+		for again := true; again; again = d.askedAgain(ctx, id) {
 			if _, err := d.ops.DriveWaiting(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
 				d.logf("operation %s: %v", id, err)
 			}
@@ -107,11 +107,12 @@ func (d *Daemon) driveLater(id string) {
 }
 
 // askedAgain says whether driveLater was asked for the operation since the last
-// look. When it was not, the next request starts a goroutine of its own.
-func (d *Daemon) askedAgain(id string) bool {
+// look. When it was not, or the daemon stops, that was the last one, and the next
+// request starts a goroutine of its own.
+func (d *Daemon) askedAgain(ctx context.Context, id string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.later[id] {
+	if d.later[id] && ctx.Err() == nil {
 		d.later[id] = false
 		return true
 	}
