@@ -919,7 +919,7 @@ func TestEnsureChecksWhatSystemdHasLoaded(t *testing.T) {
 					return kept.String(), err
 				}
 				err := c.ensure()
-				if err == nil || !strings.Contains(err.Error(), "systemctl --user cat") {
+				if err == nil || k.value != "" && !strings.Contains(err.Error(), "systemctl --user cat herdsman-daemon.service. To start it with these settings: herdsman daemon start") {
 					t.Errorf("got %v", err)
 				}
 				if installed {

@@ -456,6 +456,9 @@ Do only step 3, with another new folder. When the command says that the installa
 | `the data in … is from an earlier herdsman, or empty` | A start converts the data for good. If you may want to go back, first make an export with the earlier version. Then run the command that the message names, and sign in again. |
 | `the data is from a newer herdsman`, or `the data cannot be checked` | Read the reason. When the data is from a newer herdsman, install that version. |
 | `the service file … is not the one that this herdsman … writes` | It can be your own file, or that of another version. `herdsman daemon install` replaces it. |
+| `the service file … is not a regular file` | It is a link or a folder that somebody made, and `herdsman daemon install` refuses it too. Look at what it is, and move it away when you do not need it. |
+| `systemd has herdsman-daemon.service with the state …, which is not the service that this herdsman writes` | Something else changes the service, such as a drop-in. Only a file of the system that sets timeouts for every service is fine. Look at the service with `systemctl --user cat herdsman-daemon.service`. If you want it so, run the command that the message names, and sign in again. |
+| `somebody masked herdsman-daemon.service`, or the message above with `masked` | `systemctl --user unmask herdsman-daemon.service`, then sign in again. For a mask that lasts until the next start of the computer, add `--runtime`. |
 | `no daemon runs for the folder …` | `HERDSMAN_STATE_DIR` or `HERDSMAN_PRIVATE_HOME` is set. Unset it, or start that daemon yourself with `herdsman daemon run`. |
 | `somebody else is signed in to … on this computer` | `herdsman cloud logout`, then sign in. |
 | `the Cloud's admin has to look at the client's file on the server` | Tell whoever runs your Cloud. You cannot repair this. With the right file from them, `--client-file` works meanwhile. |

@@ -102,6 +102,9 @@ type Supervisor struct {
 	// Wait bounds each lifecycle command as a whole: its manager calls
 	// and its wait for hello or for the lock (default 10 s, on macOS 30 s).
 	Wait time.Duration
+	// UnitRoots are the folders of systemd's units for every user (nil: the
+	// system's).
+	UnitRoots []string
 
 	end time.Time       // the running command's deadline
 	ctx context.Context // the running command's; nil: it cannot be cancelled

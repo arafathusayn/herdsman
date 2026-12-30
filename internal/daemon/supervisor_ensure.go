@@ -236,7 +236,7 @@ func (s *Supervisor) startOwn() (did orders, err error) {
 		return did, err
 	}
 	if err := s.checkLoaded(); err != nil {
-		return did, fmt.Errorf("%w; look at it with: systemctl --user cat %s", err, systemdUnit)
+		return did, err
 	}
 	return s.enableNow()
 }
@@ -260,45 +260,62 @@ const maxUnit = 64 << 10
 // ownUnit reports whether the service file is there. One that this herdsman would not write
 // can be somebody's own and is an error, and so is one that cannot be read.
 func (s *Supervisor) ownUnit() (installed bool, err error) {
+	installed, err = s.ownFile()
+	if err != nil || s.goos() == "darwin" {
+		return installed, err
+	}
 	path := s.UnitPath()
-	have, err := readSmall(path, maxUnit)
-	installed = !errors.Is(err, os.ErrNotExist)
-	if installed && err != nil {
-		return false, fmt.Errorf("the service file cannot be read (%v); herdsman daemon install replaces it", err)
-	}
-	if installed && !s.wouldWrite(string(have)) {
-		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone; herdsman daemon install replaces it", path, s.Binary)
-	}
-	if s.goos() == "darwin" {
-		return installed, nil
-	}
 	// systemd reads other folders too, and another file can go before this one.
 	u, err := s.loadedUnit()
 	if err != nil {
 		return false, err
 	}
-	if u.dropIns == "" && (u.state == "not-found" || installed && u.state == "loaded" && sameExecutable(u.file, path)) {
+	known := u.state == "loaded" && sameExecutable(u.file, path)
+	if s.harmless(u.dropIns) && (u.state == "not-found" || installed && known) {
 		return installed, nil
 	}
-	return false, fmt.Errorf("%w, so it was left alone; look at it with: systemctl --user cat %s", u.notOurs(), systemdUnit)
+	return false, s.notOurs(u)
+}
+
+// ownFile is ownUnit for the file alone.
+func (s *Supervisor) ownFile() (installed bool, err error) {
+	path := s.UnitPath()
+	st, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err == nil && !st.Mode().IsRegular():
+		if to, err := os.Readlink(path); err == nil && to == os.DevNull && s.goos() != "darwin" {
+			return false, fmt.Errorf("somebody masked %s, so it was left alone; %s", systemdUnit, unmask)
+		}
+		return false, fmt.Errorf("the service file %s is not a regular file, so it was left alone, and herdsman daemon install refuses it too. Look at what it is, and move it away when you do not need it", path)
+	}
+	have, err := readSmall(path, maxUnit)
+	if err != nil {
+		return false, fmt.Errorf("the service file cannot be read (%v); herdsman daemon install replaces it", err)
+	}
+	if !s.wouldWrite(string(have)) {
+		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone; herdsman daemon install replaces it", path, s.Binary)
+	}
+	return true, nil
 }
 
 // checkLoaded is an error unless the service that systemd has loaded is this herdsman's file
-// and nothing else. The file is read first: when systemd needs no reload after that, it has
+// and nothing else but harmless drop-ins. The file is read first: when systemd needs no reload after that, it has
 // loaded what was read.
 func (s *Supervisor) checkLoaded() error {
 	path := s.UnitPath()
 	if text, err := readSmall(path, maxUnit); err != nil {
 		return fmt.Errorf("the service file cannot be read (%v)", err)
 	} else if !s.wouldWrite(string(text)) {
-		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more", path, s.Binary)
+		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more; herdsman daemon install replaces it", path, s.Binary)
 	}
 	u, err := s.loadedUnit()
 	if err != nil {
 		return err
 	}
-	if u.state != "loaded" || !sameExecutable(u.file, path) || u.dropIns != "" || u.stale != "no" {
-		return u.notOurs()
+	if u.state != "loaded" || !sameExecutable(u.file, path) || !s.harmless(u.dropIns) || u.stale != "no" {
+		return s.notOurs(u)
 	}
 	return nil
 }
@@ -306,8 +323,21 @@ func (s *Supervisor) checkLoaded() error {
 // loadedUnit is what systemd knows about the unit, which can be more than its file.
 type loadedUnit struct{ state, file, dropIns, stale string }
 
-func (u loadedUnit) notOurs() error {
-	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes", systemdUnit, u.state, u.file, u.dropIns, u.stale)
+const unmask = "to undo that: systemctl --user unmask " + systemdUnit
+
+// notOurs says what systemd has, and what a person can do who wants it so. start and install
+// take the settings of others as they are, but neither undoes a mask.
+func (s *Supervisor) notOurs(u loadedUnit) error {
+	next := "look at it with: systemctl --user cat " + systemdUnit
+	switch installed, err := s.ownFile(); {
+	case u.state == "masked":
+		next = unmask
+	case installed && err == nil:
+		next += ". To start it with these settings: herdsman daemon start"
+	default:
+		next += ". To install and start it with these settings: herdsman daemon install"
+	}
+	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes, so it was left alone; %s", systemdUnit, u.state, u.file, u.dropIns, u.stale, next)
 }
 
 // loadedUnit asks systemd. An answer that leaves something out is an error.
@@ -326,10 +356,11 @@ func (s *Supervisor) loadedUnit() (u loadedUnit, err error) {
 	return u, nil
 }
 
-// fieldText is the rest of the first line that starts with key, if there is one.
+// fieldText is the rest of the first line that starts with key, if there is one. It is not
+// tidied, because a blank too many makes a list unclear.
 func fieldText(out, key string) (string, bool) {
 	for line := range strings.Lines(out) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key); ok {
+		if v, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), key); ok {
 			return v, true
 		}
 	}
