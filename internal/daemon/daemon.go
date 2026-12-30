@@ -122,8 +122,10 @@ type Daemon struct {
 	done      chan struct{}
 	stopOnce  sync.Once
 	// stopping is closed when Stop begins, before it waits for regMu: what is
-	// under way ends early, and nothing else registers or starts a route.
-	stopping chan struct{}
+	// under way ends early, and nothing else registers or starts a route. A
+	// signal during the start closes it too.
+	stopping  chan struct{}
+	beginOnce sync.Once
 
 	stateLock *os.File
 	acctDB    store.Conn
@@ -627,10 +629,7 @@ func (d *Daemon) lastRoutes() []*Route {
 // socket closes, the account lock is freed.
 func (d *Daemon) Stop(reason string) {
 	d.stopOnce.Do(func() {
-		d.mu.Lock()
-		d.upgrading = true
-		d.mu.Unlock()
-		close(d.stopping)
+		d.beginStop()
 		routes := d.lastRoutes()
 		d.crash("stop.routes")
 		d.closeEvents()
@@ -664,6 +663,17 @@ func (d *Daemon) Stop(reason string) {
 			_ = d.acct.Close()
 		}
 		close(d.done)
+	})
+}
+
+// beginStop ends what waits for a person or for the stop, and lets no route open any more.
+// It is the first step of Stop, and all that a daemon can do about one while it still starts.
+func (d *Daemon) beginStop() {
+	d.beginOnce.Do(func() {
+		d.mu.Lock()
+		d.upgrading = true
+		d.mu.Unlock()
+		close(d.stopping)
 	})
 }
 

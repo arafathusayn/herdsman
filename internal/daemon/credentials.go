@@ -26,6 +26,21 @@ func (r *Route) stagedDir(gen string) string {
 // stagedAccount is a keychain secret's staging account.
 func stagedAccount(name, gen string) string { return name + ".staged." + gen }
 
+// keychainMark starts the name of an empty file in the staging folder, which says that a
+// party has or had a staged secret in the keychain. No name of a party starts with a dot.
+const keychainMark = ".keychain-"
+
+// unstage deletes a staged keychain secret. Its mark stays, and with it the staging folder,
+// while nobody knows whether the secret is gone: pruneSecrets then tries again.
+func (r *Route) unstage(gen, name string) {
+	mark := filepath.Join(r.stagedDir(gen), keychainMark+name)
+	if err := r.d.keychain().Delete("herdsman/"+r.name, stagedAccount(name, gen)); !unanswered(err) {
+		_ = os.Remove(mark)
+	} else if !exists(mark) {
+		_ = writeDurable(mark, nil, 0o600)
+	}
+}
+
 // stageSecrets writes a generation's secrets under staging names.
 func (r *Route) stageSecrets(gen string, creds map[string]credential, secrets map[string]string) error {
 	if err := mkdirs(r.inbox, "state/credentials/staged-"+gen); err != nil {
@@ -35,7 +50,7 @@ func (r *Route) stageSecrets(gen string, creds map[string]credential, secrets ma
 		var err error
 		if creds[name].Option == "file" {
 			err = writeDurable(filepath.Join(r.stagedDir(gen), name), []byte(secrets[name]+"\n"), 0o600)
-		} else {
+		} else if err = writeDurable(filepath.Join(r.stagedDir(gen), keychainMark+name), nil, 0o600); err == nil {
 			err = r.d.keychain().Store("herdsman/"+r.name, stagedAccount(name, gen), secrets[name])
 		}
 		if err != nil {
@@ -52,7 +67,7 @@ func (r *Route) dropStaged(gen string, creds map[string]credential) {
 		case "file":
 			_ = os.Remove(filepath.Join(r.stagedDir(gen), name))
 		case "keychain":
-			_ = r.d.keychain().Delete("herdsman/"+r.name, stagedAccount(name, gen))
+			r.unstage(gen, name)
 		}
 	}
 	_ = os.Remove(r.stagedDir(gen))
@@ -115,10 +130,12 @@ func (r *Route) activate(gen string, creds map[string]credential) error {
 			if sha256Hex([]byte(s)) != c.SHA256 {
 				return fmt.Errorf("%w: staged keychain credential for %q does not match its record", errHeld, name)
 			}
+			// Without a clear yes the staged copy stays, and the next try
+			// stores it again.
 			if err := kc.Store("herdsman/"+r.name, name, s); err != nil {
-				return err
+				return fmt.Errorf("keychain credential for %q: %w", name, err)
 			}
-			_ = kc.Delete("herdsman/"+r.name, stagedAccount(name, gen))
+			r.unstage(gen, name)
 		}
 	}
 	_ = os.Remove(r.stagedDir(gen))
@@ -176,14 +193,22 @@ func (r *Route) pruneSecrets() error {
 			if live[e.Name()] {
 				continue
 			}
+			waits := map[string]bool{}
 			subs, _ := os.ReadDir(p)
 			for _, s := range subs {
+				if name, marked := strings.CutPrefix(s.Name(), keychainMark); marked {
+					waits[name] = true
+					continue
+				}
 				_ = os.Remove(filepath.Join(p, s.Name()))
 			}
 			for n, c := range r.creds {
 				if c.Option == "keychain" {
-					_ = r.d.keychain().Delete("herdsman/"+r.name, stagedAccount(n, gen))
+					waits[n] = true // Older versions left no mark.
 				}
+			}
+			for n := range waits {
+				r.unstage(gen, n)
 			}
 			_ = os.Remove(p)
 			continue

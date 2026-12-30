@@ -956,7 +956,7 @@ func (r *Route) dropClaimKeys(token string) {
 func (r *Route) unfinish(rec *Record, err error) *APIError {
 	r.unfinished = append(r.unfinished, rec)
 	r.d.logf("route %s: %s %d committed; its files are not finished: %v", r.name, rec.Op, rec.Seq, err)
-	return Errf("busy", "the %s is committed (record %d) but its files are not finished; retry with the same key", rec.Op, rec.Seq)
+	return Errf("busy", "the %s is committed (record %d) but its files are not finished (%v); retry with the same key", rec.Op, rec.Seq, err)
 }
 
 // finishUnfinished applies the step 4 of every unfinished record in

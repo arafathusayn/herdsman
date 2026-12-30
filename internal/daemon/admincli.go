@@ -47,6 +47,8 @@ type AdminEnv struct {
 	Supervisor *Supervisor
 	// Signals ends `daemon run` (nil: SIGINT and SIGTERM).
 	Signals <-chan os.Signal
+	// Keychain keeps the credentials of `daemon run` (nil: the system's).
+	Keychain Keychain
 	// Inspect is `daemon run --inspect`.
 	Inspect bool
 	// Watch starts the watchdog of `daemon run` (nil: none). stop asks the
@@ -80,6 +82,7 @@ const DaemonHelp = `usage: herdsman daemon [--json] [--private-home <folder>] <c
   pair retire <route> <name> <sha256>
   credential revoke <route> <name>
   automations list | approve <event> | dry-run <event> [--project <path>] [--value <name=value>]...   experimental: an action runs only once its checksum is approved; approve shows the action and asks for a typed yes at a terminal
+A credential is a file of the route by default. With keychain, on macOS only, macOS asks a person each time that herdsman reads or changes it, for up to 2 minutes; take file on a computer with nobody in front of it.
 install, start and restart name each route whose setup proof is stale, as it is after a change of version, with the setup command a person runs.
 The private home is --private-home, else HERDSMAN_STATE_DIR, else HERDSMAN_PRIVATE_HOME, else ~/.herdsman-private.
 
@@ -357,9 +360,27 @@ func (a *AdminEnv) run(ph, home string) int {
 	logf := func(s string) { lg.Line(time.Now().Format(time.RFC3339) + " " + s) }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	d := New(Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Sink: a.automationSink(ph, logf),
+	d := New(Config{PrivateHome: ph, Home: home, Version: a.Version, Executable: a.Executable, HerdrSocket: herdrDefaultSocket(), Log: logf, Inspect: a.Inspect, Keychain: a.Keychain, Sink: a.automationSink(ph, logf),
 		RetentionPolicy: configuredRetention("", append(os.Environ(), "HOME="+home)),
 		Usage:           configuredUsage("", append(os.Environ(), "HOME="+home))})
+	sigs := a.Signals
+	if sigs == nil {
+		ch := make(chan os.Signal, 1)
+		sys.Notify(ch, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(ch)
+		sigs = ch
+	}
+	// The start can wait for a person at the keychain, so a stop counts from
+	// here on: the start then goes through without more routes, and Serve ends
+	// at once.
+	go func() {
+		select {
+		case <-sigs:
+			d.beginStop()
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	if err := d.Start(); err != nil {
 		return a.fail(err)
 	}
@@ -368,20 +389,6 @@ func (a *AdminEnv) run(ph, home string) int {
 		logf("identity record: " + err.Error() + "; stop will refuse to signal this daemon")
 	}
 	logf("herdsman daemon " + a.Version + " on " + SocketPath(ph))
-	sigs := a.Signals
-	if sigs == nil {
-		ch := make(chan os.Signal, 1)
-		sys.Notify(ch, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(ch)
-		sigs = ch
-	}
-	go func() {
-		select {
-		case <-sigs:
-			cancel()
-		case <-d.Done():
-		}
-	}()
 	if a.Watch != nil {
 		watch, _ = a.Watch(ph, a.Stderr, cancel) // its setting was read above
 	}
