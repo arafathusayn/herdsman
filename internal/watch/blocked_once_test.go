@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/herdr"
 )
 
 const (
@@ -143,6 +145,33 @@ func TestAWakeSeesAPromptAboveTheScheduledLines(t *testing.T) {
 		t.Errorf("the scheduled read, which sees no prompt, keeps the block: %q", saved)
 	}
 	wake("the next wake")
+}
+
+// A wake names the prompt in the lines of the scheduled read, and one above
+// them only where they name none.
+func TestAWakeNamesThePromptInTheScheduledLines(t *testing.T) {
+	above := "Password for earlier\n" + strings.Join(strings.Split(longScreen("quiet"), "\n")[31:60], "\n") + "\n"
+	for name, tc := range map[string]struct {
+		last   string
+		status herdr.Status
+		want   string
+	}{
+		"two prompts":                    {"Allow reads outside", "idle", "Allow reads outside"},
+		"two prompts, blocked":           {"Allow reads outside", "blocked", "Allow reads outside"},
+		"only the one above, blocked":    {"quiet", "blocked", "Password for"},
+		"only the one above, not marked": {"quiet", "idle", "Password for"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newWaitRig(t)
+			r.shows("rv-1", "quiet")
+			r.says("before", 0)
+			r.env["DEADLINE"] = "600"
+			out := r.wait("", func() { r.agents.screen["rv-1"], r.agents.status["rv-1"] = above+tc.last, tc.status })
+			if strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "BLOCKED rv-1 "+tc.want+" ") {
+				t.Errorf("the wake printed %q, want one block with %q", out, tc.want)
+			}
+		})
+	}
 }
 
 // A file that was cut off says nothing, so the prompt is told rather than lost.

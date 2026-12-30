@@ -366,6 +366,9 @@ func (d *Deps) agentStatus(ctx context.Context, pane string) herdr.Status {
 	return a.Status
 }
 
+// noReason is the reason of a block that only Herdr's status shows.
+const noReason = "agent blocked"
+
 // blockReason decides BLOCKED from Herdr's agent status first (A25):
 // "blocked" is a block (with the screen's reason when one shows); the
 // screen patterns cover what the status cannot carry (a password, a model
@@ -376,7 +379,7 @@ func blockReason(st herdr.Status, text string, re *regexp.Regexp) (string, bool)
 		if r := first(re, text); r != "" {
 			return r, true
 		}
-		return "agent blocked", true
+		return noReason, true
 	}
 	if !re.MatchString(text) {
 		return "", false
@@ -521,12 +524,16 @@ func statusRecheck(ctx context.Context, d Deps, st *state, targets []target, blo
 		if stopped(ctx) {
 			break // a screen that was not read is no empty one
 		}
-		reason, blocked := screenBlock(agent, strings.TrimRight(screen, "\n"), block, work, stalled)
+		text := lastLines(screen, t.lines)
+		reason, blocked := screenBlock(agent, text, block, work, stalled)
+		if !blocked || reason == noReason { // the lines above can name one
+			reason, blocked = screenBlock(agent, strings.TrimRight(screen, "\n"), block, work, stalled)
+		}
 		if blocked && st.has("blocked-"+t.name) {
 			continue
 		}
 		sample := st.read("hash-" + t.name)
-		if newBlock(st, t.name, blocked, hash(lastLines(screen, t.lines)), sample, sample) {
+		if newBlock(st, t.name, blocked, hash(text), sample, sample) {
 			out = append(out, "BLOCKED "+t.name+" "+reason)
 		}
 	}
