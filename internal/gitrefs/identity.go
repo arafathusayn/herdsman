@@ -200,7 +200,7 @@ func listedPath(gitDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return joinFrom(gitDir, strings.TrimSuffix(strings.TrimRight(string(data), gitSpace), "/.git")), nil
+	return joinFrom(gitDir, gitdirTree(data)), nil
 }
 
 // inPlace follows the links that lead to a path, but not the path itself, so
