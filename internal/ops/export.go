@@ -54,6 +54,13 @@ type exportManifest struct {
 // named in the export (ExportLost), and so are the repositories that it does not
 // have (ExportNotExported).
 func (r *Recovery) Export(ctx context.Context, dest string, without ...string) (*Operation, error) {
+	return r.ExportFor(ctx, ctx, dest, without...)
+}
+
+// ExportFor is Export for a caller that can go away. Until the export is
+// journaled the caller's end ends it, and it holds nobody back any more. From
+// then on only the end of ctx does.
+func (r *Recovery) ExportFor(caller, ctx context.Context, dest string, without ...string) (*Operation, error) {
 	if !filepath.IsAbs(dest) {
 		return nil, fmt.Errorf("export: destination %q must be absolute", dest)
 	}
@@ -72,7 +79,7 @@ func (r *Recovery) Export(ctx context.Context, dest string, without ...string) (
 	if err != nil {
 		return nil, err
 	}
-	op, err := r.eng.submitBarrier(ctx, Spec{Kind: "export", Plan: "export the account to " + dest, Locks: []string{AccountLock},
+	op, err := r.eng.submitBarrier(caller, Spec{Kind: "export", Plan: "export the account to " + dest, Locks: []string{AccountLock},
 		Steps: []StepSpec{{Name: "export", Effect: effectExport, Key: "export:" + dest, Spec: spec}}})
 	if err != nil {
 		return nil, err

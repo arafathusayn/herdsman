@@ -214,6 +214,12 @@ func chooseTarget(q UndoRequest, id, original string) (string, bool, error) {
 // Undo restores a snapshot. Everything that can refuse is checked here, before
 // the operation is journaled, so a refusal changes nothing.
 func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error) {
+	return r.UndoFor(ctx, ctx, q)
+}
+
+// UndoFor is Undo for a caller that can go away. Until the undo is journaled the
+// caller's end ends it. From then on only the end of ctx does.
+func (r *Recovery) UndoFor(caller, ctx context.Context, q UndoRequest) (*UndoResult, error) {
 	rec, err := r.snapshotByID(q.Snapshot)
 	if err != nil {
 		return nil, err
@@ -224,7 +230,7 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 		return nil, fmt.Errorf("%w: %s of task %s was at %s. Either it is on a volume that is not connected: connect it and try again. Or it is lost: somebody deleted or moved it, or it went with its task, because up to 0.7.0-rc.4 a task that is a clone kept its snapshots inside the clone",
 			ErrSnapshotMissing, rec.ID, rec.Task, rec.Dir)
 	}
-	m, err := snapshot.Verify(ctx, rec.Dir)
+	m, err := snapshot.Verify(caller, rec.Dir)
 	if err == nil {
 		err = m.CheckOp(rec.Dir, rec.ID)
 	}
@@ -245,8 +251,8 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 	if err := r.refuseStore(rec, target); err != nil {
 		return nil, err
 	}
-	if linksWorktree(ctx, rec, m) {
-		if _, err := replaceable(ctx, rec, m, "", "", target); err != nil {
+	if linksWorktree(caller, rec, m) {
+		if _, err := replaceable(caller, rec, m, "", "", target); err != nil {
 			return nil, err
 		}
 	}
@@ -254,7 +260,7 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 	if err != nil {
 		return nil, err
 	}
-	op, err := r.run(ctx, Spec{Kind: KindUndo, Plan: "restore snapshot " + rec.ID + " to " + target,
+	op, err := r.runFor(caller, ctx, Spec{Kind: KindUndo, Plan: "restore snapshot " + rec.ID + " to " + target,
 		Locks: []string{TaskLock(rec.Task), SnapshotLock(rec.ID)},
 		Steps: []StepSpec{{Name: "restore " + rec.ID, Effect: effectUndo, Key: "undo:" + target, Spec: string(spec)}}})
 	if err != nil {

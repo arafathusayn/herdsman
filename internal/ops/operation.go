@@ -241,7 +241,8 @@ func specSHA(s Spec) string {
 }
 
 // Submit journals an operation and takes its locks, before any effect. A
-// repeated key returns the operation it already named.
+// repeated key returns the operation it already named. A caller that has gone by
+// the time the journal is free submits nothing.
 func (e *Engine) Submit(ctx context.Context, s Spec) (*Operation, error) {
 	if err := e.normalize(&s); err != nil {
 		return nil, err
@@ -271,6 +272,9 @@ func (e *Engine) Submit(ctx context.Context, s Spec) (*Operation, error) {
 			}
 		}
 		if err := checkLocks(c, s.Locks, e.draining > 0); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		id = newULID(e.opt.Now())

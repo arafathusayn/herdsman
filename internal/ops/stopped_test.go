@@ -300,3 +300,18 @@ func TestAnOldReasonGetsTheRightCommands(t *testing.T) {
 	}
 	wantWayOut(t, added, holder.ID, "1")
 }
+
+// A caller can go away between the last look and the turn of the submit.
+func TestACallerThatLeavesBeforeTheInsertSubmitsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(soon(t))
+	e, _ := openEngine(t, ops.Options{Effects: parking(ops.Unknown), Checks: map[string]ops.Check{
+		"leave": func(context.Context, string) (string, error) { cancel(); return "gone", nil }}})
+	spec := holding(ops.TaskLock("t1"))
+	spec.Preconditions = []ops.Precondition{{Name: "leave:x", Want: "gone"}}
+	if op, err := e.Submit(ctx, spec); !errors.Is(err, context.Canceled) {
+		t.Errorf("%+v, %v", op, err)
+	}
+	if list, err := e.List(); err != nil || len(list) != 0 {
+		t.Errorf("operations: %v, %v", list, err)
+	}
+}
