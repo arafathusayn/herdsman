@@ -30,6 +30,32 @@ export interface AuthServiceBeginLoginResponse {
    * The organisation that the sign-in is for.
    */
   org?: string;
+  /**
+   * The reports that wait for the organisation at this moment, at all of its addresses.
+   * More can come before the sign-in is complete. Not set is not known, which is not 0.
+   */
+  waiting?: AuthReports;
+  /**
+   * Whether the person has said yes to reports about their own account in the sign-in
+   * that the new one takes the place of. The yes does not count for the new one. Not set
+   * is not known.
+   */
+  personalOn?: boolean;
+}
+
+/**
+ * AuthReports counts usage reports that wait to be sent. One that goes to two addresses
+ * counts twice.
+ */
+export interface AuthReports {
+  /**
+   * About the person's own account.
+   */
+  personal?: string;
+  /**
+   * All others: about accounts of the organisation, and the days.
+   */
+  other?: string;
 }
 
 export interface AuthServiceFinishLoginRequest {
@@ -50,6 +76,12 @@ export interface AuthServiceFinishLoginResponse {
    * The provider demands the client's secret. Call again with it.
    */
   needsClientSecret?: boolean;
+  /**
+   * The reports that this sign-in deleted: those about the person's own account, and all
+   * of them when somebody else was signed in before. It is set only when the person is
+   * signed in now. Not set is not known, which is not 0.
+   */
+  deleted?: AuthReports;
 }
 
 export interface AuthServiceCancelLoginRequest {

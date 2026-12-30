@@ -41,6 +41,22 @@ message AuthServiceBeginLoginResponse {
   string address = 2;
   // The organisation that the sign-in is for.
   string org = 3;
+  // The reports that wait for the organisation at this moment, at all of its addresses.
+  // More can come before the sign-in is complete. Not set is not known, which is not 0.
+  AuthReports waiting = 4;
+  // Whether the person has said yes to reports about their own account in the sign-in
+  // that the new one takes the place of. The yes does not count for the new one. Not set
+  // is not known.
+  optional bool personal_on = 5;
+}
+
+// AuthReports counts usage reports that wait to be sent. One that goes to two addresses
+// counts twice.
+message AuthReports {
+  // About the person's own account.
+  int64 personal = 1;
+  // All others: about accounts of the organisation, and the days.
+  int64 other = 2;
 }
 
 message AuthServiceFinishLoginRequest {
@@ -55,6 +71,10 @@ message AuthServiceFinishLoginResponse {
   string email = 1;
   // The provider demands the client's secret. Call again with it.
   bool needs_client_secret = 2;
+  // The reports that this sign-in deleted: those about the person's own account, and all
+  // of them when somebody else was signed in before. It is set only when the person is
+  // signed in now. Not set is not known, which is not 0.
+  AuthReports deleted = 3;
 }
 
 message AuthServiceCancelLoginRequest {

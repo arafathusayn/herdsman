@@ -34,7 +34,7 @@ func rightsPage(p *Policy) string {
 
 <!-- Written from internal/cloud/access/rights.txt by its tests. Do not edit. -->
 
-These are the rules for Herdsman Cloud. No released command serves them. [More about how they are checked](rights-detail.md).
+These are the rules for Herdsman Cloud. Its server goes by them. Tasks, and connections to task tools, are not in it yet. [More about how they are checked](rights-detail.md).
 
 - The answer is no unless a cell says yes, and a rule that forbids wins.
 - **Platform Admin** holds everywhere. **Project Admin** and **Project Member** hold in their own projects only. **Own** is data about the person, or made by them.

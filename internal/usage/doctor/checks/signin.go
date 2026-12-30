@@ -42,9 +42,9 @@ func signIn(o *daemonv1.UsageOrgStatus, account string) doctor.Finding {
 	case o.GetSignIn() == "signed_out":
 		return failed(again, "nobody is signed in")
 	case o.GetOtherSettings():
-		return failed(again, "the sign-in is for another provider, client or domain than the settings have; sign in with an account of %s", account)
+		return costly(failed(again, "the sign-in is for another provider, client or domain than the settings have; sign in with an account of %s", account), o)
 	case o.GetSignIn() != "signed_in":
-		return failed(again, "the sign-in has ended")
+		return costly(failed(again, "the sign-in has ended"), o)
 	case o.GetUnchecked():
 		return failed(restart, "the daemon could not compare the sign-in with the keychain, so nothing is recorded; open the keychain first when it is locked")
 	}

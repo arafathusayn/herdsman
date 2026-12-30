@@ -33,7 +33,7 @@
 {{end}}{{end}}{{range .People}}<h3>{{.Name}}</h3>
 {{template "id" .ID}}{{template "one" .}}{{end}}</section>
 {{end}}{{if or .Later .Next}}<nav class="pages" aria-label="More usage">{{if .Later}}<a href="{{.FirstPage}}">First page</a>{{end}}{{if .Next}}<a href="{{.Next}}">Next page</a>{{end}}</nav>
-{{end}}<p class="note">{{if eq .At "/usage/projects"}}This is the work that people did in repositories of a project. It is not added to what is reported about people.{{else}}This is what the computers reported about people, for all work. It names no project.{{end}} All numbers are tokens, and are what the person's computer said. Days are in UTC.</p>
+{{end}}<p class="note">{{if eq .At "/usage/projects"}}This is the work that people did in repositories of a project. It is not added to what is reported about people. herdsman does not send it yet, so there is nothing here unless another program sent it.{{else}}This is what the computers reported about people, for all work. It names no project.{{end}} All numbers are tokens, and are what the person's computer said. Days are in UTC.</p>
 {{template "end"}}{{end}}
 
 {{define "id"}}{{if .}}<p class="note"><code>{{.}}</code></p>

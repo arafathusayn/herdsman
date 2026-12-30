@@ -133,6 +133,14 @@ func of(f doctor.Finding, org string, address ...string) doctor.Finding {
 
 func logIn(org string) string { return doctor.Command("herdsman", "auth", "login", "--org", org) }
 
+// costly adds what a new sign-in deletes to a finding that leads to one.
+func costly(f doctor.Finding, o *daemonv1.UsageOrgStatus) doctor.Finding {
+	if costs := doctor.SignInCosts(o.GetPersonalWaiting()); costs != "" {
+		f.Detail += "; " + costs
+	}
+	return f
+}
+
 func logOut(org string) string { return doctor.Command("herdsman", "auth", "logout", "--org", org) }
 
 func status(org string) string { return doctor.Command("herdsman", "usage", "status", "--org", org) }
