@@ -17,7 +17,7 @@ It is a beta and can change between minor releases. herdsman works without it: n
 | Usage reports: days, limits and numbers of tokens | A password or a token in the address of a repository |
 | A record of who changed what | |
 
-The secrets of your clients at Google are in none of this, and in no backup. The server reads each from a file of yours at its start, and only when you name that file. **The secret of the client for the terminals is then public to everybody who can reach the server;** see [step 4](#4-let-people-sign-in-with-the-address-alone). The secret of the client for browsers never leaves the server.
+The secrets of your clients at Google are in none of this, and in no backup. The server reads each from a file of yours at its start, and only when you name that file. **The secret of the client for the terminals is then public to everybody who can reach the server;** see [step 4](#4-let-people-sign-in-with-the-address-alone). The secret of the client for browsers goes only to Google, when somebody signs in with a browser. The server gives it to nobody else.
 
 A usage report comes with a token from Google that says who sends it. The server checks it and does not keep it. The operator of the server and the admins of the Cloud can see the usage of everybody. Tell people so before you start.
 
@@ -184,7 +184,11 @@ The daemon of herdsman keeps the sign-in. When it is not running, `herdsman clou
 
 **Sign in at Google only when you started it yourself, with the address of your own Cloud.** A fake program can show you the same page of Google. If you sign in there, somebody else may get into the Cloud as you. If that happened, tell an admin at once, who can [end your access](#when-somebody-should-not-get-in).
 
-If you are asked for the client's secret, your Cloud does not give it. Ask whoever runs it for the client's file, and add `--client-file client.json`. A file wins over what the Cloud gives.
+If you are asked for the client's secret, it can have one of these causes:
+
+- **Your Cloud does not give it.** Ask whoever runs it for the client's file, and add `--client-file client.json`.
+- **You gave a file that has only the client's id.** Leave out `--client-file`, or ask for the whole file. With a file, herdsman does not take the secret of the Cloud.
+- **The daemon on your computer is of an older herdsman,** which cannot ask the Cloud for the secret. `herdsman daemon install` loads the version that you have now. Then sign in again.
 
 herdsman keeps the sign-in in the keychain of your system, and no command shows it. `herdsman cloud logout` deletes it. The sign-in for usage reports is another one, and stays; see [`herdsman auth`](commands/auth.md).
 
@@ -269,8 +273,13 @@ A project at the Cloud has people and repositories. It is not the same as one of
 ```sh
 herdsman cloud projects create "Web site"
 herdsman cloud members add bob@example.com --project "Web site"
-herdsman cloud members make-admin bob@example.com --project "Web site"
 herdsman cloud repositories add git@git.example.com:team/website.git --project "Web site"
+```
+
+A member needs no more than that. Only when somebody should look after the project, make them its admin. They can then add and take out people and repositories:
+
+```sh
+herdsman cloud members make-admin bob@example.com --project "Web site"
 ```
 
 - **Who may do it.** Only an admin of the Cloud makes and renames projects and names their admins. An admin of a project adds and takes out its people and repositories.
@@ -327,21 +336,47 @@ With `--behind-proxy` the server takes the address of the caller from `X-Forward
 
 Some proxies put the address of one of their own machines last, and it changes from request to request. Then nobody is ever held back. When such a proxy also writes the address of the caller into a header of its own, name that header, for example `--behind-proxy --caller-header X-Real-IP`. The server then looks at nothing else. The proxy has to set the header itself, to exactly one address, and throw away what a caller sends in it: otherwise callers choose who they are. All requests without one address in the header share one limit. The log says so at the first one, and then at most once an hour with their number.
 
-Test the limit at your own proxy, and again when you change something there. This sends 250 requests with made-up addresses. For about 20 seconds it can hold up the tools in the network that you are in:
+An IPv4 address counts as one caller. Of an IPv6 address only the first half counts, the network (`/64`), because one computer can have very many addresses in it. So all computers in one such network share a limit. A computer that uses both IPv4 and IPv6 counts as two callers.
+
+#### Test the limit
+
+Do both tests at your own proxy, and again when you change something there. They can hold up the tools in the network that you are in, until about 20 seconds after the end.
+
+**1. Can a caller choose who they are?** This sends 250 requests with made-up addresses, and says how long that took:
 
 ```sh
+start=$(date +%s)
 seq 250 | xargs -P 25 -I '{}' curl -s -o /dev/null -w '%{http_code}\n' \
   -H 'X-Forwarded-For: 2001:db8:{}::1' -H 'X-Real-IP: 2001:db8:{}::1' \
   https://cloud.example.com/oauth/authorize | sort | uniq -c
+echo "$(($(date +%s) - start)) seconds"
 ```
 
 If you named another header, write that one in the place of `X-Real-IP`.
 
-- **A bit more than 100 times `400`, and `429` for the rest:** the limit holds. The `400` is right, because these requests name no tool.
-- **No `429`:** each request seems to come from somebody else, or they came too slowly. Try once more with `-P 50`. If there still is none, the server does not get the address of the caller where it looks for it.
+One caller gets 100 answers with `400`, and 5 more for each second. So expect about 125 after 5 seconds. The `400` is right, because these requests name no tool.
+
+- **About that many times `400`, and `429` for the rest:** the made-up addresses did not help. It does not show yet that other callers have a limit of their own: see the second test.
+- **About twice as many `400`:** your computer used IPv4 and IPv6. Add `-4` behind `curl` and try again after 20 seconds.
+- **No `429`, in less than 20 seconds:** each request seems to come from somebody else. The server does not get the address of the caller where it looks for it, or it believes what a caller writes.
+- **No `429`, in 30 seconds or more:** this shows nothing, because the requests came too slowly. Try again with `-P 50`.
 - **`404`:** the server runs without `--mcp`.
 
-Then run it again with `seq 3000`, and while it runs, open the same address from another network, for example on a phone without Wi-Fi. The page has to say `This tool is not known here`. If it says `Too many questions at one time`, all callers share one limit.
+**2. Does each network have a limit of its own?** This keeps your own network over its limit for a minute or more. It prints the answers as they come:
+
+```sh
+curl -s -Z --parallel-max 10 -o /dev/null -w '%{http_code}\n' \
+  'https://cloud.example.com/oauth/authorize?n=[1-20000]'
+```
+
+Wait until nearly every line says `429`, and leave it running. Then open `https://cloud.example.com/oauth/authorize` in two places, ten times in each:
+
+- **In the same network,** for example in the browser of this computer. Most times it has to say `Too many questions at one time`. If it never does, the browser and `curl` may use different kinds of address: add `-4` to `curl`, or try another browser or computer there. If the `429` has another page, it comes from your proxy and not from herdsman, and these tests say nothing about the limit of herdsman.
+- **In another network,** for example on a phone without Wi-Fi. It has to say `This tool is not known here` each time. If it mostly says `Too many questions at one time`, both networks share one limit, and probably everybody does.
+
+Look at the first command once more: the `429` has to go on until you are done. Then stop it with Ctrl-C.
+
+**What these tests do not show:** whether somebody can reach the server without going through the proxy, and whether the limit for the reading works, which goes by the person. They also say nothing about networks that you did not try.
 
 Without `--mcp` nothing of this can be reached, and a tool that was let in before reads nothing.
 
@@ -396,7 +431,7 @@ In settings that are there already, it is the value of `endpoints` for your orga
 
 The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and tries again by itself, normally in about an hour, while the daemon runs and usage reporting is on. Look at `herdsman usage status` after that. If the Cloud still refuses them, ask an admin of the Cloud first.
 
-**Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits is deleted. The command says so before it opens the browser, and afterwards how many it deleted, if there were any.
+**Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits is deleted. The command says so before it opens the browser. Afterwards it says how many it deleted, if there were any and the daemon gives the number.
 
 A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.
 
@@ -430,7 +465,7 @@ herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
 
 1. **Stop the old server for good,** if there still is one, and the job that makes backups. Two servers of one Cloud would each take reports and orders, and nothing joins them again.
 2. **Choose the admin who will repeat what is missing.** It has to be somebody who is an admin of the whole Cloud now, and who was one when the backup was made.
-3. Make the new folder. Its disk needs room for twice the backup and 128 MiB more. If the command is killed, a hidden folder `.herdsman-cloud-restore-*` stays beside the new one, with the data without encryption. The next restore in the same place names such a folder, but does not remove it, because another restore can still work in it. Remove it yourself when none does:
+3. Make the new folder. Its disk needs room for twice the backup and 128 MiB more. If the command is killed, a hidden folder `.herdsman-cloud-restore-*` stays beside the new one, with the data without encryption. The next restore in the same place names such a folder, but does not remove it, because another restore can still work in it. Delete it only when it is from your own restore, and no restore uses it any more:
 
    ```sh
    herdsman cloud restore --from cloud-2026-12-29-1200.backup --folder cloud-new \
@@ -469,7 +504,7 @@ Do only step 3, with another new folder. When the command says that the installa
 | `no daemon runs for the folder …` | `HERDSMAN_STATE_DIR` or `HERDSMAN_PRIVATE_HOME` is set. Unset it, or start that daemon yourself with `herdsman daemon run`. |
 | `somebody else is signed in to … on this computer` | `herdsman cloud logout`, then sign in. |
 | `the Cloud's admin has to look at the client's file on the server` | Tell whoever runs your Cloud. You cannot repair this. With the right file from them, `--client-file` works meanwhile. |
-| `the provider did not take the client or its secret` | The secret that you gave is wrong or was replaced. Leave out `--client-file`, or ask for a new file. |
+| `the provider did not take the client or its secret` | Google refused the client itself or its secret. The message does not say which. If you gave a file or a secret, it can be wrong or replaced: try once without `--client-file`, or ask for a new file. If you gave none, or that does not help, tell whoever runs your Cloud. They look at the client in Google's console. |
 | `there is no connection to the Cloud`, or `the Cloud could not be asked, or something else answered in its place` | Look whether the address is right, the server runs and the proxy reaches it. |
 | `there is no safe connection to the Cloud: its certificate is not good` | The proxy needs a certificate for this name that your computer trusts. |
 | `the Cloud did not take the provider's proof` | After a restore, the Cloud is closed until an admin opens it: ask whoever runs it. An admin may have removed you, or ended your access less than a minute ago: try once more after two minutes. If that is not it, look at the clocks of both computers. |
@@ -510,7 +545,10 @@ For whoever runs the server:
   herdsman cloud export --folder cloud --receipt-key-file cloud-key/receipt.key --out definitions.json
   ```
 
-- **It was hardly tried on Linux or behind a real proxy.** The tests run on macOS with a small proxy of their own and a pretended Google.
+- **It was tried on Linux, but not with everything that you will use.** The automatic tests have a small proxy of their own and a pretended Google. Trials used the released previews of 1.0.0 for Linux on arm64, in containers:
+  - **The Cloud, with rc.5:** a server and people on several machines signed in, sent usage reports, let an AI tool in, and put a backup back. Twenty people used it at once for four minutes. Google, the keychain, the AI tool and the source of the usage numbers were stand-ins, and no real browser was used.
+  - **The daemon, with rc.5 and rc.6:** `herdsman cloud login` installed and started it with the real systemd of Ubuntu 24.04. No sign-in was completed there.
+  - **Not tried in these:** the real Google, a ready-made proxy such as Caddy or nginx, a real browser, a real keychain on Linux, other distributions, x86-64, and use over days or weeks. So try your own setup with a few people first.
 - **Only Google.** Other sign-in providers do not work with the Cloud.
 - **One server.** Two processes cannot share an installation.
 - **Tasks from other tools** are not in this version.
