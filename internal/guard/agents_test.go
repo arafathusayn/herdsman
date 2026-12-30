@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,9 +13,46 @@ import (
 // agentRunners start agent programs by name, or ask one for its version.
 var agentRunners = []string{"internal/catalog", "internal/commitmsg", "internal/profile", "internal/runtime/core"}
 
-// Every package whose tests can reach code that starts an agent runs them
-// through agenttest.Main, which fails when a test runs an installed one.
+// keychainReaders are the packages that ask the system's keychain for the secrets of
+// HERDSMAN_SECRETS. Only agenttest puts another tool in its place outside a test file.
+func keychainReaders(t *testing.T) (packages []string) {
+	t.Helper()
+	for _, top := range []string{"acceptance", "bench", "cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(repoRoot, top), func(file string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+				return err
+			}
+			text, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			dir, err := filepath.Rel(repoRoot, filepath.Dir(file))
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(text), "secrets.SetTool(") && dir != "internal/agenttest" {
+				t.Errorf("%s: only a test may put another tool in the place of the keychain's", file)
+			}
+			if strings.Contains(string(text), "secrets.System()") && !slices.Contains(packages, dir) {
+				packages = append(packages, dir)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(packages) == 0 {
+		t.Error("no package reads the keychain; this test looks for the wrong words")
+	}
+	return packages
+}
+
+// Every package whose tests can reach code that starts an agent or reads the
+// keychain runs them through agenttest.Main, which fails when a test runs an
+// installed agent or asks for a stored secret.
 func TestPackagesThatReachAgentsGuardTheirTests(t *testing.T) {
+	guarded := append(keychainReaders(t), agentRunners...)
 	cmd := exec.Command("go", "list", "-test", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Deps \" \"}}", "./...")
 	cmd.Dir = repoRoot
 	var stderr strings.Builder
@@ -30,7 +68,7 @@ func TestPackagesThatReachAgentsGuardTheirTests(t *testing.T) {
 			continue
 		}
 		deps := strings.Fields(fields[2])
-		if !slices.ContainsFunc(agentRunners, func(pkg string) bool { return slices.Contains(deps, rootModule+"/"+pkg) }) {
+		if !slices.ContainsFunc(guarded, func(pkg string) bool { return slices.Contains(deps, rootModule+"/"+pkg) }) {
 			continue
 		}
 		checked++
@@ -38,8 +76,8 @@ func TestPackagesThatReachAgentsGuardTheirTests(t *testing.T) {
 			t.Errorf("%s: its TestMain must end with os.Exit(agenttest.Main(m))", fields[0])
 		}
 	}
-	if checked < len(agentRunners) {
-		t.Errorf("only %d packages reach %v; the list names a package that is gone", checked, agentRunners)
+	if checked < len(guarded) {
+		t.Errorf("only %d packages reach %v; the list names a package that is gone", checked, guarded)
 	}
 }
 

@@ -5,6 +5,8 @@
 package secrets
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // RefsVariable names the environment variable that lists the references. It
@@ -104,23 +107,55 @@ func (s *Set) Environ(base []string) []string {
 	return out
 }
 
-type systemKeychain struct{}
+// tool is the program that systemKeychain runs.
+var tool = ToolName
 
-// System is this machine's keychain.
-func System() Keychain { return systemKeychain{} }
+// SetTool puts another program in the place of the system's tool, so that no test asks the
+// real keychain. Only tests call it.
+func SetTool(program string) (restore func()) {
+	old := tool
+	tool = program
+	return func() { tool = old }
+}
+
+// systemKeychain runs the platform tool.
+type systemKeychain struct {
+	limit time.Duration // of one run, in which the system can ask a person
+	drain time.Duration // for the rest of the output, which a child of the tool can hold open
+}
+
+// System is this machine's keychain. Its limit is the one that the daemon has for a read
+// that a person may have to allow.
+func System() Keychain { return systemKeychain{limit: 2 * time.Minute, drain: time.Second} }
 
 // Load runs the platform tool. Its standard error is discarded and only the
 // exit code is reported, so no tool output can reach an error message.
-func (systemKeychain) Load(service, account string) (string, error) {
-	out, err := exec.Command(ToolName, toolArgs(service, account)...).Output()
-	if err != nil {
-		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			if strconv.Itoa(ee.ExitCode()) == notFoundExit {
-				return "", os.ErrNotExist
-			}
-			return "", fmt.Errorf("%s exited with code %d", ToolName, ee.ExitCode())
-		}
-		return "", fmt.Errorf("%s could not run", ToolName)
+func (k systemKeychain) Load(service, account string) (string, error) {
+	return k.load(tool, service, account)
+}
+
+// load does not take the tool out of the terminal's process group, so Ctrl-C ends both.
+func (k systemKeychain) load(tool, service, account string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), k.limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tool, toolArgs(service, account)...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.WaitDelay = &out, k.drain
+	err := cmd.Run()
+	if err == nil {
+		return strings.TrimSuffix(out.String(), "\n"), nil
 	}
-	return strings.TrimSuffix(string(out), "\n"), nil
+	exit, ended := errors.AsType[*exec.ExitError](err)
+	switch {
+	case ctx.Err() != nil:
+		return "", fmt.Errorf(noAnswer, k.limit)
+	case errors.Is(err, exec.ErrWaitDelay):
+		// The value can miss a part, and then nothing would hide the rest of it.
+		return "", fmt.Errorf("%s did not end its answer in time; run the command again", ToolName)
+	case !ended:
+		return "", fmt.Errorf("%s could not run", ToolName)
+	case strconv.Itoa(exit.ExitCode()) == notFoundExit:
+		return "", os.ErrNotExist
+	}
+	return "", fmt.Errorf("%s exited with code %d", ToolName, exit.ExitCode())
 }

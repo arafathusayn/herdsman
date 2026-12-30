@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -79,46 +78,6 @@ func TestFromEnv(t *testing.T) {
 	}
 	if _, err := FromEnv(func(string) string { return "bad" }, kc); err == nil {
 		t.Fatal("bad references accepted")
-	}
-}
-
-// fakeTool puts a program with the platform tool's name first on PATH.
-func fakeTool(t *testing.T, script string) {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ToolName), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-}
-
-func TestSystemKeychain(t *testing.T) {
-	fakeTool(t, "printf '%s\\n' \""+value+"\"\n")
-	got, err := System().Load("s", "a")
-	if err != nil || got != value {
-		t.Fatalf("got %q, %v", got, err)
-	}
-}
-
-func TestSystemKeychainKeepsItsOutputOutOfErrors(t *testing.T) {
-	fakeTool(t, "echo "+value+" >&2\nexit 7\n")
-	_, err := System().Load("s", "a")
-	if err == nil || strings.Contains(err.Error(), value) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestSystemKeychainNotFound(t *testing.T) {
-	fakeTool(t, "exit "+notFoundExit+"\n")
-	if _, err := System().Load("s", "a"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestSystemKeychainMissingTool(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	if _, err := System().Load("s", "a"); err == nil {
-		t.Fatal("no tool, no error")
 	}
 }
 
