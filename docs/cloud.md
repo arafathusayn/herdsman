@@ -188,7 +188,7 @@ If you are asked for the client's secret, it can have one of these causes:
 
 - **Your Cloud does not give it.** Ask whoever runs it for the client's file, and add `--client-file client.json`.
 - **You gave a file that has only the client's id.** Leave out `--client-file`, or ask for the whole file. With a file, herdsman does not take the secret of the Cloud.
-- **The daemon on your computer is of an older herdsman,** which cannot ask the Cloud for the secret. `herdsman daemon install` loads the version that you have now. Then sign in again.
+- **The daemon on your computer is of an older herdsman,** which cannot ask the Cloud for the secret. Let running work finish first, because a new start of the daemon interrupts it. Then run `herdsman daemon install`, which loads the version that you have now, and sign in again. The command refuses a daemon that somebody started by hand, or one with a state folder of its own (`HERDSMAN_STATE_DIR`). Stop such a daemon where it was started, and start it again with the new program and the same environment: `herdsman daemon run`.
 
 herdsman keeps the sign-in in the keychain of your system, and no command shows it. `herdsman cloud logout` deletes it. The sign-in for usage reports is another one, and stays; see [`herdsman auth`](commands/auth.md).
 
@@ -340,7 +340,7 @@ An IPv4 address counts as one caller. Of an IPv6 address only the first half cou
 
 #### Test the limit
 
-Do both tests at your own proxy, and again when you change something there. They can hold up the tools in the network that you are in, until about 20 seconds after the end.
+Do both tests at your own proxy, and again when you change something there. Use a test installation behind the same proxy, or a quiet time: the second test sends up to 20,000 requests. They can hold up the tools in the network that you are in, until about 20 seconds after the end.
 
 **1. Can a caller choose who they are?** This sends 250 requests with made-up addresses, and says how long that took:
 
@@ -354,29 +354,28 @@ echo "$(($(date +%s) - start)) seconds"
 
 If you named another header, write that one in the place of `X-Real-IP`.
 
-One caller gets 100 answers with `400`, and 5 more for each second. So expect about 125 after 5 seconds. The `400` is right, because these requests name no tool.
+The `400` is right, because these requests name no tool. The numbers are estimates. They hold for one caller who asked nothing in the 20 seconds before, while nobody else in the same network asks: about 100 answers with `400`, and 5 more for each second. So 5 seconds give about 125.
 
-- **About that many times `400`, and `429` for the rest:** the made-up addresses did not help. It does not show yet that other callers have a limit of their own: see the second test.
-- **About twice as many `400`:** your computer used IPv4 and IPv6. Add `-4` behind `curl` and try again after 20 seconds.
-- **No `429`, in less than 20 seconds:** each request seems to come from somebody else. The server does not get the address of the caller where it looks for it, or it believes what a caller writes.
-- **No `429`, in 30 seconds or more:** this shows nothing, because the requests came too slowly. Try again with `-P 50`.
+- **About that many times `400`, and `429` for the rest:** the made-up addresses seem not to have helped. Whether other callers have a limit of their own is for the second test.
+- **250 times `400`, in a few seconds:** the requests may have counted as several callers. The server may not get the address of the caller where it looks for it, or may believe what a caller writes. Your computer may also have used several addresses, such as IPv4 and IPv6. Add `-4` behind `curl` and try again. If it stays like this, look at the settings of the proxy.
 - **`404`:** the server runs without `--mcp`.
+- **Anything else says nothing:** other numbers or other answers, a run of 20 seconds or more, or fewer than 250 answers. Wait 20 seconds and run it again at a quiet time. If it was slow, use `-P 50`.
 
-**2. Does each network have a limit of its own?** This keeps your own network over its limit for a minute or more. It prints the answers as they come:
+**2. Does each network have a limit of its own?** This keeps your own network over its limit while it runs, and prints the answers as they come. It ends after 20,000 requests, which can be seconds on a fast line and minutes on a slow one:
 
 ```sh
 curl -s -Z --parallel-max 10 -o /dev/null -w '%{http_code}\n' \
   'https://cloud.example.com/oauth/authorize?n=[1-20000]'
 ```
 
-Wait until nearly every line says `429`, and leave it running. Then open `https://cloud.example.com/oauth/authorize` in two places, ten times in each:
+Wait until nearly every line says `429`, and leave it running. Then open `https://cloud.example.com/oauth/authorize` in two places, ten times in each. Count only what you see while the `429` go on. If the command ends before you are done, start it again and wait for the `429` again:
 
-- **In the same network,** for example in the browser of this computer. Most times it has to say `Too many questions at one time`. If it never does, the browser and `curl` may use different kinds of address: add `-4` to `curl`, or try another browser or computer there. If the `429` has another page, it comes from your proxy and not from herdsman, and these tests say nothing about the limit of herdsman.
-- **In another network,** for example on a phone without Wi-Fi. It has to say `This tool is not known here` each time. If it mostly says `Too many questions at one time`, both networks share one limit, and probably everybody does.
+- **In the same network,** for example in the browser of this computer. Most times it has to say `Too many questions at one time`. If it never does, the browser and `curl` may use different kinds of address: add `-4` to `curl`, or try another browser or computer there. If the `429` has another page, the proxy made it or changed it. Then these tests cannot tell what the limit of herdsman does.
+- **In another network,** for example on a phone without Wi-Fi. It has to say `This tool is not known here` each time. If it mostly says `Too many questions at one time`, these two networks seem to share one limit.
 
-Look at the first command once more: the `429` has to go on until you are done. Then stop it with Ctrl-C.
+Then look at the `curl` command of test 2 once more, whether the `429` still go on, and stop it with Ctrl-C.
 
-**What these tests do not show:** whether somebody can reach the server without going through the proxy, and whether the limit for the reading works, which goes by the person. They also say nothing about networks that you did not try.
+**What these tests do not show:** what happens to everybody. The second one shows what these two networks saw. They also do not show whether somebody can reach the server without going through the proxy, and whether the limit for the reading works, which goes by the person.
 
 Without `--mcp` nothing of this can be reached, and a tool that was let in before reads nothing.
 
@@ -431,7 +430,7 @@ In settings that are there already, it is the value of `endpoints` for your orga
 
 The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and tries again by itself, normally in about an hour, while the daemon runs and usage reporting is on. Look at `herdsman usage status` after that. If the Cloud still refuses them, ask an admin of the Cloud first.
 
-**Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits is deleted. The command says so before it opens the browser. Afterwards it says how many it deleted, if there were any and the daemon gives the number.
+**Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits for that organisation is deleted. When a sign-in could delete something, the command says so before it opens the browser. Afterwards it says how many it deleted, if there were any and the daemon gives the number.
 
 A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.
 
