@@ -104,15 +104,33 @@ func within(dir, root string) bool {
 // errUnlisted is the reason that a worktree has no diff.
 var errUnlisted = errors.New("git's list of worktrees does not say where this one is; the log of herdsman web has the reason")
 
-// linkedTreeBetween is the linked worktree that holds dir and is inside root, or
-// "" when there is none.
+// commonGitDir is the git directory that the checkout around dir shares with its
+// linked worktrees, or "" when there is no checkout.
+func commonGitDir(dir string) string {
+	for {
+		if gitDir, ok := gitrefs.FindGitDir(dir); ok {
+			if filepath.Base(filepath.Dir(gitDir)) == "worktrees" {
+				gitDir = filepath.Dir(filepath.Dir(gitDir))
+			}
+			return realPath(gitDir)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// linkedTreeBetween is the linked worktree that holds dir, is inside root and is
+// of the same repository, or "" when there is none.
 func linkedTreeBetween(dir, root string) string {
 	for ; dir != root && within(dir, root); dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
 			continue
 		}
 		gitDir, ok := gitrefs.FindGitDir(dir)
-		if ok && filepath.Base(filepath.Dir(gitDir)) == "worktrees" {
+		if ok && filepath.Base(filepath.Dir(gitDir)) == "worktrees" && commonGitDir(dir) == commonGitDir(root) {
 			return dir
 		}
 	}

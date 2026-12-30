@@ -133,6 +133,11 @@ func TestRouteDiffsNameAnUnresolvedWorktree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A worktree of another repository is no matter of this project's list.
+	other := t.TempDir()
+	gitIn(t, other, "init", "-q", "-b", "main")
+	gitIn(t, other, "commit", "-q", "--allow-empty", "-m", "base")
+	gitIn(t, other, "worktree", "add", "-q", "--detach", nested("foreign"))
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
@@ -141,6 +146,7 @@ func TestRouteDiffsNameAnUnresolvedWorktree(t *testing.T) {
 		{name: "im-one", dir: filepath.Join(nested("one"), "sub")},
 		{name: "rv-one", dir: nested("one")},
 		{name: "im-fine", dir: nested("fine")},
+		{name: "guest", dir: nested("foreign")},
 		{name: "orchestrator", dir: proj},
 	}
 	if err := os.Mkdir(at[0].dir, 0o755); err != nil {
@@ -157,7 +163,7 @@ func TestRouteDiffsNameAnUnresolvedWorktree(t *testing.T) {
 	}{
 		{"worktree", "fine", []string{"im-fine"}, true},
 		{"worktree", "one", []string{"im-one", "rv-one"}, false},
-		{"checkout", "Project checkout", []string{"orchestrator"}, true},
+		{"checkout", "Project checkout", []string{"guest", "orchestrator"}, true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("sources = %+v", got)

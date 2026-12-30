@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -59,9 +60,10 @@ func heldBy(t *testing.T, drive func(h *harness, id string)) (h *harness, id str
 	if err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan struct{})
+	ended, free := make(chan struct{}), sync.OnceFunc(func() { close(slow.free) })
+	t.Cleanup(free) // a test that fails holds nobody
 	go func() { defer close(ended); drive(h, op.ID) }()
-	<-slow.entered
+	endsSoon(t, "the way to the slow step", slow.entered)
 	// Another process looks at the journal and stops it.
 	other := ops.NewEngine(h.d.acctDB, ops.Options{Effects: map[string]ops.Effect{"test.slow": stuckStep{}}})
 	if err := other.Reconcile(soon(t)); err != nil {
@@ -70,7 +72,7 @@ func heldBy(t *testing.T, drive func(h *harness, id string)) (h *harness, id str
 	if op, err = h.d.ops.Get(op.ID); err != nil || op.State != ops.OpStopped {
 		t.Fatalf("%+v %v", op, err)
 	}
-	return h, op.ID, applied, func() { t.Helper(); close(slow.free); endsSoon(t, "the earlier driver", ended) }
+	return h, op.ID, applied, func() { t.Helper(); free(); endsSoon(t, "the earlier driver", ended) }
 }
 
 // journaled submits an operation while no daemon runs.
@@ -155,6 +157,8 @@ func TestAStartAskedForAgainWaitsForItsDriver(t *testing.T) {
 	log := &logLines{}
 	h.cfg.Log = log.add
 	h.start()
+	release := sync.OnceFunc(func() { close(free) })
+	t.Cleanup(release)
 	c := routeClient(t, h)
 	herdrtest.ServeWorld(h.fx)
 	q := upRequest(coreRepo(t, h))
@@ -164,13 +168,13 @@ func TestAStartAskedForAgainWaitsForItsDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	endsSoon(t, "the way to the first step", entered)
 	again, err := c.Route.Up(soon(t), q)
 	if err != nil || again.GetStart().GetOperation() != first.GetStart().GetOperation() {
 		t.Errorf("%+v %v, want the start %+v", again, err, first)
 	}
 	time.Sleep(100 * time.Millisecond)
-	close(free)
+	release()
 	eventually(t, func() bool {
 		return latestStart(t, h, q.GetRepo()).State != ops.OpRunning
 	})
@@ -223,7 +227,8 @@ func TestARequestDuringTheLastDriveIsNotLost(t *testing.T) {
 	}
 }
 
-// heldSink holds the first event that it gets.
+// heldSink holds the first event that it gets. entered has room for one, so that
+// nobody has to wait for it already.
 type heldSink struct{ entered, free chan struct{} }
 
 func (s heldSink) Deliver(context.Context, ops.OutboxEvent) error {
@@ -240,7 +245,7 @@ func (s heldSink) Deliver(context.Context, ops.OutboxEvent) error {
 func TestARequestAfterTheLastDriveStartsAnother(t *testing.T) {
 	h := newHarness(t)
 	h.stop()
-	sink, applied := heldSink{make(chan struct{}), make(chan struct{})}, &atomic.Int32{}
+	sink, applied := heldSink{make(chan struct{}, 1), make(chan struct{})}, &atomic.Int32{}
 	h.cfg.Sink = sink
 	h.cfg.Effects = map[string]ops.Effect{"test.counted": countedStep{applied}, "test.stuck": stuckStep{}}
 	h.start()
@@ -250,9 +255,9 @@ func TestARequestAfterTheLastDriveStartsAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.d.driveLater(op.ID)
-	<-sink.entered
 	defer close(sink.free)
+	h.d.driveLater(op.ID)
+	endsSoon(t, "the way to the sink", sink.entered)
 	// The operation says that it is stopped before its driver has had its last look.
 	eventually(t, func() bool {
 		h.d.mu.Lock()
@@ -266,5 +271,19 @@ func TestARequestAfterTheLastDriveStartsAnother(t *testing.T) {
 	eventually(t, isDone(t, h, op.ID))
 	if n := applied.Load(); n != 2 {
 		t.Fatalf("the steps ran %d times", n)
+	}
+}
+
+// Once the daemon stops, nothing is looked at again.
+func TestNoLookAgainOnceTheContextHasEnded(t *testing.T) {
+	d := &Daemon{later: map[string]bool{"op": true}}
+	ctx, cancel := context.WithCancel(context.Background())
+	if !d.askedAgain(ctx, "op") {
+		t.Error("the request is lost")
+	}
+	d.later["op"] = true
+	cancel()
+	if d.askedAgain(ctx, "op") || len(d.later) != 0 {
+		t.Errorf("it looks again after the end: %v", d.later)
 	}
 }
