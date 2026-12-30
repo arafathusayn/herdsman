@@ -86,7 +86,9 @@ func setup(t *testing.T) *machine {
 		t.Fatal(err)
 	}
 	m.path = tools + ":" + filepath.Dir(git) + ":/usr/bin:/bin"
-	if out, err := exec.Command("git", "-C", m.repo, "init", "-q").CombinedOutput(); err != nil {
+	initial := exec.Command(git, "-C", m.repo, "init", "-q")
+	initial.Env = append(os.Environ(), agenttest.GitSettings()...)
+	if out, err := initial.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
 	m.srv = herdrtest.Start(t)

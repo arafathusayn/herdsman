@@ -35,7 +35,10 @@ func TestChild(t *testing.T) {
 		}
 	case "reaches gh":
 		_ = exec.Command("gh", "--version").Run() // A caller that ignores the failure.
-	case "git":
+	case "ordinary":
+		gitStaysLocal(t)
+		ghIsAStandIn(t)
+	case "live":
 		gitStaysLocal(t)
 	case "stubbed":
 		if refs, set := os.LookupEnv(secrets.RefsVariable); set {
@@ -55,6 +58,7 @@ func TestChild(t *testing.T) {
 // gitStaysLocal is what a test's own Git may do: read a local repository, and nothing
 // with the network or with the person's settings.
 func gitStaysLocal(t *testing.T) {
+	t.Helper()
 	t.Setenv("LC_ALL", "C")
 	dir := t.TempDir()
 	git := func(args ...string) (string, error) {
@@ -88,15 +92,33 @@ func gitStaysLocal(t *testing.T) {
 	}
 }
 
-// The caller here has settings of every kind that Git reads.
+// ghIsAStandIn looks only: running the installed gh would ask for the person's sign-in.
+func ghIsAStandIn(t *testing.T) {
+	t.Helper()
+	gh, err := exec.LookPath("gh")
+	if err != nil || !strings.HasPrefix(filepath.Base(filepath.Dir(gh)), "agenttest") {
+		t.Errorf("gh is %q (%v), not the stand-in", gh, err)
+	}
+}
+
+// The caller here has settings of every kind that Git reads. Only 1 asks for the live
+// tests, which need the installed programs, and no Git of the person either.
 func TestGitInATestStaysLocal(t *testing.T) {
+	for live, mode := range map[string]string{"": "ordinary", "0": "ordinary", "false": "ordinary", "1": "live"} {
+		t.Run(mode+" with "+liveEnv+"="+live, func(t *testing.T) { childWithThePersonsSettings(t, live, mode) })
+	}
+}
+
+func childWithThePersonsSettings(t *testing.T, live, mode string) {
+	t.Helper()
 	settings := filepath.Join(t.TempDir(), "gitconfig")
 	if err := os.WriteFile(settings, []byte("[credential]\n\thelper = person\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestChild$", "-test.count=1")
-	cmd.Env = append(os.Environ(), childEnv+"=git", liveEnv+"=", "GIT_ALLOW_PROTOCOL=file:https", "GIT_TERMINAL_PROMPT=1",
+	cmd.Env = append(os.Environ(), childEnv+"="+mode, liveEnv+"="+live, "GIT_ALLOW_PROTOCOL=file:https", "GIT_TERMINAL_PROMPT=1",
 		"GIT_CONFIG_GLOBAL="+settings, "GIT_CONFIG_SYSTEM="+settings, "GIT_CONFIG_NOSYSTEM=0",
+		"GIT_CONFIG="+settings,
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0="+personsHelper, "GIT_CONFIG_VALUE_0=counted",
 		"GIT_CONFIG_PARAMETERS='"+personsHelper+"=parameter'")
 	if out, err := cmd.CombinedOutput(); err != nil {

@@ -46,7 +46,7 @@ func GitSettings() []string {
 // keepGitLocal gives this process GitSettings and takes out the settings that a caller
 // passes in variables.
 func keepGitLocal() error {
-	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
+	for _, name := range []string{"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
 		if err := os.Unsetenv(name); err != nil {
 			return err
 		}
@@ -60,7 +60,8 @@ func keepGitLocal() error {
 	return nil
 }
 
-// liveEnv asks for the tests that run real programs; they are left alone.
+// liveEnv asks, with 1 and nothing else, for the tests that run real programs. They get
+// the installed programs. None of them needs Git, so its settings are the same there.
 const liveEnv = "HERDSMAN_HC_LIVE"
 
 // Main runs a package's tests with a stand-in for each agent program first on
@@ -74,11 +75,11 @@ func Main(m *testing.M) int {
 	if err := os.Unsetenv(secrets.RefsVariable); err != nil {
 		return failed(err)
 	}
-	if os.Getenv(liveEnv) != "" {
-		return m.Run()
-	}
 	if err := keepGitLocal(); err != nil {
 		return failed(err)
+	}
+	if os.Getenv(liveEnv) == "1" {
+		return m.Run()
 	}
 	dir, err := os.MkdirTemp("", "agenttest")
 	if err != nil {
