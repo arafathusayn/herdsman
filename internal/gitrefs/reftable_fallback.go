@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/gitrun"
@@ -48,7 +50,66 @@ func (r *Reader) forkHeads(ctx context.Context) ([]Head, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseWorktreeList(out)
+	heads, err := parseWorktreeList(out)
+	if err != nil {
+		return nil, err
+	}
+	return r.resolveListed(heads)
+}
+
+// resolveListed makes the paths of a list absolute. A newer git does it itself;
+// an older one prints a relative gitdir as it is written.
+func (r *Reader) resolveListed(heads []Head) ([]Head, error) {
+	resolved := false
+	for i := range heads {
+		if filepath.IsAbs(heads[i].Path) {
+			continue
+		}
+		path, err := r.entryPath(heads[i].Path)
+		if err != nil {
+			return nil, err
+		}
+		heads[i].Path, resolved = path, true
+	}
+	if resolved {
+		// git sorted the text it printed. The first is the main one.
+		slices.SortStableFunc(heads[1:], func(a, b Head) int { return strings.Compare(a.Path, b.Path) })
+	}
+	return heads, nil
+}
+
+// entryPath finds where a relative path of the list leads. It counts from the
+// folder of its entry under worktrees, which the list does not name, so the
+// entries that hold the same text have to agree on one place.
+func (r *Reader) entryPath(listed string) (string, error) {
+	root := filepath.Join(r.commonDir, "worktrees")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", fmt.Errorf("gitrefs: git lists a worktree at the relative path %q: %w", listed, err)
+	}
+	found := ""
+	for _, entry := range entries {
+		gitDir := filepath.Join(root, entry.Name())
+		data, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+		if err != nil || gitdirTree(data) != listed {
+			continue
+		}
+		path := filepath.Join(gitDir, listed)
+		if found != "" && found != path {
+			return "", fmt.Errorf("gitrefs: git lists a worktree at the relative path %q, which can be %s or %s", listed, found, path)
+		}
+		found = path
+	}
+	if found == "" {
+		return "", fmt.Errorf("gitrefs: git lists a worktree at the relative path %q, and no entry in %s has it", listed, root)
+	}
+	return found, nil
+}
+
+// gitdirTree is the worktree that the text of a gitdir file names, as git reads
+// it: trim the right end only, and take /.git off the text as written.
+func gitdirTree(data []byte) string {
+	return strings.TrimSuffix(strings.TrimRight(string(data), gitSpace), "/.git")
 }
 
 func parseForEachRef(out string) ([]Ref, error) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -22,7 +23,12 @@ type ensureCase struct {
 	f         *fakeSupervisor
 	s         *Supervisor
 	announced []Ensured
+	did       *EnsureOutcome
+	said      string // the outcome in words
 }
+
+// didNothing is what a command says that ends without a trace.
+const didNothing = "this command installed and started nothing"
 
 func newEnsureCase(t *testing.T, goos string) *ensureCase {
 	t.Helper()
@@ -32,7 +38,29 @@ func newEnsureCase(t *testing.T, goos string) *ensureCase {
 }
 
 func (c *ensureCase) ensure() error {
-	return c.s.Ensure(context.Background(), func(what Ensured) { c.announced = append(c.announced, what) })
+	return c.ensureWith(context.Background(), func(Ensured) {})
+}
+
+// ensureWith is ensure, and meanwhile happens while the person is told.
+func (c *ensureCase) ensureWith(ctx context.Context, meanwhile func(Ensured)) error {
+	did, err := c.s.Ensure(ctx, func(what Ensured) {
+		c.announced = append(c.announced, what)
+		meanwhile(what)
+	})
+	c.did, c.said = did, strings.Join(did.Words(err), "\n")
+	return err
+}
+
+// wantDid compares the facts. The words have to be about this service file.
+func (c *ensureCase) wantDid(want EnsureOutcome, words string) {
+	c.t.Helper()
+	want.File = c.s.UnitPath()
+	if !reflect.DeepEqual(*c.did, want) {
+		c.t.Errorf("the outcome is\n%+v, want\n%+v", *c.did, want)
+	}
+	if words = strings.ReplaceAll(words, "FILE", want.File); c.said != words {
+		c.t.Errorf("it says\n%q, want\n%q", c.said, words)
+	}
 }
 
 // stopped installs the service and stops it.
@@ -107,7 +135,7 @@ func onBoth(t *testing.T, test func(*testing.T, *ensureCase)) {
 	}
 }
 
-func writeUnit(t *testing.T, s *Supervisor, text string) {
+func writeUnit(t testing.TB, s *Supervisor, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755); err != nil {
 		t.Fatal(err)
@@ -139,6 +167,7 @@ func TestEnsureInstalls(t *testing.T) {
 					t.Fatalf("%v (calls %v)", err, c.f.calls)
 				}
 				c.wantAnnounced(Installs)
+				c.wantDid(EnsureOutcome{Announced: Installs, Made: true, Enabled: FactYes, Started: FactYes}, "")
 				c.neverStopped()
 				if want, _ := c.s.UnitText(); c.unit() != want {
 					t.Errorf("the service file:\n%s", c.unit())
@@ -175,6 +204,7 @@ func TestEnsureStarts(t *testing.T) {
 			t.Fatalf("%v (calls %v)", err, c.f.calls)
 		}
 		c.wantAnnounced(Starts)
+		c.wantDid(EnsureOutcome{Announced: Starts, Enabled: FactYes, Started: FactYes}, "")
 		c.neverStopped()
 		if c.unit() != before {
 			t.Errorf("the service file is another one:\n%s", c.unit())
@@ -282,7 +312,7 @@ func TestEnsureAsksSystemdForOtherFiles(t *testing.T) {
 					}
 					return answer, nil
 				}
-				if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "nothing was started") {
+				if err := c.ensure(); err == nil || c.said != didNothing {
 					t.Errorf("got %v", err)
 				}
 				if exists(c.s.UnitPath()) != installed {
@@ -437,6 +467,7 @@ func TestEnsureTwiceAtTheSameTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.wantAnnounced(Installs) // It says so first, and only then sees the other one.
+		c.wantDid(EnsureOutcome{Announced: Installs, Another: true}, "somebody else started the daemon meanwhile, so "+didNothing)
 		c.f.calls = c.f.calls[calls:]
 		c.onlyLooked()
 		after, err := os.Lstat(c.s.UnitPath())
@@ -452,7 +483,7 @@ func TestEnsureTwiceAtTheSameTime(t *testing.T) {
 func TestEnsureLeavesAFileThatAppears(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		before(t, func() { writeUnit(t, c.s, "my own") })
-		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "was left alone") || !strings.Contains(err.Error(), "This command installed nothing") {
+		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "was left alone") || c.said != didNothing {
 			t.Errorf("got %v", err)
 		}
 		if c.unit() != "my own" || len(c.staged()) != 0 {
@@ -484,22 +515,33 @@ func TestEnsureWhenTheManagerSaysNo(t *testing.T) {
 					t.Errorf("got %v", err)
 				}
 				c.wantAnnounced(Installs)
+				// launchd is asked twice, and only the second answer was no. systemd is asked once.
+				want, does := EnsureOutcome{Announced: Installs, Made: true, Enabled: FactUnknown, Started: FactUnknown}, "may have enabled and started the service"
+				if c.s.goos() == "darwin" {
+					want.Enabled, does = FactYes, "enabled the service, and may have started it"
+				}
+				words := "this command made the service file FILE, which stays. It " + does
+				if !faster {
+					words += ". Look at it with: herdsman daemon status"
+				}
+				c.wantDid(want, words)
 			})
 		})
 	}
 }
 
-// A daemon that does not answer in time stays installed, and the message says so.
+// A daemon that does not answer in time stays installed, and the outcome says so.
 func TestEnsureWithALateHello(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		c.s.Run = func(string, ...string) error { return nil }
 		c.slowClock(nil)
-		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "no hello") || !strings.Contains(err.Error(), "stays installed") {
+		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "no hello") {
 			t.Errorf("got %v", err)
 		}
 		if !c.s.Installed() {
 			t.Error("the service file is gone")
 		}
+		c.wantDid(EnsureOutcome{Announced: Installs, Made: true, Enabled: FactYes, Started: FactYes}, "this command made the service file FILE, which stays. It enabled and started the service")
 	})
 }
 
@@ -507,7 +549,7 @@ func TestEnsureStopsWhenItIsCancelled(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") }); !errors.Is(err, context.Canceled) {
+		if _, err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") }); !errors.Is(err, context.Canceled) {
 			t.Errorf("cancelled before: %v", err)
 		}
 		if exists(c.s.UnitPath()) || len(c.f.calls) != 0 {
@@ -524,7 +566,7 @@ func TestEnsureStopsWhenItIsCancelled(t *testing.T) {
 			}
 			return out, err
 		}
-		if err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") }); !errors.Is(err, context.Canceled) {
+		if _, err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") }); !errors.Is(err, context.Canceled) {
 			t.Errorf("cancelled before the file: %v", err)
 		}
 		if exists(c.s.UnitPath()) {
@@ -538,7 +580,7 @@ func TestEnsureStopsWhenItIsCancelled(t *testing.T) {
 		c.s.Run = func(string, ...string) error { return nil }
 		slept := 0
 		c.s.Sleep = func(time.Duration) { slept++; cancel() }
-		if err := c.s.Ensure(ctx, func(Ensured) {}); !errors.Is(err, context.Canceled) || slept != 1 {
+		if _, err := c.s.Ensure(ctx, func(Ensured) {}); !errors.Is(err, context.Canceled) || slept != 1 {
 			t.Errorf("cancelled while it waits: %v after %d", err, slept)
 		}
 	})
@@ -566,7 +608,7 @@ func TestEnsureCancelsAManagerThatHangs(t *testing.T) {
 			cancel()
 		}()
 		start := time.Now()
-		err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") })
+		_, err := c.s.Ensure(ctx, func(Ensured) { t.Error("announced") })
 		if !errors.Is(err, context.Canceled) || time.Since(start) > 40*time.Second {
 			t.Errorf("%v after %v", err, time.Since(start))
 		}
@@ -655,7 +697,7 @@ func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
 					k.make(t, path)
 					had, _ := os.ReadFile(path)
 					err := c.ensure()
-					if err == nil || !strings.Contains(err.Error(), "nothing was started") || !strings.Contains(err.Error(), k.says) || !strings.Contains(err.Error(), path) && k.says != newer {
+					if err == nil || c.said != didNothing || !strings.Contains(err.Error(), k.says) || !strings.Contains(err.Error(), path) && k.says != newer {
 						t.Errorf("got %v", err)
 					}
 					if k.says != newer && err != nil && !strings.Contains(err.Error(), explicit) {
@@ -729,17 +771,14 @@ func TestEnsureLooksAgainAfterItSaysSo(t *testing.T) {
 							want = c.unit()
 						}
 					}
-					err := c.s.Ensure(context.Background(), func(what Ensured) {
-						c.announced = append(c.announced, what)
-						k.happens(t, c)
-					})
+					err := c.ensureWith(context.Background(), func(Ensured) { k.happens(t, c) })
 					switch {
 					case k.says == "" && err != nil:
 						t.Error(err)
 					case k.says != "" && (err == nil || !strings.Contains(err.Error(), k.says)):
 						t.Errorf("got %v", err)
-					case k.says != "" && strings.Contains(err.Error(), "This command installed nothing") == installed:
-						t.Errorf("what it says about itself: %v", err)
+					case k.says != "" && c.said != didNothing || k.says == "" && c.said != "somebody else started the daemon meanwhile, so "+didNothing:
+						t.Errorf("what it says about itself: %q", c.said)
 					case err != nil && strings.Contains(err.Error(), "uninstall"):
 						t.Errorf("it would take away what somebody else did: %v", err)
 					}
@@ -761,12 +800,12 @@ func TestEnsureLooksAgainAfterItSaysSo(t *testing.T) {
 func TestEnsureDoesNotBringBackARemovedService(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		c.stopped()
-		err := c.s.Ensure(context.Background(), func(Ensured) {
+		err := c.ensureWith(context.Background(), func(Ensured) {
 			if err := os.Remove(c.s.UnitPath()); err != nil {
 				t.Fatal(err)
 			}
 		})
-		if err == nil || !strings.Contains(err.Error(), "was removed") || exists(c.s.UnitPath()) {
+		if err == nil || c.said != didNothing || !strings.Contains(err.Error(), "was removed") || exists(c.s.UnitPath()) {
 			t.Errorf("got %v", err)
 		}
 		c.onlyLooked()
@@ -794,8 +833,8 @@ func TestEnsureMakesNoFileWithoutTime(t *testing.T) {
 					}
 					return out, err
 				}
-				err := c.s.Ensure(ctx, func(Ensured) { told = true })
-				if stopped && !errors.Is(err, context.Canceled) || !stopped && (err == nil || !strings.Contains(err.Error(), "within 3s") || !strings.Contains(err.Error(), "This command installed nothing")) {
+				err := c.ensureWith(ctx, func(Ensured) { told = true })
+				if stopped && !errors.Is(err, context.Canceled) || !stopped && (err == nil || !strings.Contains(err.Error(), "within 3s")) || c.said != didNothing {
 					t.Errorf("got %v", err)
 				}
 				if exists(c.s.UnitPath()) || len(c.staged()) != 0 {
@@ -817,9 +856,10 @@ func TestEnsureSaysThatTheFileStaysAfterAFailedSync(t *testing.T) {
 			return oldLink(from, to)
 		}
 		err := c.ensure()
-		if err == nil || !strings.Contains(err.Error(), "the disk is gone") || !strings.Contains(err.Error(), "This command made the service file "+c.s.UnitPath()) || strings.Contains(err.Error(), "installed nothing") {
+		if err == nil || !strings.Contains(err.Error(), "the disk is gone") {
 			t.Errorf("got %v", err)
 		}
+		c.wantDid(EnsureOutcome{Announced: Installs, Made: true}, "this command made the service file FILE, which stays. It did not enable or start the service")
 		if want, _ := c.s.UnitText(); c.unit() != want || len(c.staged()) != 0 {
 			t.Errorf("the service file:\n%s", c.unit())
 		}
@@ -879,8 +919,13 @@ func TestEnsureChecksWhatSystemdHasLoaded(t *testing.T) {
 					return kept.String(), err
 				}
 				err := c.ensure()
-				if err == nil || !strings.Contains(err.Error(), "did not enable or start it") || strings.Contains(err.Error(), "This command made the service file") == installed {
+				if err == nil || k.value != "" && !strings.Contains(err.Error(), "systemctl --user cat herdsman-daemon.service. To start it with these settings: herdsman daemon start") {
 					t.Errorf("got %v", err)
+				}
+				if installed {
+					c.wantDid(EnsureOutcome{Announced: Starts}, didNothing)
+				} else {
+					c.wantDid(EnsureOutcome{Announced: Installs, Made: true}, "this command made the service file FILE, which stays. It did not enable or start the service")
 				}
 				want, _ := c.s.UnitText()
 				if k.text != "" {
@@ -922,7 +967,7 @@ func TestEnsureStartsNothingWithHalfOfTheData(t *testing.T) {
 					if err := os.Chmod(path, 0o644); err != nil {
 						t.Fatal(err)
 					}
-					if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "nothing was started") || !strings.Contains(err.Error(), path) {
+					if err := c.ensure(); err == nil || c.said != didNothing || !strings.Contains(err.Error(), path) {
 						t.Errorf("got %v", err)
 					}
 					if has, err := os.ReadFile(path); err != nil || string(has) != text || file != "routes.json" && exists(filepath.Join(dir, "account.db")) {
@@ -1021,7 +1066,7 @@ func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
 			t.Errorf("stale %v: it says %q", stale, said)
 		}
 	}
-	says(nil, "herdsman daemon uninstall", false)
+	says(nil, "if this command installs it, undo that with: herdsman daemon uninstall", false)
 	if said, err := c.ensureRunning(nil); err != nil || said != "" {
 		t.Errorf("a daemon that runs: %q, %v", said, err)
 	}
@@ -1029,5 +1074,5 @@ func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	newVersion(t, h)
-	says(map[string]string{"HERDSMAN_PRIVATE_HOME": h.ph + "/"}, "herdsman daemon stop", true)
+	says(map[string]string{"HERDSMAN_PRIVATE_HOME": h.ph + "/"}, "if this command starts it, stop it again with: herdsman daemon stop", true)
 }

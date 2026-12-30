@@ -844,6 +844,41 @@ func TestLsofExitOneWithNothingOnStderrIsNoMatch(t *testing.T) {
 	}
 }
 
+// Without lsof herdsman cannot tell what is in use. The person reads once what to
+// install and that nothing is deleted; a caller still finds the cause.
+func TestMissingLsofSaysWhatToInstall(t *testing.T) {
+	missing := &exec.Error{Name: "lsof", Err: exec.ErrNotFound}
+	reads := map[string]func(*Reader) error{
+		"read":   func(r *Reader) error { _, err := r.Read(context.Background(), Snapshot{}); return err },
+		"survey": func(r *Reader) error { _, err := r.Survey(context.Background(), Snapshot{}); return err },
+	}
+	for name, read := range reads {
+		h := validHost()
+		for _, key := range []string{lsofCwdLin, lsofListen, lsofEstab} {
+			h.replies[key] = fails(missing)
+		}
+		err := read(hostReader(h, "linux"))
+		if err == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		for _, want := range []string{"install the package lsof", "nothing is deleted"} {
+			if strings.Count(err.Error(), want) != 1 {
+				t.Errorf("%s: want %q once in: %v", name, want, err)
+			}
+		}
+		var cause *exec.Error
+		if !errors.Is(err, exec.ErrNotFound) || !errors.As(err, &cause) || cause.Name != "lsof" {
+			t.Errorf("%s: the cause is lost: %v", name, err)
+		}
+	}
+	// Another failure is not a missing program.
+	h := validHost()
+	h.replies[lsofListen] = fails(exitError(t, 1, "lsof: broken"))
+	if _, err := hostReader(h, "linux").Read(context.Background(), Snapshot{}); err == nil || strings.Contains(err.Error(), "install") {
+		t.Errorf("a broken lsof: %v", err)
+	}
+}
+
 func TestContainerEngines(t *testing.T) {
 	h := validHost()
 	h.replies["docker --version"] = fails(exec.ErrNotFound)

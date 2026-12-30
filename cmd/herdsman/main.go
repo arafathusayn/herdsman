@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon"
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/doctor"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/secrets"
@@ -135,6 +136,7 @@ type exitError struct {
 func (e *exitError) Error() string { return e.msg }
 
 func main() {
+	store.BuildVersion = daemonVersion() // Goes into each database that this program makes or converts.
 	err := run(os.Args[1:], os.Stdout, os.Stderr)
 	if e, ok := errors.AsType[*exitError](err); ok {
 		if e.msg != "" {

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/gitrun"
 )
 
 // shimGit puts a git on PATH that logs each call and runs the real one, and
@@ -643,5 +645,70 @@ func TestUnreadableHeadTargetFallsBack(t *testing.T) {
 	}
 	if reader.FallbackReason() == "" {
 		t.Fatal("expected a fallback")
+	}
+}
+
+// An older git lists a relative gitdir as it is written. It counts from the
+// entry's own folder under worktrees; a path that no entry proves is refused.
+func TestRelativeWorktreePathOfAnOlderGit(t *testing.T) {
+	const up = "../../../../"
+	for name, c := range map[string]struct {
+		entries map[string]string // the gitdir file of each entry
+		listed  []string          // what git prints, in its order
+		want    []string          // from the folder of the repository; nil is a refusal
+	}{
+		"relative":                {map[string]string{"one": up + "one/.git\n"}, []string{up + "one"}, []string{"one"}},
+		"sorted again":            {map[string]string{"one": up + "z/.git\n", "two": "/a/.git\n"}, []string{up + "z", "/a"}, []string{"/a", "z"}},
+		"from its own entry":      {map[string]string{"one": "/a/.git\n", "two": "tree/.git\n"}, []string{"/a", "tree"}, []string{"/a", "repo/.git/worktrees/two/tree"}},
+		"two entries, one place":  {map[string]string{"one": up + "x/.git\n", "two": up + "x/.git\n"}, []string{up + "x", up + "x"}, []string{"x", "x"}},
+		"two entries, two places": {map[string]string{"one": "tree/.git\n", "two": "tree/.git\n"}, []string{"tree", "tree"}, nil},
+		"no entry has it":         {map[string]string{"one": "/a/.git\n"}, []string{up + "gone"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := newRepo(t, "sha1")
+			root := filepath.Dir(dir)
+			if filepath.Base(dir) != "repo" {
+				t.Fatal(dir)
+			}
+			for entry, text := range c.entries {
+				writeFile(t, filepath.Join(dir, ".git/worktrees", entry, "gitdir"), text)
+			}
+			oid := strings.Repeat("a", 40)
+			out := "worktree " + dir + "\x00HEAD " + oid + "\x00detached\x00\x00"
+			for _, path := range c.listed {
+				out += "worktree " + path + "\x00HEAD " + oid + "\x00detached\x00\x00"
+			}
+			old := filepath.Join(root, "old")
+			writeFile(t, old+".out", out)
+			if err := os.WriteFile(old, []byte("#!/bin/sh\nexec cat '"+old+".out'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			reader := openRepo(t, dir)
+			reader.SetRunner(&gitrun.Runner{Git: old})
+			heads, err := reader.forkHeads(context.Background())
+			if c.want == nil {
+				if err == nil || !strings.Contains(err.Error(), c.listed[0]) {
+					t.Fatalf("want a refusal that names the path, got %+v, %v", heads, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := []string{}
+			for _, head := range heads[1:] {
+				got = append(got, head.Path)
+			}
+			want := []string{}
+			for _, path := range c.want {
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(root, path)
+				}
+				want = append(want, path)
+			}
+			if heads[0].Path != dir || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %q, %q\nwant %q", heads[0].Path, got, want)
+			}
+		})
 	}
 }

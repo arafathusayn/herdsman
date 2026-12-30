@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // fakeOps answers as the daemon would and records what it was asked.
@@ -54,6 +57,30 @@ func withFakeImport(t *testing.T, fail error) *[2]string {
 	}
 	t.Cleanup(func() { importCall = saved })
 	return got
+}
+
+// Without a daemon the advice is to start it, which would convert what somebody wants to
+// save before an upgrade. So the export says that too, and only then.
+func TestAnExportWithoutADaemonWarnsOfTheConversion(t *testing.T) {
+	const warning = "can convert the data of an earlier herdsman for good"
+	for name, k := range map[string]struct {
+		err   error
+		warns bool
+	}{
+		"no daemon":     {&rpc.NotRunningError{Socket: "/srv/daemon.sock", Err: os.ErrNotExist}, true},
+		"another error": {errors.New("the disk is full"), false},
+	} {
+		withFakeOps(t, k.err)
+		var out, errs bytes.Buffer
+		code := runExport([]string{"/srv/export"}, nil, &out, &errs)
+		if code != 1 || strings.Contains(errs.String(), k.err.Error()) == k.warns || strings.Contains(errs.String(), warning) != k.warns || strings.Contains(errs.String(), "/srv/daemon.sock") != k.warns {
+			t.Errorf("%s: %d, %q", name, code, errs.String())
+		}
+		// Whoever does the first thing that it says must not lose the way back.
+		if k.warns && strings.Index(errs.String(), "export with it") > strings.Index(errs.String(), "herdsman daemon start") {
+			t.Errorf("%s: it says to start the daemon first: %q", name, errs.String())
+		}
+	}
 }
 
 func TestUndoVerb(t *testing.T) {

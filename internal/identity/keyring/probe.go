@@ -24,7 +24,7 @@ const secretsName = "org.freedesktop.secrets"
 // question; the end of ctx takes that away.
 func (s Store) Probe(ctx context.Context) error {
 	if s.OS == "darwin" {
-		_, _, code, err := s.Run(ctx, "", security, "show-keychain-info")
+		_, _, code, err := s.Run(ctx, "", Security, "show-keychain-info")
 		switch {
 		case ctx.Err() != nil || err == nil && code != 0:
 			return ErrLocked // It waits for the password, or may not ask for it.

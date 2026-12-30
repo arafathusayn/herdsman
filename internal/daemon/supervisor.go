@@ -102,6 +102,9 @@ type Supervisor struct {
 	// Wait bounds each lifecycle command as a whole: its manager calls
 	// and its wait for hello or for the lock (default 10 s, on macOS 30 s).
 	Wait time.Duration
+	// UnitRoots are the folders of systemd's units for every user (nil: the
+	// system's).
+	UnitRoots []string
 
 	end time.Time       // the running command's deadline
 	ctx context.Context // the running command's; nil: it cannot be cancelled
@@ -426,7 +429,7 @@ func (s *Supervisor) Install() (string, error) {
 			return "", err
 		}
 	}
-	if err := s.start(); err != nil {
+	if _, err := s.start(); err != nil {
 		return "", err
 	}
 	if loaded && s.goos() != "darwin" {
@@ -454,33 +457,47 @@ func (s *Supervisor) makeLogFolder() error {
 // running.
 func (s *Supervisor) Start() error {
 	s.begin()
-	return s.start()
+	_, err := s.start()
+	return err
 }
 
 // errNotInstalled is what start says when there is no service to start. The
 // manager's own error, such as "Input/output error", says nothing about it.
 var errNotInstalled = errors.New("the daemon is not installed; install and start it with: herdsman daemon install")
 
-func (s *Supervisor) start() error {
+// orders are what the service manager was asked for, and what is known about each.
+type orders struct{ enabled, started Fact }
+
+// order is run, and what is known afterwards about what it asked for. A manager that fails or
+// is cut off can have done it all the same.
+func (s *Supervisor) order(name string, args ...string) (Fact, error) {
+	if err := s.context().Err(); err != nil {
+		return FactNo, err
+	}
+	if err := s.run(name, args...); err != nil {
+		return FactUnknown, err
+	}
+	return FactYes, nil
+}
+
+func (s *Supervisor) start() (did orders, err error) {
 	if s.goos() == "darwin" {
 		// The state first: a failed query changes nothing.
 		loaded, _, err := s.managed()
 		if err != nil {
-			return err
+			return did, err
 		}
 		if !loaded && !s.Installed() {
-			return errNotInstalled
+			return did, errNotInstalled
 		}
-		if err := s.run("launchctl", "enable", s.service()); err != nil {
-			return err
+		if did.enabled, err = s.order("launchctl", "enable", s.service()); err != nil || loaded {
+			return did, err
 		}
-		if loaded {
-			return nil
-		}
-		return s.run("launchctl", "bootstrap", s.domain(), s.UnitPath())
+		did.started, err = s.order("launchctl", "bootstrap", s.domain(), s.UnitPath())
+		return did, err
 	}
 	if err := s.reload(); err != nil {
-		return err
+		return did, err
 	}
 	return s.enableNow()
 }
@@ -494,14 +511,14 @@ func (s *Supervisor) reload() error {
 	return err
 }
 
-// enableNow enables and starts the unit that systemd has loaded.
-func (s *Supervisor) enableNow() error {
-	err := s.run("systemctl", "--user", "enable", "--now", systemdUnit)
+// enableNow enables and starts the unit that systemd has loaded, with one order.
+func (s *Supervisor) enableNow() (orders, error) {
+	both, err := s.order("systemctl", "--user", "enable", "--now", systemdUnit)
 	// systemd also reads units from folders that Installed does not know.
 	if err != nil && !s.Installed() {
-		return fmt.Errorf("%w (%v)", errNotInstalled, err)
+		err = fmt.Errorf("%w (%v)", errNotInstalled, err)
 	}
-	return err
+	return orders{enabled: both, started: both}, err
 }
 
 // Stop stops the daemon so it stays stopped: the supervisor's automatic

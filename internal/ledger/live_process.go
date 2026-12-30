@@ -198,6 +198,12 @@ func (r *Reader) readSockets(ctx context.Context, into *Snapshot) error {
 		into.Connections, errs[2] = ParseLsofConnections(raw)
 	})
 	group.Wait()
+	for _, err := range errs {
+		// All three fail alike without the program, so the person reads it once.
+		if errors.Is(err, exec.ErrNotFound) {
+			return fmt.Errorf("ledger: install the package lsof and try again; nothing is deleted without it, because herdsman cannot see what is in use: %w", err)
+		}
+	}
 	return errors.Join(errs[:]...)
 }
 

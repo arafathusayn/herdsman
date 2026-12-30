@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/agenttest"
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
@@ -245,6 +246,16 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 	pid := u.pid()
 	if pid <= 1 || asked.Load() == 0 {
 		t.Fatalf("pid %d, and the Cloud was asked %d times:\n%s", pid, asked.Load(), out)
+	}
+	// An older program tells people to install the version that the database names.
+	account, err := store.Open(filepath.Join(u.home, ".herdsman-private", "daemon", "account.db"), store.Reader, store.KindAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer account.Close()
+	var by string
+	if err := account.Query("SELECT v FROM meta WHERE k = 'created_by'", nil, func(r store.Row) error { by = r.Text(0); return nil }); err != nil || by != "1.0.0" {
+		t.Errorf("the database is of herdsman %q, %v", by, err)
 	}
 	if out := login(); strings.Contains(out, "service") || u.pid() != pid {
 		t.Errorf("the second sign-in, with pid %d after %d, says:\n%s", u.pid(), pid, out)

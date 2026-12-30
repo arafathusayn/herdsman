@@ -50,7 +50,17 @@ func writeDurableUnless(unwanted func() error, path string, data []byte, perm os
 	return syncDir(dir)
 }
 
-// writeTemp writes data to a new, synced file in dir. After an error there is none.
+// leftoverError is a write that failed, and whose unfinished file could not be removed.
+type leftoverError struct{ err, left error }
+
+func (e *leftoverError) Error() string {
+	return fmt.Sprintf("%v; its unfinished file was not removed: %v", e.err, e.left)
+}
+
+func (e *leftoverError) Unwrap() error { return e.err }
+
+// writeTemp writes data to a new, synced file in dir. After an error there is none, unless
+// the error is a *leftoverError.
 func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
 	f, err := os.CreateTemp(dir, ".daemon.")
 	if err != nil {
@@ -67,7 +77,9 @@ func writeTemp(dir string, data []byte, perm os.FileMode) (string, error) {
 		werr = cerr
 	}
 	if werr != nil {
-		_ = os.Remove(f.Name())
+		if err := os.Remove(f.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			werr = &leftoverError{err: werr, left: err}
+		}
 		return "", werr
 	}
 	return f.Name(), nil

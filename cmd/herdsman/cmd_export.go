@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 const exportHelp = `usage: herdsman export <destination> [--leave-out <snapshot-id>]... [--json]
@@ -21,8 +23,12 @@ task's own clone, are not in it: they stay in the project's repository. The
 export names each and where it is on standard error, in its export.json and with
 --json. Copy them yourself before you delete the project: work that was never
 pushed can be only there. An undo from the export says what to fetch. A daemon
-from before 1.0.0 cannot name them: the export then warns, and --json has
+from before 0.8.0 cannot name them: the export then warns, and --json has
 "repositories_checked": false.
+
+The daemon has to run. Its start can convert the data of an earlier herdsman for
+good. To be able to go back to that version, export with it before you replace
+the program.
 
 A snapshot whose folder is missing stops the export, which names all of them:
 connect the volume that they are on and export again. If they are gone for good,
@@ -39,6 +45,10 @@ exit codes:
 func init() {
 	register(command{name: "export", summary: "Copy the whole account to a new folder.", help: exportHelp, run: runExport})
 }
+
+// exportWithoutADaemon stands in for the plain advice to start the daemon. A start would
+// convert the very data that somebody wants to save before an upgrade.
+const exportWithoutADaemon = "the daemon is not running (socket %s), and only a running daemon can export. Do not start it yet if you replaced the program since it last ran: a start can convert the data of an earlier herdsman for good. To be able to go back, put the earlier version back, start its daemon and export with it. Otherwise start the daemon with: herdsman daemon start"
 
 func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := verbFlags("export", stderr)
@@ -62,6 +72,9 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer closeService()
 	result, err := service.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest, LeaveOut: without})
+	if down, missing := errors.AsType[*rpc.NotRunningError](err); missing {
+		return fail(stderr, fmt.Errorf(exportWithoutADaemon, down.Socket))
+	}
 	if err != nil {
 		return fail(stderr, err)
 	}

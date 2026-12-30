@@ -220,9 +220,13 @@ func (e *MessageEnv) client(route, name string) (*Client, string, error) {
 				kc = SystemKeychain()
 			}
 			if kc != nil {
-				if s, err := kc.Load("herdsman/"+route, name); err == nil {
-					c.Credential = s
+				s, err := kc.Load("herdsman/"+route, name)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					// The daemon refuses what needs the credential, and only
+					// this side knows why it is not there.
+					fmt.Fprintf(e.Stderr, "herdsman message: the credential of %s was not read: %v\n", name, err)
 				}
+				c.Credential = s
 			}
 		}
 	}

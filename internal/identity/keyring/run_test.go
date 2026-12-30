@@ -34,7 +34,7 @@ func TestAToolThatLeavesAChildHoldsNobodyUp(t *testing.T) {
 	files, routines := open(), runtime.NumGoroutine()
 	began := time.Now()
 	for text, want := range map[string]int{"sleep 60 & echo item": 0, "sleep 60 & exit 1": 1, "sleep 60 >/dev/null & exit 44": 44, "sleep 60 2>/dev/null & exit 1": 1} {
-		if _, _, code, err := runWithin(50*time.Millisecond)(t.Context(), "", "sh", "-c", text); !errors.Is(err, errCut) || code != want {
+		if _, _, code, err := runWithin(50*time.Millisecond)(t.Context(), "", "sh", "-c", text); !errors.Is(err, ErrCut) || code != want {
 			t.Errorf("%s: %d, %v", text, code, err)
 		}
 	}
@@ -67,7 +67,7 @@ func TestAnAnswerThatIsCutOffIsNoAnswer(t *testing.T) {
 		"a code that says enough": {"darwin", "sleep 60 & exit 44"},
 	} {
 		s := script(c.os, c.text, 50*time.Millisecond)
-		if got, err := s.Load(t.Context(), "sign-in"); !errors.Is(err, errCut) || got != nil {
+		if got, err := s.Load(t.Context(), "sign-in"); !errors.Is(err, ErrCut) || got != nil {
 			t.Errorf("%s: %q, %v", name, got, err)
 		}
 		if err := s.Probe(t.Context()); err == nil {
@@ -93,7 +93,7 @@ func (c *cutter) run(_ context.Context, stdin, _ string, args ...string) (string
 	case "lookup":
 		c.reads++
 		if c.reads <= c.cutReads {
-			return c.item, "", 0, errCut
+			return c.item, "", 0, ErrCut
 		}
 		return c.item, "", 0, nil
 	case "store":
@@ -103,7 +103,7 @@ func (c *cutter) run(_ context.Context, stdin, _ string, args ...string) (string
 	case "clear":
 		c.item = ""
 	}
-	return "", "", 0, errCut
+	return "", "", 0, ErrCut
 }
 
 func TestAWriteThatIsCutOffIsDone(t *testing.T) {
