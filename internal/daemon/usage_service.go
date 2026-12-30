@@ -13,6 +13,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/doctor"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	"github.com/arafathusayn/herdsman/sdk/config"
@@ -151,7 +152,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 				if state.Person != who {
 					state, sent = send.State{}, false // The senders do not know of the last sign-in yet.
 				}
-				address := addressStatus(at, state, sent, org.Unchecked)
+				address := addressStatus(at, state, sent, org)
 				since, err := store.UsageWaitingSince(c, store.UsageQueue(at))
 				if err != nil {
 					return err
@@ -174,8 +175,8 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 }
 
 // addressStatus says how the reports to an address go. sent is whether there is a state,
-// and unchecked whether they wait for the keychain.
-func addressStatus(at send.Name, state send.State, sent, unchecked bool) *daemonv1.UsageAddressStatus {
+// and org has what is known about the sign-in.
+func addressStatus(at send.Name, state send.State, sent bool, org *daemonv1.UsageOrgStatus) *daemonv1.UsageAddressStatus {
 	out := &daemonv1.UsageAddressStatus{Address: at.Endpoint, Problem: state.Problem, Stopped: state.Stopped}
 	switch state.Fix {
 	case send.FixSignIn:
@@ -186,20 +187,38 @@ func addressStatus(at send.Name, state send.State, sent, unchecked bool) *daemon
 		out.Fix = "address"
 	}
 	switch {
-	case !sent && unchecked:
+	case !sent && org.GetUnchecked():
 		out.Problem = "the sign-in was not compared with the keychain yet"
 		out.Advice = "unlock the keychain if it is locked; herdsman tries again by itself"
 	case state.Problem == "":
-	case state.Fix == send.FixSignIn:
-		out.Advice = "sign in again with: herdsman auth login --org " + at.Org
-	case state.Fix == send.FixAccess:
-		out.Advice = "ask who runs the address to let you report; if it worked before, sign in again with: herdsman auth login --org " + at.Org
+	case state.Fix == send.FixSignIn, state.Fix == send.FixAccess:
+		out.Advice = signInAdvice(state.Fix, org)
 	case state.Fix == send.FixAddress:
 		out.Advice = "look whether usage.orgs." + at.Org + ".endpoints has the right address"
 	default:
 		out.Advice = "nothing to do; herdsman tries again by itself"
 	}
 	return out
+}
+
+// signInAdvice says what to do when an address got no sign-in that it takes. One that has
+// ended needs a new one. One that is still good has time: the next try can go well, and a
+// new sign-in deletes reports.
+func signInAdvice(fix send.Fix, org *daemonv1.UsageOrgStatus) string {
+	again := "sign in again with: herdsman auth login --org " + org.GetOrg()
+	if costs := doctor.SignInCosts(org.GetPersonalWaiting()); costs != "" {
+		again = costs + "; " + again
+	}
+	wait := doctor.TriesAgain + "; after that, look at herdsman usage status --org " + org.GetOrg()
+	switch {
+	case org.GetOtherSettings():
+		return "the sign-in is for another provider, client or domain than the settings have; " + again
+	case org.GetSignIn() == "ended":
+		return again
+	case fix == send.FixSignIn:
+		return wait + ". If there still is no sign-in then: " + again
+	}
+	return wait + ". If the address still refuses you then, first ask who runs it to let you report. Only if that does not help: " + again
 }
 
 // reportsPerPage keeps an answer far below the largest one that is allowed.

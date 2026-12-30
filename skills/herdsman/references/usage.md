@@ -25,6 +25,7 @@ Most often it is one of these two:
   ```
 
 - Nobody is signed in, or the sign-in has ended: `herdsman auth login --org <name>`, with the name from the check.
+- The detail says that herdsman tries again by itself: the user waits for that, about an hour, and then looks again. Do not suggest a new sign-in before. Reason: it deletes the reports about the user's own account that still wait.
 
 An administrator who wants the same setup for others passes that line on. `herdsman auth setup` prints it, and it holds no secret. A user with several organisations runs it once for each.
 

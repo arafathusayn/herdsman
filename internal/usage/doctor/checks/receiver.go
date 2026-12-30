@@ -61,7 +61,8 @@ func (c ReceiverCheck) finding(s Settings, d *daemonv1.UsageServiceStatusRespons
 	case d.GetProblem() != "":
 		return failed(restart, "%s", known(d.GetProblem(), "something is in its way; herdsman usage status shows what"))
 	case d.GetReceiverPort() == 0:
-		return skipped(logIn(s.Orgs[0].Name), "its port opens when somebody is signed in")
+		org := s.Orgs[0].Name
+		return costly(skipped(logIn(org), "its port opens when somebody is signed in"), address{org: org}.signIn(d))
 	case int(d.GetReceiverPort()) != s.Port:
 		return failed(doctor.Again, "the daemon listens on port %d, and the settings have port %d; they may have changed just now", d.GetReceiverPort(), s.Port)
 	}
