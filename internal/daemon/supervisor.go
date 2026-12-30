@@ -325,6 +325,25 @@ func (r running) manual() bool {
 	return r.held && (r.lock.PID == 0 || r.lock.PID != r.pid)
 }
 
+// otherDaemon refuses to install or start the service beside the daemon of l, which the
+// service manager does not run: the service could not take the account lock, and its manager
+// would try again and again. It advises a stop only where Stop can work.
+func (s *Supervisor) otherDaemon(l AccountLock) error {
+	refused := &ErrRunning{Holder: l}
+	switch {
+	case s.cannotAsk(l) == nil || s.checkIdentity(l) == nil:
+	case l.PID == 0:
+		refused.words = fmt.Sprintf("a daemon holds %s, and its record does not say which one; the service is unchanged. See what answers: herdsman daemon status", AccountLockPath(s.Home))
+	default:
+		status := "herdsman daemon status"
+		if l.PrivateHome != "" && l.PrivateHome != s.PrivateHome {
+			status = "herdsman daemon --private-home " + shellWord(l.PrivateHome) + " status"
+		}
+		refused.words = fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s); the service is unchanged. See what it is: %s", l.PID, l.Version, l.Socket, status)
+	}
+	return refused
+}
+
 // waitHello waits for the daemon's hello and returns its version.
 func (s *Supervisor) waitHello() (string, error) {
 	c := NewClient(SocketPath(s.PrivateHome), s.Version)
@@ -402,7 +421,7 @@ func (s *Supervisor) Install() (string, error) {
 	}
 	loaded := found.loaded
 	if found.manual() {
-		return "", &ErrRunning{Holder: found.lock}
+		return "", s.otherDaemon(found.lock)
 	}
 	if found.noManager != nil {
 		return "", found.noManager
@@ -454,10 +473,20 @@ func (s *Supervisor) makeLogFolder() error {
 }
 
 // Start enables and starts the unit; an already loaded unit is left
-// running.
+// running. Like Install, it refuses while a daemon of this account runs
+// outside the supervisor. One that takes the account lock after this look is
+// not seen: the service is enabled then, and its manager tries again until
+// that daemon ends.
 func (s *Supervisor) Start() error {
 	s.begin()
-	_, err := s.start()
+	found, err := s.look()
+	if err != nil {
+		return err
+	}
+	if found.manual() {
+		return s.otherDaemon(found.lock)
+	}
+	_, err = s.start()
 	return err
 }
 
