@@ -124,6 +124,7 @@ func TestAHookCutOffByACrashIsNotReplayed(t *testing.T) {
 	if err != nil || !strings.Contains(refused.Reports[0].Error, "busy") {
 		t.Fatalf("%+v %v", refused, err)
 	}
+	wantWayOut(t, refused.Reports[0].Error, op.ID)
 }
 
 func TestAStopCutOffByACrashFinishesOnRecovery(t *testing.T) {

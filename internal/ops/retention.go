@@ -280,7 +280,13 @@ func finished(op *Operation, err error) (*Operation, error) {
 
 // run journals spec, waiting its turn, and drives it to its end.
 func (r *Recovery) run(ctx context.Context, spec Spec) (*Operation, error) {
-	op, err := r.eng.SubmitWaiting(ctx, spec)
+	return r.runFor(ctx, ctx, spec)
+}
+
+// runFor is run for a caller that can go away: until spec is journaled the
+// caller's end ends the work, and from then on only that of ctx does.
+func (r *Recovery) runFor(caller, ctx context.Context, spec Spec) (*Operation, error) {
+	op, err := r.eng.SubmitWaiting(caller, spec)
 	if err != nil {
 		return nil, err
 	}

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/snapshot"
 )
@@ -250,17 +251,61 @@ func dropEmptyFolder(p string) error {
 	return nil
 }
 
+// ErrRestoredBefore means that an undo without a target would restore a snapshot
+// a second time.
+var ErrRestoredBefore = errors.New("undo: the snapshot was restored before")
+
+// earlierUndo is a finished undo of a snapshot.
+type earlierUndo struct{ op, target string }
+
+// earlierUndos are the finished undos of a snapshot, newest first. One that a
+// person marked as done is not among them: that frees the task, and does not say
+// whether the tree is there.
+func earlierUndos(c store.Conn, id string) ([]earlierUndo, error) {
+	var out []earlierUndo
+	err := c.Query(`SELECT o.id, s.spec FROM operations o JOIN operation_steps s ON s.op_id = o.id
+		WHERE o.kind = ? AND o.state = 'done' AND s.effect = ? AND s.detail <> ? ORDER BY o.id DESC`, []any{KindUndo, effectUndo, resolvedByPerson}, func(row store.Row) error {
+		var spec undoSpec
+		if json.Unmarshal([]byte(row.Text(1)), &spec) == nil && spec.Snapshot == id {
+			out = append(out, earlierUndo{op: row.Text(0), target: spec.Target})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// refuseRepeat refuses to restore a snapshot again for somebody who did not say
+// where to. An earlier copy at another path is no reason while the original one
+// is free, because the original is not back then.
+func refuseRepeat(c store.Conn, id, target, original string) error {
+	earlier, err := earlierUndos(c, id)
+	if err != nil || len(earlier) == 0 {
+		return err
+	}
+	const again = "if that is gone, or for another copy, name the place: herdsman undo %s --to <new path>"
+	at := slices.IndexFunc(earlier, func(u earlierUndo) bool { return gitrefs.SamePlace(u.target, original) })
+	if at >= 0 {
+		return fmt.Errorf("%w: operation %s put %s back at %s; "+again, ErrRestoredBefore, earlier[at].op, id, earlier[at].target, id)
+	}
+	if target == original {
+		return nil
+	}
+	return fmt.Errorf("%w: operation %s put a copy of %s at %s, and the original path %s is taken; "+again, ErrRestoredBefore, earlier[0].op, id, earlier[0].target, original, id)
+}
+
+// refuseTaken refuses a target that holds something.
+func refuseTaken(target, id string) error {
+	free, err := pathFree(target)
+	if err == nil && !free {
+		err = fmt.Errorf("%w: %s holds other files and the snapshot %s would replace them", snapshot.ErrTargetOccupied, target, id)
+	}
+	return err
+}
+
 func chooseTarget(q UndoRequest, id, original string) (string, bool, error) {
 	if q.Target != "" {
 		if !filepath.IsAbs(q.Target) {
 			return "", false, fmt.Errorf("undo: target %q must be absolute", q.Target)
-		}
-		free, err := pathFree(q.Target)
-		if err != nil {
-			return "", false, err
-		}
-		if !free {
-			return "", false, fmt.Errorf("%w: %s holds other files and the snapshot %s would replace them", snapshot.ErrTargetOccupied, q.Target, id)
 		}
 		return q.Target, q.Target == original, nil
 	}
@@ -277,6 +322,12 @@ func chooseTarget(q UndoRequest, id, original string) (string, bool, error) {
 // Undo restores a snapshot. Everything that can refuse is checked here, before
 // the operation is journaled, so a refusal changes nothing.
 func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error) {
+	return r.UndoFor(ctx, ctx, q)
+}
+
+// UndoFor is Undo for a caller that can go away. Until the undo is journaled the
+// caller's end ends it. From then on only the end of ctx does.
+func (r *Recovery) UndoFor(caller, ctx context.Context, q UndoRequest) (*UndoResult, error) {
 	rec, err := r.snapshotByID(q.Snapshot)
 	if err != nil {
 		return nil, err
@@ -287,7 +338,7 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 		return nil, fmt.Errorf("%w: %s of task %s was at %s. Either it is on a volume that is not connected: connect it and try again. Or it is lost: somebody deleted or moved it, or it went with its task, because up to 0.7.0-rc.4 a task that is a clone kept its snapshots inside the clone",
 			ErrSnapshotMissing, rec.ID, rec.Task, rec.Dir)
 	}
-	m, err := snapshot.Verify(ctx, rec.Dir)
+	m, err := snapshot.Verify(caller, rec.Dir)
 	if err == nil {
 		err = m.CheckOp(rec.Dir, rec.ID)
 	}
@@ -305,11 +356,24 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 	if err != nil {
 		return nil, err
 	}
+	admit := func(c store.Conn) error {
+		if q.Target == "" {
+			if err := refuseRepeat(c, rec.ID, target, m.Worktree); err != nil {
+				return err
+			}
+		}
+		return refuseTaken(target, rec.ID)
+	}
+	// This look answers at once. The one that decides is made with the locks,
+	// because another undo can end while this one waits for them.
+	if err := r.eng.Read(admit); err != nil {
+		return nil, err
+	}
 	if err := r.refuseStore(rec, target); err != nil {
 		return nil, err
 	}
-	if linksWorktree(ctx, rec, m) {
-		if _, err := replaceable(ctx, rec, m, "", "", target); err != nil {
+	if linksWorktree(caller, rec, m) {
+		if _, err := replaceable(caller, rec, m, "", "", target); err != nil {
 			return nil, err
 		}
 	}
@@ -317,7 +381,7 @@ func (r *Recovery) Undo(ctx context.Context, q UndoRequest) (*UndoResult, error)
 	if err != nil {
 		return nil, err
 	}
-	op, err := r.run(ctx, Spec{Kind: KindUndo, Plan: "restore snapshot " + rec.ID + " to " + target,
+	op, err := r.runFor(caller, ctx, Spec{Kind: KindUndo, admit: admit, Plan: "restore snapshot " + rec.ID + " to " + target,
 		Locks: []string{TaskLock(rec.Task), SnapshotLock(rec.ID)},
 		Steps: []StepSpec{{Name: "restore " + rec.ID, Effect: effectUndo, Key: "undo:" + target, Spec: string(spec)}}})
 	if err != nil {

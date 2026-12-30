@@ -112,6 +112,15 @@ func (s *opsService) admit(ctx context.Context) (run context.Context, done func(
 	return run, done, nil
 }
 
+// untilEither returns the caller's context, which also ends with the daemon's
+// work. A change that is not in the journal yet runs on it: nobody expects it
+// once the caller has gone, and a daemon that stops must not wait for its turn.
+func untilEither(caller, run context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(caller)
+	stop := context.AfterFunc(run, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
 // Undo restores a snapshot.
 func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemonv1.UndoResponse, error) {
 	run, done, err := s.admit(ctx)
@@ -127,7 +136,9 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	if res != nil {
 		return undoResponse(res), nil
 	}
-	if res, err = s.d.recovery.Undo(run, request); err != nil {
+	caller, stop := untilEither(ctx, run)
+	defer stop()
+	if res, err = s.d.recovery.UndoFor(caller, run, request); err != nil {
 		return nil, rpcFailure(ctx, recoveryError(err))
 	}
 	// The tree is back whatever this says, so a failure here is not the undo's.
@@ -152,7 +163,9 @@ func (s *opsService) Export(ctx context.Context, q *daemonv1.ExportRequest) (*da
 		return nil, err
 	}
 	defer done()
-	op, err := s.d.recovery.Export(run, q.GetDest(), q.GetLeaveOut()...)
+	caller, stop := untilEither(ctx, run)
+	defer stop()
+	op, err := s.d.recovery.ExportFor(caller, run, q.GetDest(), q.GetLeaveOut()...)
 	if err != nil {
 		return nil, rpcFailure(ctx, recoveryError(err))
 	}
