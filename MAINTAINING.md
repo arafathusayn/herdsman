@@ -41,7 +41,11 @@ A new upstream is a decision. Record it in `docs/adr/`, add it to `dependencyBud
 
 ## Checks
 
-`make hooks` sets up a clone once: `.githooks/pre-push` then runs `make check-push` before each push, and remembers the files that passed. It runs on macOS and on Linux, for the system that it is on, and needs `make tools`, the submodule `web/vendor/reactre`, Bun, Chrome, `jq`, `curl` and the network. It needs no Docker, and no check that needs Docker belongs in it. `git push --no-verify` leaves it out, so nothing on GitHub shows whether a pull request was tested.
+`make hooks` sets up a clone once: `.githooks/pre-push` then runs `make check-push` before each push, and remembers the files that passed. It runs on macOS and on Linux, for the system that it is on, and needs `make tools`, the submodule `web/vendor/reactre`, Bun, Chrome, `jq`, `curl`, `lsof`, a newer Git and the network. It needs no Docker, and no check that needs Docker belongs in it. `git push --no-verify` leaves it out, so nothing on GitHub shows whether a pull request was tested.
+
+On Linux, `jq` and `lsof` can be packages to install. `make check-push` stops at once without `jq`. It does not look for `lsof`: without it some tests fail and others are skipped. herdsman itself needs `lsof` for a few commands, and no `jq`.
+
+**Git.** Some tests of `internal/gitrefs` fail with Git 2.43 and 2.47, so the checks cannot pass there. These tests make repositories with options that an older Git does not have, such as `git worktree add --relative-paths`, or compare herdsman with what a newer Git prints. They pass with Git 2.54 on macOS. This is a limit for the checks: it does not say which Git herdsman itself needs.
 
 For the pull request of somebody else, or of a bot:
 

@@ -96,8 +96,12 @@ type usageReceiver struct {
 
 // counted is a session that reports, or that will when its tool is started.
 type counted struct {
-	secret, service, agent string
-	begun                  bool
+	key            usage.SessionKey
+	service, agent string
+	begun          bool
+	// secret is only there for a launch on core that is not registered yet, because
+	// its tool gets it with the registration.
+	secret string
 }
 
 // rulesOf turns the settings into the rules of each organisation. The accounts of
@@ -241,7 +245,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 			u.orgs = map[string]usage.Person{}
 		}
 		u.orgs[name] = who
-		u.group.Put(name, usage.New(outbox.New(db, name), tools.All(), now[name], d.now))
+		u.group.Put(name, usage.New(outbox.New(db, name), usage.NoMemory{}, tools.All(), now[name], d.now))
 	}
 	u.applied = proto.CloneOf(settings)
 	u.sending = map[send.Name]usage.Person{}
@@ -343,12 +347,16 @@ func (d *Daemon) usageReporting(l core.Launch) *launch.Reporting {
 		u.uncounted.note(l.Execution, l.Kind, l.AgentName, "the place for its settings cannot be written")
 		return nil
 	}
-	if _, err := u.reserveIn(l.Execution, l.Kind, l.AgentName); err != nil {
+	secret, err := u.reserveIn(l.Execution, l.Kind, l.AgentName)
+	if err != nil {
 		if !errors.Is(err, usage.ErrOff) {
 			d.logf("usage: %s starts without reporting: %v", l.AgentName, err)
 		}
 		return nil
 	}
+	one := u.sessions[l.Execution]
+	one.secret = secret
+	u.sessions[l.Execution] = one
 	return &launch.Reporting{Service: l.Kind, URL: u.url(), File: file}
 }
 
@@ -432,12 +440,13 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	secret := u.sessions[l.Execution].secret
 	err := usage.ErrOff
 	if u.mayReport(l) {
 		err = u.confirmIn(l.Execution, to.URL, d.now()) // Its tool starts now.
 	}
 	if err == nil {
-		return u.sessions[l.Execution].secret, func() { u.end(l.Execution) }
+		return secret, func() { u.end(l.Execution) }
 	}
 	why := appChanged
 	if !errors.Is(err, usage.ErrOff) {
@@ -449,7 +458,8 @@ func (d *Daemon) reportUsage(l core.Launch, to launch.Reporting) (string, func()
 }
 
 // reserve makes the session of a tool that is about to start, for whoever is signed
-// in now. It ends the one that the start had. Nothing of it counts before confirm.
+// in now. It ends the one that the start had. Nothing of it counts before confirm. The
+// secret is the caller's: nobody can ask for it later.
 // Whoever calls it also sees to it that settle is called when the start is over, in
 // whatever way.
 func (u *usageReceiver) reserve(id, service, agent string) (secret string, err error) {
@@ -467,7 +477,7 @@ func (u *usageReceiver) reserveIn(id, service, agent string) (secret string, err
 	if u.sessions == nil {
 		u.sessions = map[string]counted{}
 	}
-	u.sessions[id] = counted{secret: secret, service: service, agent: agent}
+	u.sessions[id] = counted{key: usage.KeyOf(secret), service: service, agent: agent}
 	return secret, nil
 }
 
@@ -495,10 +505,10 @@ func (u *usageReceiver) confirmIn(id, url string, at time.Time) error {
 	if !there || u.server == nil || url != u.url() {
 		return usage.ErrOff
 	}
-	if err := u.group.Confirm(one.secret, at); err != nil {
+	if err := u.group.Confirm(one.key, at); err != nil {
 		return err
 	}
-	one.begun = true
+	one.begun, one.secret = true, ""
 	u.sessions[id] = one
 	return nil
 }
@@ -526,7 +536,7 @@ func (u *usageReceiver) end(execution string) {
 func (u *usageReceiver) endIn(execution string) {
 	if one, ok := u.sessions[execution]; ok {
 		delete(u.sessions, execution)
-		u.group.End(one.secret)
+		u.group.End(one.key)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	usagepkg "github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
+	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -138,9 +139,9 @@ func (k *reportsDesk) work() {
 	if err := box.Agree("claude", k.settings.GetEndpoints(), usagepkg.Revision(signIn, k.settings.GetEndpoints())); err != nil {
 		k.t.Fatal(err)
 	}
-	if err := box.Deliver(usagepkg.Rules{Endpoints: k.settings.GetEndpoints()}, "claude", func(usagepkg.Person, string) []usagepkg.Event {
-		return []usagepkg.Event{{ID: "own-" + signIn, Name: usagepkg.EventTokens, Service: "claude", Personal: true, Time: time.Now()}, {ID: "day-" + signIn, Name: usagepkg.EventActive, Time: time.Now()}}
-	}); err != nil {
+	if err := usagetest.Queue(box, usagepkg.Rules{Endpoints: k.settings.GetEndpoints()}, "claude",
+		usagepkg.Event{ID: "own-" + signIn, Name: usagepkg.EventTokens, Service: "claude", Personal: true, Time: time.Now()},
+		usagepkg.Event{ID: "day-" + signIn, Name: usagepkg.EventActive, Time: time.Now()}); err != nil {
 		k.t.Fatal(err)
 	}
 }
@@ -183,9 +184,7 @@ func TestAReportOfTheLastMomentWasAnnounced(t *testing.T) {
 	k.login()
 	k.google.Be("bob@example.org", "example.org")
 	k.inWait = func() {
-		if err := outbox.New(k.db, "acme").Deliver(usagepkg.Rules{Endpoints: k.settings.GetEndpoints()}, "claude", func(usagepkg.Person, string) []usagepkg.Event {
-			return []usagepkg.Event{{ID: "day", Name: usagepkg.EventActive, Time: time.Now()}}
-		}); err != nil {
+		if err := usagetest.Queue(outbox.New(k.db, "acme"), usagepkg.Rules{Endpoints: k.settings.GetEndpoints()}, "claude", usagepkg.Event{ID: "day", Name: usagepkg.EventActive, Time: time.Now()}); err != nil {
 			t.Error(err)
 		}
 	}

@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/runtime/core/coretest"
+	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/attach"
 	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -34,7 +37,7 @@ func nothingLeft(t *testing.T, d *Daemon, secret string) {
 	for end := time.Now().Add(10 * time.Second); sessions != 0 && time.Now().Before(end); sessions = len(secretsOf(d)) {
 		time.Sleep(time.Millisecond)
 	}
-	if sessions != 0 || secret != "" && d.usage.group.Known(secret) {
+	if sessions != 0 || secret != "" && d.usage.group.Known(usage.KeyOf(secret)) {
 		t.Errorf("%d sessions are left, or the secret is good", sessions)
 	}
 	if left, _ := filepath.Glob(filepath.Join(d.usageApp.root(), "*", "secret*")); len(left) != 0 {
@@ -54,12 +57,14 @@ func eventsOf(t *testing.T, d *Daemon) (out []string) {
 	return out
 }
 
-// secretsOf are those of the sessions that there are now.
+// secretsOf are those of the sessions that there are now, one for each. It is empty for
+// a tool on core that runs, because nobody but the tool has it then.
 func secretsOf(d *Daemon) (out []string) {
 	d.usage.mu.Lock()
 	defer d.usage.mu.Unlock()
-	for _, one := range d.usage.sessions {
-		out = append(out, one.secret)
+	for id, one := range d.usage.sessions {
+		file, _ := os.ReadFile(d.usageApp.secret(id))
+		out = append(out, cmp.Or(one.secret, strings.TrimSpace(string(file))))
 	}
 	return out
 }
@@ -206,6 +211,38 @@ func TestEveryWayOutOfAStartOnCore(t *testing.T) {
 			t.Error("it lost its session")
 		}
 	})
+}
+
+// The daemon needs the secret of a session only until it gave it to the tool.
+func TestTheDaemonKeepsNoSecretOfATool(t *testing.T) {
+	kept := func(d *Daemon) (one counted) {
+		d.usage.mu.Lock()
+		defer d.usage.mu.Unlock()
+		for _, one = range d.usage.sessions {
+		}
+		return one
+	}
+	s := newCoreStart(t)
+	before := kept(s.d)
+	rep := s.call(launch.WrapRequest{Op: launch.WrapRegister, Reports: true})
+	if rep.Secret == "" || rep.Secret != before.secret {
+		t.Error("the tool did not get the secret of its session")
+	}
+	if after := kept(s.d); after.secret != "" || after.key != usage.KeyOf(rep.Secret) {
+		t.Error("the daemon still has the secret of a tool on core, or it lost the session")
+	}
+
+	a := newAppHarness(t)
+	a.signIn("ada")
+	a.before = func() {
+		if one := kept(a.d); one.secret != "" || one.agent == "" {
+			t.Error("the daemon has the secret of a start in the app, or no session")
+		}
+	}
+	_, secret := a.reporting()
+	if one := kept(a.d); one.secret != "" || one.key != usage.KeyOf(secret) {
+		t.Error("the daemon has the secret of a tool in the app, or it lost the session")
+	}
 }
 
 // A tool on core begins with its registration, and one in the app when the app is

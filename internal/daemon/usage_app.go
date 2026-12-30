@@ -561,5 +561,5 @@ func (u *usageReceiver) place(service, program string) (url, why string, reports
 func (u *usageReceiver) reporting(id, url string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.group.Known(u.sessions[id].secret) && (u.server == nil || url == u.url())
+	return u.group.Known(u.sessions[id].key) && (u.server == nil || url == u.url())
 }
