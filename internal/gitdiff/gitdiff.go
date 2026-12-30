@@ -313,28 +313,33 @@ type WorktreeInfo struct {
 }
 
 // Worktrees lists the work trees of the repository at dir, the main one first.
-func Worktrees(ctx context.Context, dir string) ([]WorktreeInfo, error) {
+// An older git can list one at a relative path. When that leads to no place or
+// to more than one, the entry is left out, and unresolved has the reason. The
+// path of a prunable entry stays as git printed it: nothing stands there.
+func Worktrees(ctx context.Context, dir string) (list []WorktreeInfo, unresolved []error, err error) {
 	out, err := git(ctx, dir, maxOutput, "worktree", "list", "--porcelain")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	list := parseWorktrees(out)
 	common := ""
-	for i := range list {
-		if filepath.IsAbs(list[i].Path) {
-			continue
-		}
-		if common == "" {
-			if common, err = git(ctx, dir, maxOutput, "rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
-				return nil, err
+	for _, tree := range parseWorktrees(out) {
+		if !tree.Prunable && !filepath.IsAbs(tree.Path) {
+			if common == "" {
+				if common, err = git(ctx, dir, maxOutput, "rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
+					return nil, nil, err
+				}
+				common = strings.TrimSpace(common)
 			}
-			common = strings.TrimSpace(common)
+			path, err := gitrefs.ListedPath(common, tree.Path)
+			if err != nil {
+				unresolved = append(unresolved, err)
+				continue
+			}
+			tree.Path = path
 		}
-		if list[i].Path, err = gitrefs.ListedPath(common, list[i].Path); err != nil {
-			return nil, err
-		}
+		list = append(list, tree)
 	}
-	return list, nil
+	return list, unresolved, nil
 }
 
 func parseWorktrees(out string) []WorktreeInfo {

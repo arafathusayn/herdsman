@@ -221,7 +221,7 @@ func TestWorktrees(t *testing.T) {
 	if err := os.RemoveAll(gone); err != nil {
 		t.Fatal(err)
 	}
-	list, err := Worktrees(context.Background(), wt) // from any work tree of the repo
+	list, _, err := Worktrees(context.Background(), wt) // from any work tree of the repo
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestPatchPrefixesIgnoreConfig(t *testing.T) {
 // An older git prints the relative path of a worktree as it is written.
 func TestWorktreesOfAnOlderGit(t *testing.T) {
 	main, wt := repo(t)
-	want, err := Worktrees(context.Background(), main)
+	want, _, err := Worktrees(context.Background(), main)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,24 +266,67 @@ func TestWorktreesOfAnOlderGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{main, wt, inside} {
-		if got, err := Worktrees(context.Background(), dir); err != nil || !slices.Equal(got, want) {
-			t.Errorf("from %s: %+v %v, want %+v", dir, got, err, want)
+		if got, unresolved, err := Worktrees(context.Background(), dir); err != nil || len(unresolved) != 0 || !slices.Equal(got, want) {
+			t.Errorf("from %s: %+v %v %v, want %+v", dir, got, unresolved, err, want)
 		}
-	}
-	if err := os.RemoveAll(wt); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := Worktrees(context.Background(), main); err != nil || len(got) != 2 || got[1].Path != want[1].Path || !got[1].Prunable {
-		t.Errorf("without its folder: %+v %v", got, err)
 	}
 }
 
-func TestWorktreesRefusesAPathThatCanBeTwoPlaces(t *testing.T) {
+// A worktree whose place cannot be told is left out with the reason, and spoils
+// no other. One whose folder is gone needs no place.
+func TestAnUnresolvedWorktreeSpoilsOnlyItself(t *testing.T) {
 	main, wt := repo(t)
-	other := filepath.Join(t.TempDir(), "other")
-	run(t, main, "worktree", "add", "-q", "--detach", other)
-	oldgittest.List(t, main, map[string]string{wt: "tree", other: "tree"})
-	if got, err := Worktrees(context.Background(), main); err == nil || !strings.Contains(err.Error(), `"tree"`) {
-		t.Fatalf("%+v %v", got, err)
+	add := func(name string) string {
+		tree := filepath.Join(t.TempDir(), name)
+		run(t, main, "worktree", "add", "-q", "--detach", tree)
+		return tree
+	}
+	one, two, vanishing, gone := add("one"), add("two"), add("vanishing"), add("gone")
+	want, _, err := Worktrees(context.Background(), wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]string{}
+	for _, tree := range []string{one, two, vanishing, gone} {
+		entries[tree] = strings.TrimSpace(run(t, tree, "rev-parse", "--absolute-git-dir"))
+	}
+	oldgittest.List(t, main, map[string]string{wt: "", one: "tree", two: "tree", vanishing: "", gone: "nowhere"})
+	for _, tree := range []string{one, two} {
+		write(t, filepath.Join(entries[tree], "tree"), ".git", "") // for git, a worktree stands there
+	}
+	// The entry disappears after the list was printed.
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	write(t, folder, "git", "#!/bin/sh\ncase \" $* \" in *' --git-common-dir '*) mv '"+entries[vanishing]+"' '"+folder+"/taken' ;; esac\nexec '"+git+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(folder, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	got, unresolved, err := Worktrees(context.Background(), main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var healthy, prunable []WorktreeInfo
+	for _, tree := range got {
+		if tree.Prunable {
+			prunable = append(prunable, tree)
+		} else {
+			healthy = append(healthy, tree)
+		}
+	}
+	wanted := slices.DeleteFunc(slices.Clone(want), func(tree WorktreeInfo) bool { return !tree.Main && tree.Branch != "feat" })
+	if len(wanted) != 2 || !slices.Equal(healthy, wanted) {
+		t.Errorf("worktrees %+v, want %+v", healthy, wanted)
+	}
+	if len(prunable) != 1 || prunable[0].Path != "nowhere" {
+		t.Errorf("without a folder: %+v", prunable)
+	}
+	text := errors.Join(unresolved...).Error()
+	if len(unresolved) != 3 || strings.Count(text, `"tree"`) != 2 || !strings.Contains(text, "vanishing") {
+		t.Errorf("reasons: %v", unresolved)
 	}
 }

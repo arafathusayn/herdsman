@@ -74,7 +74,9 @@ func (d *Daemon) resolveOp(id string, step int, q ResolveRequest) (*ops.Operatio
 
 // driveLater goes on with an operation without holding the request. Whoever drove
 // it before can still be on the way out, so it waits for that, or for the end of
-// the daemon.
+// the daemon. One goroutine does that for an operation, however often it is
+// asked: a request meanwhile makes it look once more, because its last look can
+// be from before what the request is about.
 func (d *Daemon) driveLater(id string) {
 	d.mu.Lock()
 	ctx := d.opsCtx
@@ -82,15 +84,39 @@ func (d *Daemon) driveLater(id string) {
 		d.mu.Unlock()
 		return
 	}
+	if _, runs := d.later[id]; runs {
+		d.later[id] = true
+		d.mu.Unlock()
+		return
+	}
+	if d.later == nil {
+		d.later = map[string]bool{}
+	}
+	d.later[id] = false
 	d.bg.Add(1)
 	d.mu.Unlock()
 	go func() {
 		defer d.bg.Done()
-		if _, err := d.ops.DriveWaiting(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
-			d.logf("operation %s: %v", id, err)
+		for again := true; again; again = d.askedAgain(id) {
+			if _, err := d.ops.DriveWaiting(ctx, id); err != nil && !errors.Is(err, context.Canceled) {
+				d.logf("operation %s: %v", id, err)
+			}
 		}
 		d.deliverOutbox(ctx)
 	}()
+}
+
+// askedAgain says whether driveLater was asked for the operation since the last
+// look. When it was not, the next request starts a goroutine of its own.
+func (d *Daemon) askedAgain(id string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.later[id] {
+		d.later[id] = false
+		return true
+	}
+	delete(d.later, id)
+	return false
 }
 
 // opsCmd is `herdsman daemon ops ...`.

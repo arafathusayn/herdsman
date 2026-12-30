@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs/oldgittest"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/secrets"
@@ -108,6 +111,65 @@ func TestRouteDiffsFindActiveWorktrees(t *testing.T) {
 	}
 	if co.Kind != "checkout" || !slices.Equal(co.Agents, []string{"orchestrator"}) {
 		t.Fatalf("checkout = %+v", co)
+	}
+}
+
+// A worktree whose place git's list does not tell spoils no other. An agent in
+// it is not one of the checkout around it: it has a source that says why it has
+// no diff. The reason is in the log, once for as long as it stays the same.
+func TestRouteDiffsNameAnUnresolvedWorktree(t *testing.T) {
+	proj := t.TempDir()
+	gitIn(t, proj, "init", "-q", "-b", "main")
+	gitIn(t, proj, "commit", "-q", "--allow-empty", "-m", "base")
+	nested := func(name string) string { return filepath.Join(proj, ".claude", "worktrees", name) }
+	unresolved := map[string]string{nested("one"): "tree", nested("two"): "tree", nested("fine"): ""}
+	for tree := range unresolved {
+		gitIn(t, proj, "worktree", "add", "-q", "-b", filepath.Base(tree), tree)
+	}
+	oldgittest.List(t, proj, unresolved)
+	for _, name := range []string{"one", "two"} {
+		stand := filepath.Join(proj, ".git", "worktrees", name, "tree")
+		if err := os.MkdirAll(filepath.Join(stand, ".git"), 0o755); err != nil { // for git, a worktree stands there
+			t.Fatal(err)
+		}
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	r := &route.Route{Dir: filepath.Join(proj, ".herdsman", "r-2026-10-24")}
+	at := []worker{
+		{name: "im-one", dir: filepath.Join(nested("one"), "sub")},
+		{name: "rv-one", dir: nested("one")},
+		{name: "im-fine", dir: nested("fine")},
+		{name: "orchestrator", dir: proj},
+	}
+	if err := os.Mkdir(at[0].dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var got []DiffSource
+	for range 3 {
+		got = routeDiffs(context.Background(), r, at)
+	}
+	want := []struct {
+		kind, label string
+		agents      []string
+		diff        bool
+	}{
+		{"worktree", "fine", []string{"im-fine"}, true},
+		{"worktree", "one", []string{"im-one", "rv-one"}, false},
+		{"checkout", "Project checkout", []string{"orchestrator"}, true},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("sources = %+v", got)
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.Kind != w.kind || g.Label != w.label || !slices.Equal(g.Agents, w.agents) || (g.Diff != nil) != w.diff || (g.Error == "") != w.diff {
+			t.Errorf("source %d = %+v, want %+v", i, g, w)
+		}
+	}
+	if n := strings.Count(logged.String(), "can be"); n != 2 {
+		t.Errorf("the log names %d reasons:\n%s", n, logged.String())
 	}
 }
 

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,6 +38,12 @@ func (countedStep) Probe(context.Context, ops.Step) (ops.Verdict, string, error)
 // drove it has not let go of it yet. release lets go, and waits for that.
 func heldDriver(t *testing.T) (h *harness, id string, applied *atomic.Int32, release func()) {
 	t.Helper()
+	return heldBy(t, func(h *harness, id string) { _, _ = h.d.ops.Drive(context.Background(), id) })
+}
+
+// heldBy is heldDriver with the call that drives the operation first.
+func heldBy(t *testing.T, drive func(h *harness, id string)) (h *harness, id string, applied *atomic.Int32, release func()) {
+	t.Helper()
 	slow := slowStep{make(chan struct{}), make(chan struct{})}
 	applied = &atomic.Int32{}
 	h = newHarness(t)
@@ -52,8 +59,8 @@ func heldDriver(t *testing.T) (h *harness, id string, applied *atomic.Int32, rel
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver, ended := h.d.ops, make(chan struct{})
-	go func() { defer close(ended); _, _ = driver.Drive(context.Background(), op.ID) }()
+	ended := make(chan struct{})
+	go func() { defer close(ended); drive(h, op.ID) }()
 	<-slow.entered
 	// Another process looks at the journal and stops it.
 	other := ops.NewEngine(h.d.acctDB, ops.Options{Effects: map[string]ops.Effect{"test.slow": stuckStep{}}})
@@ -172,5 +179,92 @@ func TestAStartAskedForAgainWaitsForItsDriver(t *testing.T) {
 	defer log.mu.Unlock()
 	if text := log.text.String(); strings.Contains(text, ops.ErrBusy.Error()) {
 		t.Errorf("the log has a failure:\n%s", text)
+	}
+}
+
+// laterDrives counts the goroutines that driveLater started and that still run.
+func laterDrives() int {
+	stacks := make([]byte, 1<<20)
+	return strings.Count(string(stacks[:runtime.Stack(stacks, true)]), "created by github.com/arafathusayn/herdsman/internal/daemon.(*Daemon).driveLater")
+}
+
+// Whoever asks again and again about an operation that is held starts one wait.
+func TestAnOperationHasOneWaiter(t *testing.T) {
+	h, id, applied, release := heldDriver(t)
+	if _, e := h.d.resolveOp(id, 0, ResolveRequest{Decision: "done"}); e != nil {
+		t.Fatal(e)
+	}
+	for range 20 {
+		h.d.driveLater(id)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := laterDrives(); n != 1 {
+		t.Errorf("%d wait for one operation", n)
+	}
+	release()
+	eventually(t, isDone(t, h, id))
+	eventually(t, func() bool { return laterDrives() == 0 })
+	if n := applied.Load(); n != 1 {
+		t.Fatalf("the next step ran %d times", n)
+	}
+}
+
+// The one that is asked to drive again can have read the operation before the
+// person resolved it. It looks once more, so the request is not lost.
+func TestARequestDuringTheLastDriveIsNotLost(t *testing.T) {
+	h, id, applied, release := heldBy(t, func(h *harness, id string) { h.d.driveLater(id) })
+	if _, e := h.d.resolveOp(id, 0, ResolveRequest{Decision: "done"}); e != nil {
+		t.Fatal(e)
+	}
+	release()
+	eventually(t, isDone(t, h, id))
+	if n := applied.Load(); n != 1 {
+		t.Fatalf("the next step ran %d times", n)
+	}
+}
+
+// heldSink holds the first event that it gets.
+type heldSink struct{ entered, free chan struct{} }
+
+func (s heldSink) Deliver(context.Context, ops.OutboxEvent) error {
+	select {
+	case s.entered <- struct{}{}:
+		<-s.free
+	default:
+	}
+	return nil
+}
+
+// A drive that is over takes no more requests, although its goroutine still
+// sends events: the next request drives by itself and does not wait for them.
+func TestARequestAfterTheLastDriveStartsAnother(t *testing.T) {
+	h := newHarness(t)
+	h.stop()
+	sink, applied := heldSink{make(chan struct{}), make(chan struct{})}, &atomic.Int32{}
+	h.cfg.Sink = sink
+	h.cfg.Effects = map[string]ops.Effect{"test.counted": countedStep{applied}, "test.stuck": stuckStep{}}
+	h.start()
+	op, err := h.d.ops.Submit(soon(t), ops.Spec{Kind: "test", Plan: "hold", Steps: []ops.StepSpec{
+		{Name: "first", Effect: "test.counted", Key: "first", Spec: "{}", Events: []ops.Event{{Topic: "test", Payload: "{}"}}},
+		{Name: "stuck", Effect: "test.stuck", Key: "stuck", Spec: "{}"}, {Name: "last", Effect: "test.counted", Key: "last", Spec: "{}"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.d.driveLater(op.ID)
+	<-sink.entered
+	defer close(sink.free)
+	// The operation says that it is stopped before its driver has had its last look.
+	eventually(t, func() bool {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
+		_, runs := h.d.later[op.ID]
+		return !runs
+	})
+	if _, e := h.d.resolveOp(op.ID, 1, ResolveRequest{Decision: "done"}); e != nil {
+		t.Fatal(e)
+	}
+	eventually(t, isDone(t, h, op.ID))
+	if n := applied.Load(); n != 2 {
+		t.Fatalf("the steps ran %d times", n)
 	}
 }
