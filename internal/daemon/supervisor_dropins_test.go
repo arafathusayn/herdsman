@@ -82,6 +82,10 @@ func TestWhereADropInMayBe(t *testing.T) {
 			_ = aDropIn(t, root, "service.d", abort)
 			return linkTo(t, aDropIn(t, root, "herdsman-daemon.service.d", abort), root+"/service.d/20.conf")
 		}, false},
+		"a link to it for this service": {func(t *testing.T, root, _ string) string {
+			_ = aDropIn(t, root, "herdsman-daemon.service.d", abort)
+			return linkTo(t, aDropIn(t, root, "service.d", abort), root+"/herdsman-daemon.service.d/20.conf")
+		}, false},
 		"a link to it from outside": {func(t *testing.T, root, other string) string {
 			_ = aDropIn(t, other, "service.d", abort)
 			return linkTo(t, aDropIn(t, root, "service.d", abort), other+"/service.d/20.conf")
@@ -256,6 +260,20 @@ func TestEnsureJudgesTheDropIns(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// The answer is judged as systemd gives it: a blank too many makes it unclear.
+func TestEnsureJudgesTheListOfDropInsAsItIs(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		c := newEnsureCase(t, "linux")
+		root := t.TempDir()
+		c.s.UnitRoots = []string{root}
+		path := aDropIn(t, root, "service.d", abort)
+		c.systemdSays(path+" ", late)
+		if err := c.ensure(); err == nil || !strings.Contains(err.Error(), `the drop-ins "`+path+` "`) || c.starts() != 0 {
+			t.Errorf("late %v: got %v after %v", late, err, c.f.calls)
 		}
 	}
 }
