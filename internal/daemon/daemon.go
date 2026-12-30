@@ -24,6 +24,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/ops"
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/routename"
+	"github.com/arafathusayn/herdsman/internal/routesfile"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
@@ -120,6 +121,9 @@ type Daemon struct {
 	srv       *http.Server
 	done      chan struct{}
 	stopOnce  sync.Once
+	// stopping is closed when Stop begins, before it waits for regMu: what is
+	// under way ends early, and nothing else registers or starts a route.
+	stopping chan struct{}
 
 	stateLock *os.File
 	acctDB    store.Conn
@@ -205,7 +209,7 @@ func New(cfg Config) *Daemon {
 	}
 	hub := newEventHub()
 	d := &Daemon{hub: hub, view: newRegistryView(hub), callers: route.NewCallers(), cfg: cfg, routes: map[string]*Route{}, held: map[string]string{}, credIndex: map[string]credRef{},
-		streams: map[string]int{}, sem: make(chan struct{}, 32), done: make(chan struct{})}
+		streams: map[string]int{}, sem: make(chan struct{}, 32), done: make(chan struct{}), stopping: make(chan struct{})}
 	d.usage.senders = send.New(context.Background(), cfg.UsageClock, d.logf)
 	d.usageApp.init(d)
 	d.cloud = newCloudLink(d)
@@ -372,7 +376,7 @@ type RoutesFile struct {
 // ReadRoutes reads a private home's routes.json (empty when absent).
 func ReadRoutes(privateHome string) (RoutesFile, error) {
 	rf := RoutesFile{Version: 1, Routes: map[string]RouteEntry{}}
-	b, err := readSmall(filepath.Join(privateHome, "daemon", "routes.json"), 1<<20)
+	b, err := readSmall(filepath.Join(privateHome, "daemon", "routes.json"), routesfile.MaxRead)
 	if errors.Is(err, os.ErrNotExist) {
 		return rf, nil
 	}
@@ -386,11 +390,6 @@ func ReadRoutes(privateHome string) (RoutesFile, error) {
 		rf.Routes = map[string]RouteEntry{}
 	}
 	return rf, nil
-}
-
-func (d *Daemon) writeRoutes(rf RoutesFile) error {
-	b, _ := encode(rf)
-	return writeDurable(d.routesFile(), append(b, '\n'), 0o600)
 }
 
 // DaemonInfo is daemon.json (3.4).
@@ -594,17 +593,46 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	}
 }
 
+// refuseStopping refuses to register or start a route once Stop has begun. The
+// caller holds regMu: a route is there before Stop looks for the last ones, or
+// it never comes.
+func (d *Daemon) refuseStopping() *APIError {
+	select {
+	case <-d.stopping:
+		return Errf("busy", "the daemon is stopping; retry when it runs again")
+	default:
+		return nil
+	}
+}
+
+// lastRoutes are the routes that Stop has to end. A change of the registry that
+// is under way ends first. Its waits end with d.stopping; what is left of it is
+// work on files, or on a route that Stop has to wait for anyhow. So this has no
+// deadline of its own: past one, that work could still write after the account
+// lock is free. A process that is stuck in it is ended by its supervisor, and
+// the lock with it.
+func (d *Daemon) lastRoutes() []*Route {
+	d.regMu.Lock()
+	defer d.regMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	routes := make([]*Route, 0, len(d.routes))
+	for _, r := range d.routes {
+		routes = append(routes, r)
+	}
+	return routes
+}
+
 // Stop drains: a shutdown event to every waiting call, the routes stop, the
 // socket closes, the account lock is freed.
 func (d *Daemon) Stop(reason string) {
 	d.stopOnce.Do(func() {
 		d.mu.Lock()
 		d.upgrading = true
-		routes := make([]*Route, 0, len(d.routes))
-		for _, r := range d.routes {
-			routes = append(routes, r)
-		}
 		d.mu.Unlock()
+		close(d.stopping)
+		routes := d.lastRoutes()
+		d.crash("stop.routes")
 		d.closeEvents()
 		for _, r := range routes {
 			_ = r.do(context.Background(), func() *APIError {
@@ -645,8 +673,15 @@ func (d *Daemon) Done() <-chan struct{} { return d.done }
 // openRoute opens and starts a registered route; a failure holds it
 // (health shows why) and the scheduler retries. Once the daemon serves, the
 // caller holds regMu from its look at the registry on, or a route removed
-// meanwhile would be served and announced again.
+// meanwhile would be served and announced again. Once the daemon stops, a route
+// is held too: the next start opens it.
 func (d *Daemon) openRoute(name string, e RouteEntry) {
+	if e := d.refuseStopping(); e != nil {
+		d.mu.Lock()
+		d.held[name] = e.Message
+		d.mu.Unlock()
+		return
+	}
 	if pendingAdoption(e.Inbox) {
 		d.mu.Lock()
 		d.held[name] = "adopting"

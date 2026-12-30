@@ -36,6 +36,12 @@ const gitSymlinkMode = 0o120000
 // operation that published it: a matching head alone could be anyone's tree.
 const UndoMarkerName = "herdsman-undo"
 
+// UndoUnfinishedName is a file beside that marker, naming the same operation,
+// for as long as what follows the tree is still to be done. It is published
+// with the tree, so an undo that was cut off has it too. Who does the rest calls
+// Finish. A tree without it says nothing about what is left to do.
+const UndoUnfinishedName = "herdsman-undo-unfinished"
+
 // TaskMarkerName is a file in a tree's git folder naming the operation that
 // made the tree for a task. A restored tree is not that one.
 const TaskMarkerName = "made-by-herdsman"
@@ -161,6 +167,63 @@ func UndoneSnapshots(all []*Operation) map[string]bool {
 		}
 	}
 	return out
+}
+
+// Unfinished is the last undo of a snapshot whose tree still waits for what
+// follows it, without its notes, or nil when there is none.
+func (r *Recovery) Unfinished(snapshotID string) (*UndoResult, error) {
+	undos, err := r.unfinished(snapshotID)
+	if err != nil || len(undos) == 0 {
+		return nil, err
+	}
+	_, _, m, err := undoEffect{r}.load(undos[0].Op.Steps[0])
+	if err != nil {
+		return nil, err
+	}
+	undos[0].Original = undos[0].Target == m.Worktree
+	return undos[0], nil
+}
+
+// Finish says that what follows a tree of the snapshot is done. It is done once
+// for all of them, so none keeps its mark.
+func (r *Recovery) Finish(snapshotID string) error {
+	undos, err := r.unfinished(snapshotID)
+	for _, undo := range undos {
+		mark, _ := unfinishedMark(undo)
+		err = errors.Join(err, os.Remove(mark))
+	}
+	return err
+}
+
+// unfinished lists the undos of a snapshot whose trees have the mark, the newest
+// first.
+func (r *Recovery) unfinished(snapshotID string) (undos []*UndoResult, err error) {
+	all, err := r.eng.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range all {
+		var spec undoSpec
+		if !UndoneSnapshots([]*Operation{op})[snapshotID] || json.Unmarshal([]byte(op.Steps[0].Spec), &spec) != nil {
+			continue
+		}
+		undo := &UndoResult{Op: op, Target: spec.Target}
+		if _, waits := unfinishedMark(undo); waits {
+			undos = append(undos, undo)
+		}
+	}
+	return undos, nil
+}
+
+// unfinishedMark is the mark of an undo in its tree, and whether it is there.
+func unfinishedMark(undo *UndoResult) (path string, waits bool) {
+	gitDir, ok := gitrefs.FindGitDir(undo.Target)
+	if !ok {
+		return "", false
+	}
+	path = filepath.Join(gitDir, UndoUnfinishedName)
+	raw, err := os.ReadFile(path)
+	return path, err == nil && strings.TrimSpace(string(raw)) == undo.Op.ID
 }
 
 // pathFree is true for a missing path or an empty folder.
@@ -502,8 +565,10 @@ func (fx undoEffect) Apply(ctx context.Context, st Step) (err error) {
 	if err := markRequest(ctx, rec, m, gitDir); err != nil {
 		return fmt.Errorf("undo: the pull request of the tree was not written back: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(gitDir, UndoMarkerName), []byte(st.OpID+"\n"), 0o600); err != nil {
-		return err
+	for _, name := range []string{UndoMarkerName, UndoUnfinishedName} {
+		if err := os.WriteFile(filepath.Join(gitDir, name), []byte(st.OpID+"\n"), 0o600); err != nil {
+			return err
+		}
 	}
 	fx.r.eng.fault("undo:staged")
 	// The way to the target can lead elsewhere by now.

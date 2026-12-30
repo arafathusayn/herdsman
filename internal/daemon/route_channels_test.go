@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/route"
 )
@@ -44,5 +45,32 @@ func TestRouteChannelsForgetADeletedRoute(t *testing.T) {
 	}
 	if err := reg.Forget(ctx, "harbor", box); err != nil {
 		t.Fatalf("a repeat: %v", err)
+	}
+}
+
+// Between a delete's look at the registry and its turn, somebody can remove the
+// route and make another one of that name.
+func TestAForgetLeavesARouteThatTookTheNameMeanwhile(t *testing.T) {
+	h := newHarness(t)
+	_, _, old := h.route("r")
+	h.d.regMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- (routeChannels{h.d}).Forget(context.Background(), "r", old) }()
+	time.Sleep(200 * time.Millisecond) // it has looked, and waits for the registry
+	rf, err := ReadRoutes(h.ph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := RouteEntry{Inbox: old + "-next", Repo: "repo"}
+	rf.Routes["r"] = next
+	if err := h.d.writeRoutes(rf); err != nil {
+		t.Fatal(err)
+	}
+	h.d.regMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := h.d.routeEntry("r"); !ok || e != next {
+		t.Fatalf("the other route went: %+v %v", e, ok)
 	}
 }
