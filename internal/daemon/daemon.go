@@ -241,7 +241,7 @@ type AccountLock struct {
 // ErrRunning is a second daemon of this account (3.6).
 type ErrRunning struct {
 	Holder AccountLock
-	// words replace the usual ones, which advise a stop, where a stop would refuse.
+	// words replace the usual ones, which advise a stop, where a stop does not surely work.
 	words string
 }
 

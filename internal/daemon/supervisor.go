@@ -325,21 +325,67 @@ func (r running) manual() bool {
 	return r.held && (r.lock.PID == 0 || r.lock.PID != r.pid)
 }
 
-// otherDaemon refuses to install or start the service beside the daemon of l, which the
-// service manager does not run: the service could not take the account lock, and its manager
-// would try again and again. It advises a stop only where Stop can work.
-func (s *Supervisor) otherDaemon(l AccountLock) error {
-	refused := &ErrRunning{Holder: l}
+// lookBeside is look for a command that would start the service. It refuses while a daemon
+// runs that is not the service's: the service could not take that one's lock, and its manager
+// would try again and again. A daemon that is just starting has its lock a moment before its
+// record is there, so when it can be the service's own, a second look decides.
+func (s *Supervisor) lookBeside() (running, error) {
+	for again := false; ; again = true {
+		found, err := s.look()
+		if err != nil {
+			return found, err
+		}
+		err = s.beside(found)
+		refused, ok := errors.AsType[*ErrRunning](err)
+		if !ok || again {
+			return found, err
+		}
+		pid := refused.Holder.PID
+		if !found.loaded && pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return found, err
+		}
+		s.sleep(300 * time.Millisecond)
+	}
+}
+
+// beside is an ErrRunning when the daemon that look found, or one that has only the lock of
+// the folder, is not the service's. A stop is advised only where Stop can work.
+func (s *Supervisor) beside(found running) error {
+	refused := &ErrRunning{Holder: found.lock}
+	l := &refused.Holder
+	if !found.held {
+		// A daemon that got the folder through HERDSMAN_STATE_DIR has its account lock inside
+		// it. Stop does not know that lock.
+		held, err := stateLockState(s.PrivateHome)
+		if err != nil || !held {
+			return err
+		}
+		path := filepath.Join(s.PrivateHome, stateLockName)
+		if b, err := readSmall(path, 4096); err == nil {
+			_ = strictDecode(b, l)
+		}
+		if l.PID != 0 && l.PID == found.pid {
+			return nil
+		}
+		if l.PID != 0 {
+			path += fmt.Sprintf(" (pid %d, version %s)", l.PID, l.Version)
+		}
+		refused.words = "a daemon that was started another way holds " + path + "; the service is unchanged. See what it is: herdsman daemon status"
+		return refused
+	}
+	who := fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s); the service is unchanged. ", l.PID, l.Version, l.Socket)
 	switch {
-	case s.cannotAsk(l) == nil || s.checkIdentity(l) == nil:
+	case !found.manual():
+		return nil
+	case s.checkIdentity(*l) == nil: // Stop can signal it.
+	case s.cannotAsk(*l) == nil: // Stop asks it, and it can say no.
+		refused.words = who + "To end it, try herdsman daemon stop, or use it"
 	case l.PID == 0:
 		refused.words = fmt.Sprintf("a daemon holds %s, and its record does not say which one; the service is unchanged. See what answers: herdsman daemon status", AccountLockPath(s.Home))
+	case l.PrivateHome != "" && l.PrivateHome != s.PrivateHome:
+		refused.words = who + "See what it is: herdsman daemon --private-home " + shellWord(l.PrivateHome) + " status"
 	default:
-		status := "herdsman daemon status"
-		if l.PrivateHome != "" && l.PrivateHome != s.PrivateHome {
-			status = "herdsman daemon --private-home " + shellWord(l.PrivateHome) + " status"
-		}
-		refused.words = fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s); the service is unchanged. See what it is: %s", l.PID, l.Version, l.Socket, status)
+		refused.words = who + "See what it is: herdsman daemon status"
 	}
 	return refused
 }
@@ -415,14 +461,11 @@ func (s *Supervisor) Install() (string, error) {
 	if err := checkPrivateHome(s.PrivateHome); err != nil {
 		return "", err
 	}
-	found, err := s.look()
+	found, err := s.lookBeside()
 	if err != nil {
 		return "", err
 	}
 	loaded := found.loaded
-	if found.manual() {
-		return "", s.otherDaemon(found.lock)
-	}
 	if found.noManager != nil {
 		return "", found.noManager
 	}
@@ -473,18 +516,18 @@ func (s *Supervisor) makeLogFolder() error {
 }
 
 // Start enables and starts the unit; an already loaded unit is left
-// running. Like Install, it refuses while a daemon of this account runs
-// outside the supervisor. One that takes the account lock after this look is
+// running. Like Install, it refuses while a daemon of this account or of this
+// folder runs outside the supervisor. One that takes its lock after this look is
 // not seen: the service is enabled then, and its manager tries again until
 // that daemon ends.
 func (s *Supervisor) Start() error {
 	s.begin()
-	found, err := s.look()
+	found, err := s.lookBeside()
 	if err != nil {
 		return err
 	}
-	if found.manual() {
-		return s.otherDaemon(found.lock)
+	if found.noManager != nil {
+		return found.noManager
 	}
 	_, err = s.start()
 	return err
