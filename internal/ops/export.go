@@ -277,7 +277,15 @@ func (fx exportEffect) Probe(_ context.Context, st Step) (Verdict, string, error
 // runtime's sockets and pid files, and snapshots, which are copied by record.
 // The note of the sign-in at a Cloud belongs to this computer: it has the id
 // of the computer, and the session itself is in the keychain here.
-var stateSkip = map[string]bool{"run": true, exportSnapshotDir: true, filepath.Join("daemon", "cloud.json"): true}
+// The settings that usage reports give to a tool belong to one run of it. They
+// can have the secret of that run and values of the person's own settings.
+var stateSkip = map[string]bool{
+	"run":                                     true,
+	exportSnapshotDir:                         true,
+	filepath.Join("daemon", "cloud.json"):     true,
+	filepath.Join("daemon", "usage-app"):      true,
+	filepath.Join("daemon", "usage-settings"): true,
+}
 
 // sidecar reports whether a file is one SQLite keeps beside a database. The
 // copy of the database already holds what is in it.
