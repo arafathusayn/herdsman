@@ -19,6 +19,10 @@ pushed can be only there. An undo from the export says what to fetch. A daemon
 from before 1.0.0 cannot name them: the export then warns, and --json has
 "repositories_checked": false.
 
+The daemon has to run. Its start converts the data of an earlier herdsman for
+good. To be able to go back to that version, export with it before you replace
+the program.
+
 A snapshot whose folder is missing stops the export, which names all of them:
 connect the volume that they are on and export again. If they are gone for good,
 name each with --leave-out. The export goes on without those, and names them on
