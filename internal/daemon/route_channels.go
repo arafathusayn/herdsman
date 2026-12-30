@@ -23,9 +23,12 @@ func (r routeChannels) Forget(_ context.Context, name, inbox string) error {
 		return nil
 	}
 	r.d.regMu.Lock()
-	e := r.d.forgetRoute(name)
+	e := r.d.forgetRoute(name, inbox)
 	r.d.regMu.Unlock()
-	if e != nil && e.Code != "unknown_route" {
+	if e != nil {
+		if e.Code == "unknown_route" { // it went, or another has the name, since the look above
+			return nil
+		}
 		return e
 	}
 	r.d.logf("route %s: its channel was forgotten with its deleted inbox", name)

@@ -370,18 +370,19 @@ func (d *Daemon) removeRoute(name string) *APIError {
 	if e := d.refuseStopping(); e != nil {
 		return e
 	}
-	return d.forgetRoute(name)
+	return d.forgetRoute(name, "")
 }
 
 // forgetRoute is removeRoute for the caller that holds regMu. The last step of
 // a delete calls it also while the daemon stops: the route's files are gone by
-// then, and Stop waits for the operation before it frees the account lock.
-func (d *Daemon) forgetRoute(name string) *APIError {
+// then, and Stop waits for the operation before it frees the account lock. With
+// an inbox, only a route that has this inbox is meant.
+func (d *Daemon) forgetRoute(name, inbox string) *APIError {
 	rf, err := ReadRoutes(d.cfg.PrivateHome)
 	if err != nil {
 		return Errf("internal", "%v", err)
 	}
-	if _, ok := rf.Routes[name]; !ok {
+	if e, ok := rf.Routes[name]; !ok || inbox != "" && filepath.Clean(e.Inbox) != filepath.Clean(inbox) {
 		return Errf("unknown_route", "route %s is not registered", name)
 	}
 	delete(rf.Routes, name)
