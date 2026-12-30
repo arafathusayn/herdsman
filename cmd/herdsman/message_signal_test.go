@@ -169,13 +169,8 @@ func TestMessageSignalReleasesLocks(t *testing.T) {
 
 // What a redacting stream holds back comes out before a signal ends the command.
 func TestMessageKeepsItsLastWordsOnASignal(t *testing.T) {
-	tools := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tools, secrets.ToolName), []byte("#!/bin/sh\necho supersecretvalue\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	var out bytes.Buffer
-	cmd, _ := startCourier(t, &out, []string{secrets.RefsVariable + "=T=s/a", testLastWords + "=last words super",
-		"PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH")})
+	cmd, _ := startCourier(t, &out, []string{secrets.RefsVariable + "=T=s/a", wdTestSecret + "=supersecretvalue", testLastWords + "=last words super"})
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	err := waitSignalled(t, cmd)
 	if code := cmd.ProcessState.ExitCode(); code != 128+int(syscall.SIGTERM) {

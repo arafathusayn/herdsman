@@ -43,7 +43,7 @@ func TestUsageStatusSaysWhatANewSignInDeletes(t *testing.T) {
 func TestUsageStatusTellsChangedSettingsFromAnEnd(t *testing.T) {
 	three := int64(3)
 	for other, says := range map[bool]string{
-		true:  "  The settings changed: the sign-in of ada@example.org is for another provider, client or domain than they have now, so nothing is recorded. Mind that a new sign-in deletes the 3 reports about your own account that wait at all addresses. Sign in again with: herdsman auth login --org acme\n",
+		true:  "  The settings changed: the saved sign-in of ada@example.org no longer matches the provider, client or required claims, such as the domain, in the current settings, so nothing is recorded. Mind that a new sign-in deletes the 3 reports about your own account that wait at all addresses. Sign in again with: herdsman auth login --org acme\n",
 		false: "  The sign-in of ada@example.org has ended, so nothing is recorded. Mind that",
 	} {
 		acme := acmeUsage(&daemonv1.UsageAddressStatus{Address: "https://a.example"})
@@ -51,6 +51,11 @@ func TestUsageStatusTellsChangedSettingsFromAnEnd(t *testing.T) {
 		d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{acme}}}
 		if _, out, _ := usageCall(t, d, "", "status"); !strings.Contains(out, says) || other && strings.Contains(out, "has ended") {
 			t.Errorf("%v:\n%s", other, out)
+		}
+		// Programs know "ended" for both, and an older daemon does not tell them apart.
+		code, out, _ := usageCall(t, d, "", "status", "--json")
+		if code != 1 || !strings.Contains(out, `"sign_in":"ended"`) || strings.Contains(out, `"settings_changed":true`) != other || strings.Contains(out, "settings_changed") != other {
+			t.Errorf("%v: %d, %s", other, code, out)
 		}
 	}
 }

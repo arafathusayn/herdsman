@@ -175,12 +175,12 @@ func TestSnapshotRestoresWithoutTheSource(t *testing.T) {
 // value is the keychain tool; every byte it prints goes through redaction.
 func TestSecretNeverReachesALogOrTail(t *testing.T) {
 	const value = "acceptance-Secret-9f3b1c"
-	tools := t.TempDir()
-	write(t, filepath.Join(tools, secrets.ToolName), "#!/bin/sh\nprintf '%s\\n' "+value+"\n")
-	if err := os.Chmod(filepath.Join(tools, secrets.ToolName), 0o755); err != nil {
+	tool := filepath.Join(t.TempDir(), "keychain-tool")
+	write(t, tool, "#!/bin/sh\nprintf '%s\\n' "+value+"\n")
+	if err := os.Chmod(tool, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(secrets.SetTool(tool))
 	t.Setenv("GATE_TOKEN", "from-the-parent-shell")
 
 	set, err := secrets.FromEnv(func(string) string { return "GATE_TOKEN=gate/account" }, secrets.System())

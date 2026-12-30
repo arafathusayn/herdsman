@@ -5,6 +5,8 @@
 package secrets
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // RefsVariable names the environment variable that lists the references. It
@@ -29,6 +32,10 @@ type Keychain interface {
 	Load(service, account string) (string, error)
 }
 
+// noReference is in the error about an entry. The entry is not: it can be the secret, put
+// where its reference belongs.
+const noReference = "not NAME=service/account; it has to name an item of the keychain, not hold the secret"
+
 // ParseRefs reads a reference list. A service may contain slashes; an account
 // may not, so the last slash separates them.
 func ParseRefs(spec string) ([]Ref, error) {
@@ -39,8 +46,13 @@ func ParseRefs(spec string) ([]Ref, error) {
 	for item := range strings.SplitSeq(spec, ",") {
 		name, location, ok := strings.Cut(strings.TrimSpace(item), "=")
 		slash := strings.LastIndexByte(location, '/')
-		if !ok || !envName.MatchString(name) || slash <= 0 || slash == len(location)-1 {
-			return nil, fmt.Errorf("secrets: reference %q is not NAME=service/account", item)
+		switch named := ok && envName.MatchString(name); {
+		case named && slash > 0 && slash < len(location)-1:
+		case named && strings.Trim(location, "=") != "":
+			return nil, fmt.Errorf("secrets: the entry for %s in %s is %s", name, RefsVariable, noReference)
+		default:
+			// Without more behind it, the name can be a key in base64, which ends with =.
+			return nil, fmt.Errorf("secrets: an entry of %s is %s", RefsVariable, noReference)
 		}
 		if slices.ContainsFunc(refs, func(r Ref) bool { return r.Env == name }) {
 			return nil, fmt.Errorf("secrets: %s is listed twice", name)
@@ -104,23 +116,80 @@ func (s *Set) Environ(base []string) []string {
 	return out
 }
 
-type systemKeychain struct{}
+// tool is the program that systemKeychain runs.
+var tool = ToolName
 
-// System is this machine's keychain.
-func System() Keychain { return systemKeychain{} }
+// SetTool puts another program in the place of the system's tool, so that no test asks the
+// real keychain. Only tests call it.
+func SetTool(program string) (restore func()) {
+	old := tool
+	tool = program
+	return func() { tool = old }
+}
+
+// longest is more than any secret has that fits into an environment.
+const longest = 1 << 20
+
+// answer keeps what the tool writes, up to longest. More of it ends the tool. The buffer is
+// not embedded, because io.Copy would then go past Write.
+type answer struct {
+	text bytes.Buffer
+	end  func()
+	long bool
+}
+
+func (a *answer) Write(b []byte) (int, error) {
+	if a.text.Len()+len(b) > longest {
+		a.long = true
+		a.end()
+		return 0, errors.New("too long")
+	}
+	return a.text.Write(b)
+}
+
+// systemKeychain runs the platform tool.
+type systemKeychain struct {
+	limit time.Duration // of one run, in which the system can ask a person
+	drain time.Duration // for the rest of the output, which a child of the tool can hold open
+}
+
+// System is this machine's keychain. Its limit is the one that the daemon has for a read
+// that a person may have to allow.
+func System() Keychain { return systemKeychain{limit: 2 * time.Minute, drain: time.Second} }
 
 // Load runs the platform tool. Its standard error is discarded and only the
 // exit code is reported, so no tool output can reach an error message.
-func (systemKeychain) Load(service, account string) (string, error) {
-	out, err := exec.Command(ToolName, toolArgs(service, account)...).Output()
-	if err != nil {
-		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
-			if strconv.Itoa(ee.ExitCode()) == notFoundExit {
-				return "", os.ErrNotExist
-			}
-			return "", fmt.Errorf("%s exited with code %d", ToolName, ee.ExitCode())
-		}
-		return "", fmt.Errorf("%s could not run", ToolName)
+func (k systemKeychain) Load(service, account string) (string, error) {
+	return k.load(tool, service, account)
+}
+
+// load does not take the tool out of the terminal's process group, so Ctrl-C ends both.
+func (k systemKeychain) load(tool, service, account string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), k.limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tool, toolArgs(service, account)...)
+	out := &answer{end: cancel}
+	cmd.Stdout, cmd.WaitDelay = out, k.drain
+	err := cmd.Run()
+	if out.long {
+		return "", fmt.Errorf("%s wrote more than %d bytes, which is no secret that herdsman can use", ToolName, longest)
 	}
-	return strings.TrimSuffix(string(out), "\n"), nil
+	if err == nil {
+		return strings.TrimSuffix(out.text.String(), "\n"), nil
+	}
+	exit, ended := errors.AsType[*exec.ExitError](err)
+	switch {
+	case ctx.Err() != nil:
+		return "", fmt.Errorf(noAnswer, k.limit)
+	case errors.Is(err, exec.ErrWaitDelay):
+		// The value can miss a part, and then nothing would hide the rest of it.
+		return "", fmt.Errorf("%s did not end its answer in time; run the command again", ToolName)
+	case !ended:
+		return "", fmt.Errorf("%s could not run", ToolName)
+	case !exit.Exited():
+		return "", fmt.Errorf("%s was ended by a signal before it answered; run the command again", ToolName)
+	case strconv.Itoa(exit.ExitCode()) == notFoundExit:
+		return "", os.ErrNotExist
+	}
+	return "", fmt.Errorf("%s exited with code %d", ToolName, exit.ExitCode())
 }

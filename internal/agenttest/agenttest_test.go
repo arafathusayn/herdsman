@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/secrets"
 )
 
 const childEnv = "HERDSMAN_AGENTTEST_CHILD"
@@ -24,7 +26,14 @@ func TestChild(t *testing.T) {
 		if err := exec.Command("claude", "--help").Run(); err == nil {
 			t.Fatal("the stand-in succeeded")
 		}
+	case "reads the keychain":
+		if _, err := secrets.System().Load("s", "a"); err == nil {
+			t.Fatal("the stand-in succeeded")
+		}
 	case "stubbed":
+		if refs, set := os.LookupEnv(secrets.RefsVariable); set {
+			t.Fatalf("a program of this test would read %s from the keychain", refs)
+		}
 		own := t.TempDir()
 		if err := os.WriteFile(filepath.Join(own, "claude"), []byte("#!/bin/sh\necho stub\n"), 0o700); err != nil {
 			t.Fatal(err)
@@ -37,15 +46,15 @@ func TestChild(t *testing.T) {
 }
 
 func TestATestThatReachesAnAgentFailsItsPackage(t *testing.T) {
-	for mode, fails := range map[string]bool{"reaches": true, "stubbed": false} {
+	for mode, names := range map[string]string{"reaches": "claude --help", "reads the keychain": keychainTool, "stubbed": ""} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestChild$", "-test.count=1")
-		cmd.Env = append(os.Environ(), childEnv+"="+mode, liveEnv+"=")
+		cmd.Env = append(os.Environ(), childEnv+"="+mode, liveEnv+"=", secrets.RefsVariable+"=T=s/a")
 		out, err := cmd.CombinedOutput()
-		if (err != nil) != fails {
+		if (err != nil) != (names != "") {
 			t.Errorf("%s: err = %v\n%s", mode, err, out)
 		}
-		if named := strings.Contains(string(out), "claude --help"); named != fails {
-			t.Errorf("%s: the command is named: %v\n%s", mode, named, out)
+		if !strings.Contains(string(out), names) {
+			t.Errorf("%s: the command is not named\n%s", mode, out)
 		}
 	}
 }

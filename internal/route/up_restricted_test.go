@@ -226,9 +226,10 @@ func TestBadSecretReferencesAreRefused(t *testing.T) {
 	r := newRig(t)
 	req := r.request("", "codex")
 	req.NoAdjutant = true
-	req.SecretRefs = "broken"
-	if _, err := route.PlanUp(req); err == nil {
-		t.Fatal("accepted")
+	// The daemon answers with this error, so it may not have a key that somebody put there.
+	req.SecretRefs = "TOKEN=sk-made-up"
+	if _, err := route.PlanUp(req); err == nil || strings.Contains(err.Error(), "made") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

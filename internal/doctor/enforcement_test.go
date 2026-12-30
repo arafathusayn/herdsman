@@ -2,9 +2,11 @@ package doctor
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -149,6 +151,33 @@ func TestEnforcementSecretReferences(t *testing.T) {
 		return found(name)
 	}
 	if got := level(t, run(t, p), secrets.ToolName); got != Fail {
+		t.Errorf("level = %s", got)
+	}
+}
+
+// People paste this report into issues.
+func TestEnforcementDoesNotShowAKeyInPlaceOfAReference(t *testing.T) {
+	for _, refs := range []string{"API_KEY=sk-made-up", "API_KEY=sk-made/up", "sk-made-up", "API-KEY=sk-made-up"} {
+		for _, c := range run(t, fakes(t, map[string]string{secrets.RefsVariable: refs})) {
+			if strings.Contains(fmt.Sprintf("%+v", c), "made") {
+				t.Errorf("%s: %+v", refs, c)
+			}
+		}
+	}
+}
+
+// The report looks for the program that is asked for the secrets, not for another one
+// with its name.
+func TestEnforcementLooksForTheToolThatIsUsed(t *testing.T) {
+	want := map[string]string{"darwin": "/usr/bin/security", "linux": "secret-tool"}[runtime.GOOS]
+	p := fakes(t, map[string]string{secrets.RefsVariable: "A=s/a"})
+	p.LookPath = func(name string) (string, error) {
+		if name == want {
+			return "", exec.ErrNotFound
+		}
+		return "/elsewhere/" + filepath.Base(name), nil
+	}
+	if got := level(t, run(t, p), want+" not found"); got != Fail {
 		t.Errorf("level = %s", got)
 	}
 }

@@ -49,7 +49,7 @@ func Implementers(ctx context.Context, env Env, d Deps) int {
 	var targets []target
 	for _, name := range watched(env) {
 		panes = append(panes, paneOf(env, name))
-		targets = append(targets, target{name, paneOf(env, name)})
+		targets = append(targets, target{name, paneOf(env, name), implLines})
 	}
 	d.wakeOn(ctx, panes)
 	for {
@@ -70,7 +70,7 @@ func Implementers(ctx context.Context, env Env, d Deps) int {
 				}
 			}
 			pane := paneOf(env, name)
-			text, status := d.readPane(ctx, pane, 40), d.agentStatus(ctx, pane)
+			text, status := d.readPane(ctx, pane, implLines), d.agentStatus(ctx, pane)
 			if stopped(ctx) {
 				break // a screen that was not read is no empty one
 			}
@@ -78,7 +78,7 @@ func Implementers(ctx context.Context, env Env, d Deps) int {
 			prev := st.read("hash-" + name)
 			st.write("hash-"+name, h)
 			reason, blocked := screenBlock(status, text, implBlockRE, implWorkRE, nil)
-			tell := newBlock(st, name, blocked, h, prev)
+			tell := newBlock(st, name, blocked, h, prev, h)
 			switch {
 			case blocked:
 				if tell {
@@ -140,7 +140,7 @@ func Reviewer(ctx context.Context, env Env, d Deps) int {
 				out = append(out, fmt.Sprintf("REVIEW %s %s", f, clock(d.Now())))
 			}
 		}
-		text, status := d.readPane(ctx, pane, 30), d.agentStatus(ctx, pane)
+		text, status := d.readPane(ctx, pane, revLines), d.agentStatus(ctx, pane)
 		if stopped(ctx) { // a screen that was not read is no empty one
 			if !printSaved(d, st, "watch reviewer", out) {
 				return 1
@@ -152,7 +152,7 @@ func Reviewer(ctx context.Context, env Env, d Deps) int {
 		st.write("hash-"+name, h)
 		// Once per screen change, like the waiter: an unchanged prompt on screen is the same event.
 		reason, blocked := screenBlock(status, text, revBlockRE, revWorkRE, nil)
-		tell := newBlock(st, name, blocked, h, prev)
+		tell := newBlock(st, name, blocked, h, prev, h)
 		if blocked {
 			if tell {
 				out = append(out, fmt.Sprintf("BLOCKED %s %s %s", name, reason, clock(d.Now())))
@@ -164,7 +164,7 @@ func Reviewer(ctx context.Context, env Env, d Deps) int {
 			return 1
 		}
 		if code, stop := d.sleepPass(d.Now().Add(poll), st, "watch reviewer", func() []string {
-			return statusRecheck(ctx, d, st, []target{{name, pane}}, revBlockRE, revWorkRE, nil)
+			return statusRecheck(ctx, d, st, []target{{name, pane, revLines}}, revBlockRE, revWorkRE, nil)
 		}); stop {
 			return code
 		}

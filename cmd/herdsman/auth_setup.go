@@ -166,6 +166,9 @@ func parseAuthSetup(args []string, open func() (io.ReadWriteCloser, error), clau
 	if fs.NArg() > 0 {
 		return s, false, errors.New("there is a value without its option; each one needs its own, such as --domain")
 	}
+	if err := namedFiles(fs, "client-file"); err != nil {
+		return s, false, err
+	}
 	if *file != "" {
 		id, secret, err := readClientFile(*file)
 		if err != nil {
