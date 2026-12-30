@@ -13,14 +13,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/statedir"
 )
 
-// Ensured is what Ensure does because no daemon runs.
-type Ensured int
-
-const (
-	Installs Ensured = iota // it makes the service file, and starts the service
-	Starts                  // the service file is there, and it starts the service
-)
-
 // Ensure makes sure that the daemon answers, for a command that found none. It only adds
 // what is missing: it never replaces a file, and never stops or restarts anything. A daemon
 // that runs or is starting is only waited for. What is not clear is refused. All of it has
@@ -28,45 +20,41 @@ const (
 //
 // It calls announce at most once, before it installs, enables or starts anything. Then it
 // looks at everything again, because much can change while a person is told.
-func (s *Supervisor) Ensure(ctx context.Context, announce func(Ensured)) error {
+//
+// The outcome says what this command did, also with an error. The error says only why it did
+// not go on.
+func (s *Supervisor) Ensure(ctx context.Context, announce func(Ensured)) (*EnsureOutcome, error) {
 	s.begin()
 	s.ctx = ctx
 	defer func() { s.ctx = nil }()
-	err := s.ensure(announce)
+	out := &EnsureOutcome{File: s.UnitPath()}
+	err := s.ensure(announce, out)
 	if err != nil && ctx.Err() != nil {
-		return ctx.Err() // A manager that was cut off says less.
+		err = ctx.Err() // A manager that was cut off says less.
 	}
-	return err
+	return out, err
 }
 
-func (s *Supervisor) ensure(announce func(Ensured)) error {
+func (s *Supervisor) ensure(announce func(Ensured), out *EnsureOutcome) error {
 	if !filepath.IsAbs(s.Binary) {
 		return fmt.Errorf("the binary path %s is not absolute", s.Binary)
 	}
-	told, installs := false, false
 	tell := func(what Ensured) {
-		if !told {
-			told, installs = true, what == Installs
+		if out.Announced == SaysNothing {
+			out.Announced = what
 			announce(what)
 		}
 	}
 	for {
-		next, err := s.prepare(tell)
+		next, err := s.prepare(tell, out)
 		switch next {
 		case lookAgain:
 		case answers:
+			out.Another = true
 			return nil
 		case startIt:
-			return s.startOnce(false)
-		case startNew:
-			if err != nil {
-				return s.madeFile(err)
-			}
-			return s.startOnce(true)
+			return s.startOnce(out)
 		default:
-			if installs {
-				err = fmt.Errorf("%w. This command installed nothing", err)
-			}
 			return err
 		}
 	}
@@ -76,15 +64,15 @@ func (s *Supervisor) ensure(announce func(Ensured)) error {
 type step int
 
 const (
-	refused   step = iota // nothing was made or started
+	refused   step = iota // nothing is started
 	lookAgain             // somebody else made the service file a moment ago
 	answers               // the daemon of somebody else answers
 	startIt               // the service can be started
-	startNew              // the service file is new; with an error it is not started
 )
 
-// prepare looks, tells and looks again. Then it makes the service file if there is none.
-func (s *Supervisor) prepare(tell func(Ensured)) (step, error) {
+// prepare looks, tells and looks again. Then it makes the service file if there is none, and
+// notes that and what it leaves behind.
+func (s *Supervisor) prepare(tell func(Ensured), out *EnsureOutcome) (step, error) {
 	// What runs is not judged, so this comes before the rest.
 	if next, err := s.waitForOther(); next != startIt {
 		return next, err
@@ -98,9 +86,12 @@ func (s *Supervisor) prepare(tell func(Ensured)) (step, error) {
 		tell(Starts)
 	} else {
 		if staged, err = s.stage(); err != nil {
+			if both, ok := errors.AsType[*leftoverError](err); ok {
+				out.Leftovers, err = append(out.Leftovers, both.left), both.err
+			}
 			return refused, err
 		}
-		defer os.Remove(staged)
+		defer func() { out.tidy(staged) }()
 		tell(Installs)
 	}
 
@@ -116,19 +107,20 @@ func (s *Supervisor) prepare(tell func(Ensured)) (step, error) {
 	case s.context().Err() != nil:
 		return refused, s.context().Err()
 	case s.remaining() == 0:
-		return refused, fmt.Errorf("the checks before the start did not end within %s, so nothing was started", s.wait())
+		return refused, fmt.Errorf("the checks before the start did not end within %s", s.wait())
 	case installed && !still:
-		return refused, fmt.Errorf("the service file %s was removed meanwhile, so nothing was started", s.UnitPath())
+		return refused, fmt.Errorf("the service file %s was removed meanwhile", s.UnitPath())
 	case installed:
 		return startIt, nil
 	case still:
 		return lookAgain, nil
 	}
-	linked, err := linkDurable(staged, s.UnitPath())
+	// The file can be there although it is not surely on the disk.
+	out.Made, err = linkDurable(staged, s.UnitPath())
 	switch {
-	case linked:
-		return startNew, err
-	case errors.Is(err, os.ErrExist):
+	case err == nil:
+		return startIt, nil
+	case !out.Made && errors.Is(err, os.ErrExist):
 		return lookAgain, nil
 	}
 	return refused, err
@@ -206,41 +198,45 @@ func (s *Supervisor) waitFor(by string) error {
 }
 
 // startOnce starts the service, unless another command does so at the same time.
-func (s *Supervisor) startOnce(made bool) error {
-	if startErr := s.startOwn(); startErr != nil {
-		by, err := s.taken()
-		switch {
-		case err == nil && by != "":
-			return s.waitFor(by)
-		case err != nil:
-			startErr = err
+func (s *Supervisor) startOnce(out *EnsureOutcome) error {
+	did, startErr := s.startOwn()
+	out.Enabled, out.Started = did.enabled, did.started
+	if startErr == nil {
+		if _, err := s.waitHello(); err != nil {
+			return fmt.Errorf("%w. Look at it with herdsman daemon status and in %s", err, s.logPath())
 		}
-		if made {
-			return s.madeFile(startErr)
-		}
+		return nil
+	}
+	by, err := s.taken()
+	switch {
+	case err != nil:
+		return err
+	case by == "":
 		return startErr
+	case out.asked():
+		// The daemon that runs or starts now can be the one that was asked for.
+		if _, err := s.waitHello(); err != nil {
+			return fmt.Errorf("%w; %s", err, by)
+		}
+		return nil
 	}
-	if _, err := s.waitHello(); err != nil {
-		return fmt.Errorf("%w; its service stays installed and enabled. Look at it with herdsman daemon status and in %s", err, s.logPath())
+	if err := s.waitFor(by); err != nil {
+		return err
 	}
+	out.Another = true
 	return nil
 }
 
-// madeFile adds to err what this command leaves behind.
-func (s *Supervisor) madeFile(err error) error {
-	return fmt.Errorf("%w. This command made the service file %s and leaves it there", err, s.UnitPath())
-}
-
 // startOwn is start, but systemd enables only what this herdsman writes.
-func (s *Supervisor) startOwn() error {
+func (s *Supervisor) startOwn() (did orders, err error) {
 	if s.goos() == "darwin" {
 		return s.start()
 	}
 	if err := s.reload(); err != nil {
-		return err
+		return did, err
 	}
 	if err := s.checkLoaded(); err != nil {
-		return fmt.Errorf("%w, so this command did not enable or start it; look at it with: systemctl --user cat %s", err, systemdUnit)
+		return did, fmt.Errorf("%w; look at it with: systemctl --user cat %s", err, systemdUnit)
 	}
 	return s.enableNow()
 }
@@ -268,10 +264,10 @@ func (s *Supervisor) ownUnit() (installed bool, err error) {
 	have, err := readSmall(path, maxUnit)
 	installed = !errors.Is(err, os.ErrNotExist)
 	if installed && err != nil {
-		return false, fmt.Errorf("the service file cannot be read (%v), so nothing was started; herdsman daemon install replaces it", err)
+		return false, fmt.Errorf("the service file cannot be read (%v); herdsman daemon install replaces it", err)
 	}
 	if installed && !s.wouldWrite(string(have)) {
-		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone and nothing was started; herdsman daemon install replaces it", path, s.Binary)
+		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone; herdsman daemon install replaces it", path, s.Binary)
 	}
 	if s.goos() == "darwin" {
 		return installed, nil
@@ -284,7 +280,7 @@ func (s *Supervisor) ownUnit() (installed bool, err error) {
 	if u.dropIns == "" && (u.state == "not-found" || installed && u.state == "loaded" && sameExecutable(u.file, path)) {
 		return installed, nil
 	}
-	return false, fmt.Errorf("%w, so it was left alone and nothing was started; look at it with: systemctl --user cat %s", u.notOurs(), systemdUnit)
+	return false, fmt.Errorf("%w, so it was left alone; look at it with: systemctl --user cat %s", u.notOurs(), systemdUnit)
 }
 
 // checkLoaded is an error unless the service that systemd has loaded is this herdsman's file
@@ -324,7 +320,7 @@ func (s *Supervisor) loadedUnit() (u loadedUnit, err error) {
 	for key, value := range map[string]*string{"LoadState=": &u.state, "FragmentPath=": &u.file, "DropInPaths=": &u.dropIns, "NeedDaemonReload=": &u.stale} {
 		var there bool
 		if *value, there = fieldText(out, key); !there {
-			return u, fmt.Errorf("systemd did not say %s for %s, so nothing was started", strings.TrimSuffix(key, "="), systemdUnit)
+			return u, fmt.Errorf("systemd did not say %s for %s", strings.TrimSuffix(key, "="), systemdUnit)
 		}
 	}
 	return u, nil
@@ -379,7 +375,7 @@ func (s *Supervisor) unitProgram(text string) (string, bool) {
 // cannot be taken back.
 func (s *Supervisor) checkData() error {
 	if _, err := ReadRoutes(s.PrivateHome); err != nil {
-		return fmt.Errorf("nothing was started, because the daemon could not read %s: %w", filepath.Join(s.PrivateHome, "daemon", "routes.json"), err)
+		return fmt.Errorf("the daemon could not read %s: %w", filepath.Join(s.PrivateHome, "daemon", "routes.json"), err)
 	}
 	return s.checkAccount()
 }
@@ -391,9 +387,9 @@ func (s *Supervisor) checkAccount() error {
 		// The daemon makes a new one, but not over what is left of another one.
 		for _, side := range []string{"-wal", "-shm", "-journal"} {
 			if _, err := os.Lstat(path + side); err == nil {
-				return fmt.Errorf("nothing was started, because %s is there without its database %s", path+side, path)
+				return fmt.Errorf("%s is there without its database %s", path+side, path)
 			} else if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("nothing was started, because the data cannot be checked: %w", err)
+				return fmt.Errorf("the data cannot be checked: %w", err)
 			}
 		}
 		return nil
@@ -410,15 +406,16 @@ func (s *Supervisor) checkAccount() error {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrSchemaOlder):
-		return fmt.Errorf("nothing was started, because the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. To convert it now: %s", path, anyway)
+		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. To convert it now: %s", path, anyway)
 	case errors.Is(err, store.ErrSchemaNewer):
-		return fmt.Errorf("nothing was started, because the data is from a newer herdsman: %w", err)
+		return fmt.Errorf("the data is from a newer herdsman: %w", err)
 	}
-	return fmt.Errorf("nothing was started, because the data cannot be checked: %w. To start the daemon all the same: %s", err, anyway)
+	return fmt.Errorf("the data cannot be checked: %w. To start the daemon all the same: %s", err, anyway)
 }
 
 // EnsureRunning is for a command that found no daemon, and starts it. When it is not
-// installed, it installs it as `herdsman daemon install` does. See Supervisor.Ensure.
+// installed, it installs it as `herdsman daemon install` does. See Supervisor.Ensure. What it
+// did goes to Stderr, also when the error is only that ctx has ended.
 //
 // It does so only for the usual folder. The account has one service, and one for a folder
 // that somebody uses for a trial would take its place.
@@ -438,20 +435,25 @@ func (a *AdminEnv) EnsureRunning(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := a.supervisor(home, usual.Root).Ensure(ctx, a.announce); err != nil {
+	out, err := a.supervisor(home, usual.Root).Ensure(ctx, a.announce)
+	for _, line := range out.Words(err) {
+		fmt.Fprintln(a.Stderr, "herdsman: "+line)
+	}
+	if err != nil {
 		return err
 	}
 	a.warnStale(usual.Root)
 	return nil
 }
 
-// announce says what a person did not ask for by name, and how to undo it.
+// announce says what a person did not ask for by name, and how to undo it. Another command can
+// still be faster, so the way back is only for what this one really does.
 func (a *AdminEnv) announce(what Ensured) {
 	text := "herdsman: the daemon was not running, so its service is being started. It goes on with recorded work, and starts at each login from now on\n" +
-		"herdsman: to stop it again: herdsman daemon stop\n"
+		"herdsman: if this command starts it, stop it again with: herdsman daemon stop\n"
 	if what == Installs {
 		text = "herdsman: the daemon was not installed, so it is being installed as your service and started. It goes on with recorded work, and starts at each login from now on\n" +
-			"herdsman: to undo this: herdsman daemon uninstall\n"
+			"herdsman: if this command installs it, undo that with: herdsman daemon uninstall\n"
 	}
 	fmt.Fprint(a.Stderr, text)
 }

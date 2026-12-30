@@ -55,9 +55,10 @@ A computer is signed in to one Cloud at a time.
 
 When the daemon is not running, this command starts it. When it is not installed
 either, this command installs it as herdsman daemon install does. It says so
-first. The daemon then goes on with recorded work and starts at each login. It
-stays installed, also when the sign-in fails or you stop this command. Undo it
-with herdsman daemon stop or herdsman daemon uninstall. Nothing is started for a
+first, and says what it did when that comes out otherwise. The daemon then goes
+on with recorded work and starts at each login. What this command installed
+stays, also when the sign-in fails or you stop this command. Undo it with
+herdsman daemon stop or herdsman daemon uninstall. Nothing is started for a
 folder of your own (HERDSMAN_STATE_DIR, HERDSMAN_PRIVATE_HOME), from a service
 file that this herdsman would not write, or when the data of the daemon is from
 another version or cannot be checked. A daemon that runs is never restarted.
