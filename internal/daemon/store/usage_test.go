@@ -339,14 +339,17 @@ func TestUsageMigrationKeepsNoOldYes(t *testing.T) {
 	if p, found, err := ReadUsagePerson(c, "acme"); err != nil || !found || p.SignIn == "" {
 		t.Errorf("%+v, %v, %v", p, found, err)
 	}
-	if err := KeepUsageEventsIn(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(string) bool { return true }); err != nil {
-		t.Fatal(err)
-	}
+	keepUsage(t, c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(string) bool { return true })
 	wantUsageRows(t, c, `limit={"name":"herdsman.usage.limit","attributes":{"service":"claude"}}:queued`, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
-	if err := KeepUsageEventsIn(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(service string) bool { return service != "claude" }); err != nil {
+	keepUsage(t, c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(service string) bool { return service != "claude" })
+	wantUsageRows(t, c, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
+}
+
+func keepUsage(t *testing.T, c Conn, org string, endpoints []string, keep, reports func(string) bool) {
+	t.Helper()
+	if err := c.Tx(func(tx Conn) error { return KeepUsageEventsIn(tx, org, endpoints, keep, reports) }); err != nil {
 		t.Fatal(err)
 	}
-	wantUsageRows(t, c, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
 }
 
 func TestReadUsageOfServices(t *testing.T) {
@@ -577,9 +580,7 @@ func TestUsageQueuesFollowTheSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	markUsage(t, c, events[0], UsageSent, true)
-	if err := KeepUsageEventsIn(c, usageAt.Org, []string{stays.Endpoint, "https://new.example"}, func(about string) bool { return about != "x" }, func(service string) bool { return service != "y" }); err != nil {
-		t.Fatal(err)
-	}
+	keepUsage(t, c, usageAt.Org, []string{stays.Endpoint, "https://new.example"}, func(about string) bool { return about != "x" }, func(service string) bool { return service != "y" })
 	wantUsageRows(t, c, "acme=1:queued", "other=1:queued", "otherx=1:queued", "othery=1:queued")
 }
 

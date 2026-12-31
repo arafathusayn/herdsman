@@ -136,3 +136,41 @@ func TestAllQueuesFollowTogether(t *testing.T) {
 	}
 	queues("nothing is owed any more", "acme")
 }
+
+// The end of the transaction can fail too, when everything in it went well.
+func TestAChangeIsOwedUntilItIsCommitted(t *testing.T) {
+	o := open(t)
+	o.must(store.PutUsageEvent(o.db, store.UsageQueue{Org: "gone", Endpoint: first}, "one", []byte("{}")))
+	for _, sql := range []string{
+		"CREATE TABLE parent (k INTEGER PRIMARY KEY)",
+		"CREATE TABLE child (k INTEGER REFERENCES parent(k) DEFERRABLE INITIALLY DEFERRED)",
+		"CREATE TRIGGER late AFTER DELETE ON usage_outbox BEGIN INSERT INTO child VALUES (1); END",
+	} {
+		_, err := o.db.Exec(sql)
+		o.must(err)
+	}
+	elsewhere := o.rules
+	elsewhere.Endpoints = []string{second}
+	var changes Changes
+	changes.Add(map[string]usage.Rules{"acme": elsewhere}, []string{"acme"})
+	follow := func(ok bool, left ...string) {
+		t.Helper()
+		changed, err := changes.Follow(o.db)
+		if (err == nil) != ok || !slices.Equal(changed, []string{"acme", "gone"}) {
+			t.Errorf("%v changed, %v", changed, err)
+		}
+		if orgs, err := store.UsageOutboxOrgs(o.db); err != nil || !slices.Equal(orgs, left) {
+			t.Errorf("%v have a queue, want %v (%v)", orgs, left, err)
+		}
+		for _, org := range changed {
+			if _, err := changes.Outbox(o.db, org).Deliver(o.rules, usage.Handover{Service: "claude"}); errors.Is(err, errBehind) == ok {
+				t.Errorf("%s, followed %v: %v", org, ok, err)
+			}
+		}
+	}
+	follow(false, "acme", "gone")
+	changes.Add(map[string]usage.Rules{"acme": o.rules, "gone": o.rules}, []string{"acme", "gone"})
+	_, err := o.db.Exec("INSERT INTO parent VALUES (1)")
+	o.must(err)
+	follow(true)
+}
