@@ -150,8 +150,16 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
+	// An early end says what the list skips, too.
+	printSkipped := func() {
+		skipped := slices.DeleteFunc(slices.Clone(plans), func(plan cleanPlan) bool { return plan.Blocked == "" })
+		if len(skipped) > 0 && options.bulk() && !*options.asJSON {
+			printCleanPlans(stdout, skipped, true)
+		}
+	}
 	chosen, stop := options.checkPlans(plans, true)
 	if stop != "" {
+		printSkipped()
 		fmt.Fprintf(stderr, "herdsman: %s\n", stop)
 		return 1
 	}
@@ -167,6 +175,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	planned, err := teardownPlansFor(dir, chosen)
 	if err != nil {
+		printSkipped()
 		return fail(stderr, err)
 	}
 	for _, warning := range planned.Warnings {
