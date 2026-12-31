@@ -53,6 +53,9 @@ func daemonEnv(stdin io.Reader, stdout, stderr io.Writer) *daemon.AdminEnv {
 		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0])}
 }
 
+// notStarted is in the text of up when it does not start the daemon by itself.
+const notStarted = daemon.NotStarted
+
 // daemonAdvice is about the daemon that the environment names.
 func daemonAdvice() daemon.Advice { return daemonEnv(nil, nil, nil).Advice("") }
 

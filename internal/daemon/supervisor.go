@@ -120,9 +120,12 @@ type Supervisor struct {
 	// system's).
 	UnitRoots []string
 
-	end time.Time       // the running command's deadline
-	off bool            // the running command turned the service off
-	ctx context.Context // the running command's; nil: it cannot be cancelled
+	end time.Time // the running command's deadline
+	off bool      // the running command turned the service off
+	// unasked is a start that nobody asked for: Ensure then makes no service file, and starts
+	// one over an empty database too.
+	unasked bool
+	ctx     context.Context // the running command's; nil: it cannot be cancelled
 }
 
 func (s *Supervisor) context() context.Context {

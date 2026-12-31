@@ -174,7 +174,7 @@ func foundHarnesses() []string {
 // withoutDaemon says what Enter does when no plan could be made because the
 // daemon, which makes it, is not running.
 func withoutDaemon(plan string) string {
-	if !strings.Contains(plan, rpc.NotRunning) {
+	if !strings.Contains(plan, rpc.NotRunning) && !strings.Contains(plan, notStarted) {
 		return plan
 	}
 	if err := daemonAdvice().Unasked(); err != nil {

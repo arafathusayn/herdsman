@@ -184,7 +184,7 @@ func exportFrom(folder string) string {
 		return ""
 	}
 	if errors.Is(convertsNothing(folder), store.ErrSchemaOlder) {
-		return "The data in " + folder + " is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it"
+		return "The data in " + folder + " is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it: herdsman export <new folder>"
 	}
 	return exportFirst
 }
@@ -255,7 +255,7 @@ func (s *Supervisor) otherFolder(verb string) error {
 		return nil
 	}
 	that := way{lead: "For that service", command: s.commandFor(u.folder, "status")}
-	if this, _ := u.runs(s.Binary, u.folder); this {
+	if this, _ := u.runs(s.Binary, u.folder); this && s.decided() {
 		that.before, that.command = exportBefore(u.folder), s.commandFor(u.folder, verb)
 	}
 	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. %s. %s",

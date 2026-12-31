@@ -79,18 +79,23 @@ func (a Advice) Missing(what, socket string, warned bool) string {
 	return what + ". " + p.String()
 }
 
+// NotStarted is in each text of Unasked.
+const NotStarted = "and this command does not start it"
+
 // Unasked is why a command must not start the daemon of this folder by itself, or nil when that
-// surely converts nothing. A person can still start it by name, but cannot take a conversion back.
+// surely converts nothing. A state folder has no service to start. A person can still start it by
+// name, but cannot take a conversion back.
 func (a Advice) Unasked() error {
 	if a.s == nil {
 		return nil // The start itself says what is wrong with the folder.
 	}
 	socket := SocketPath(a.dir.Root)
-	what := "the daemon is not running (socket " + socket + "), and this command does not start it"
+	what := "the daemon is not running (socket " + socket + "), " + NotStarted
 	err := convertsNothing(a.dir.Root)
 	switch {
-	case err == nil:
+	case err == nil && !a.dir.Overridden:
 		return nil
+	case err == nil:
 	case errors.Is(err, store.ErrSchemaNewer):
 		return fmt.Errorf("%s, because the data is from a newer herdsman: %w", what, err)
 	case !errors.Is(err, store.ErrSchemaOlder):
@@ -124,6 +129,10 @@ func (a Advice) start() way {
 	// The one service of an account is not for these folders unless it is there already.
 	if _, err := os.Lstat(a.s.UnitPath()); a.dir.Overridden || !a.Usual() && errors.Is(err, os.ErrNotExist) {
 		return a.s.byHand(a.s.PrivateHome, "No service runs the daemon of this folder, so it needs a terminal of its own, with the same environment", "To start it there")
+	}
+	if this, _ := a.s.installedUnit().runs(a.s.Binary, a.s.PrivateHome); this {
+		a.s.begin()
+		return a.s.loadedAdvice() // A drop-in can name another folder.
 	}
 	return a.s.serviceAdvice("start")
 }

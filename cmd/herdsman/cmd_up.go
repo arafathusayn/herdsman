@@ -75,10 +75,10 @@ confine.
 When usage is reported and nobody is signed in for an organisation, a warning
 names it and the sign-in command. The start goes on.
 
-up starts the daemon when it does not run. It does not when the data is from an
-earlier herdsman, or when that is not sure, because a start converts such data
-for good. It then says how to make an export first, names the command that
-starts the daemon, and exits 1 without a question.
+up starts the installed service when the daemon is down. If the format of the
+account data is then older or not sure, up exits 1 and says what to do next,
+because a start converts older data for good. It does the same when it is not
+sure that the service runs this herdsman in this folder. It asks no question.
 
 exit codes:
   0  the route is up, --dry-run printed the plan, or the form was canceled
@@ -491,13 +491,9 @@ func upHerdr(ctx context.Context, dryRun bool) (string, error) {
 	return "", errors.New("the herdr server did not come up")
 }
 
-// upStart runs daemon start; tests replace it.
-var upStart = func() ([]byte, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	return exec.Command(exe, "daemon", "start").CombinedOutput()
+// upStart starts the service that is there; tests replace it.
+var upStart = func(ctx context.Context) error {
+	return daemonEnv(nil, io.Discard, io.Discard).StartUnasked(ctx)
 }
 
 // upDaemon reaches the daemon. It starts one that is not there, but only when that surely
@@ -516,14 +512,17 @@ func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 		return sdk, nil
 	}
 	// A daemon that answers with an error runs, so a start is no way out.
-	if _, missing := errors.AsType[*rpc.NotRunningError](down); dryRun || !missing {
+	if _, missing := errors.AsType[*rpc.NotRunningError](down); !missing {
 		return nil, down
 	}
 	if err := daemonAdvice().Unasked(); err != nil {
 		return nil, err
 	}
-	if out, err := upStart(); err != nil {
-		return nil, fmt.Errorf("start the daemon: %v: %s", err, out)
+	if dryRun {
+		return nil, down
+	}
+	if err := upStart(ctx); err != nil {
+		return nil, fmt.Errorf("start the daemon: %w", err)
 	}
 	for range 50 {
 		if probe() == nil {
