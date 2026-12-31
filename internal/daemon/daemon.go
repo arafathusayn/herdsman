@@ -588,7 +588,13 @@ func (d *Daemon) unwindStart() {
 
 // Serve answers requests until Stop; it runs the scheduler too.
 func (d *Daemon) Serve(ctx context.Context) error {
+	if ctx.Err() != nil || d.refuseStopping() != nil {
+		d.stopUnserved()
+		return nil
+	}
 	if !d.cfg.Inspect {
+		// First of all: what follows lets agents answer and stops go on.
+		d.moveReportDeadlines()
 		go d.scheduler(ctx)
 		d.observeTurnsLater(ctx)
 		go d.tickNotices(ctx)
@@ -612,6 +618,17 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		<-errc
 		return nil
 	}
+}
+
+// stopUnserved ends a daemon whose stop came before it served. Callers can wait in
+// its open sockets already. They are turned away: an agent's report would be taken
+// against a deadline that only a daemon that serves moves.
+func (d *Daemon) stopUnserved() {
+	_ = d.ln.Close()
+	if d.worker != nil {
+		_ = d.worker.ln.Close()
+	}
+	d.Stop("stop")
 }
 
 // refuseStopping refuses to register or start a route once Stop has begun. The

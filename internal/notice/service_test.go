@@ -643,24 +643,138 @@ func TestFinalReport(t *testing.T) {
 	if fr.Token == "" {
 		t.Fatalf("final report claim: %+v", fr)
 	}
-	// The daemon restarts: the deadline moves once.
+	// The daemon restarts: the deadline moves once, and nobody who only reads it
+	// moves it, nor does the next restart.
+	w.advance(50 * time.Second)
 	s2 := New(store, w, Config{Now: w.clock, Boot: "boot-2"})
 	defer s2.Close()
-	w.advance(50 * time.Second)
-	got, _ := s2.ConfirmDeadlines("/r", "harbor")
-	if len(got) != 1 || !got[0].DeadlineMoved || !got[0].Deadline.Equal(w.clock().Add(time.Minute)) {
-		t.Fatalf("moved deadline: %+v", got)
+	stops := []Stop{{Repo: "/r", Route: "harbor", Op: "op-stop"}}
+	if err := s2.MoveDeadlines(stops); err != nil {
+		t.Fatal(err)
 	}
+	until := w.clock().Add(time.Minute)
+	w.advance(20 * time.Second)
 	s3 := New(store, w, Config{Now: w.clock, Boot: "boot-3"})
 	defer s3.Close()
-	again, _ := s3.ConfirmDeadlines("/r", "harbor")
-	if !again[0].Deadline.Equal(got[0].Deadline) {
-		t.Fatal("a second restart moved the deadline again")
+	for _, s := range []*Service{s2, s3} {
+		if err := s.MoveDeadlines(stops); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := s.FinalReports("/r", "harbor"); len(got) != 1 || !got[0].DeadlineMoved || !got[0].Deadline.Equal(until) {
+			t.Fatalf("moved deadline: %+v, not %v", got, until)
+		}
 	}
 	if _, err := s2.Ack(ctx, e, f.ID, fr.Token, OutcomeCompleted, "report sent"); err != nil {
 		t.Fatal(err)
 	}
 	_ = claim
+}
+
+// Which final reports get the one move: those that are open and that the route's
+// stop of now asked for, before this daemon run.
+func TestMoveDeadlinesTakesOnlyTheOpenReportsOfTheStop(t *testing.T) {
+	w := newWorld()
+	old := w.clock()
+	base := Notice{Kind: KindFinalReport, Repo: "/r", Route: "harbor", Issuer: "op-stop", State: StateIssued, Deadline: old, Boot: "boot-1"}
+	stop := Stop{Repo: "/r", Route: "harbor", Op: "op-stop"}
+	for name, c := range map[string]struct {
+		edit  func(*Notice)
+		stop  Stop
+		moves bool
+	}{
+		"issued":                      {stop: stop, moves: true},
+		"claimed":                     {edit: func(n *Notice) { n.State = StateClaimed }, stop: stop, moves: true},
+		"handled at the deadline":     {edit: func(n *Notice) { n.State, n.HandledAt = StateHandled, old }, stop: stop},
+		"returned":                    {edit: func(n *Notice) { n.State = StateReturned }, stop: stop},
+		"another kind":                {edit: func(n *Notice) { n.Kind = KindDispatch }, stop: stop},
+		"of an earlier stop":          {edit: func(n *Notice) { n.Issuer = "op-earlier" }, stop: stop},
+		"moved before":                {edit: func(n *Notice) { n.DeadlineMoved = true }, stop: stop},
+		"first issued after the move": {edit: func(n *Notice) { n.Boot = "boot-2" }, stop: stop},
+		"the route has a later stop": {edit: func(n *Notice) { n.Issuer = "op-earlier" },
+			stop: Stop{Repo: "/r", Route: "harbor", Op: "op-earlier"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := base
+			n.ID, n.Key, n.Execution, n.Seq = "n", "k", "e", 1
+			if c.edit != nil {
+				c.edit(&n)
+			}
+			store := NewMemStore()
+			if err := store.Tx(func(tx Tx) error {
+				return errors.Join(tx.PutRoute(RouteState{Repo: "/r", Route: "harbor", Stopping: true, StopOp: "op-stop", Grace: time.Minute}), tx.PutNotice(n))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s := New(store, w, Config{Now: w.clock, Boot: "boot-2"})
+			defer s.Close()
+			if err := s.MoveDeadlines([]Stop{c.stop}); err != nil {
+				t.Fatal(err)
+			}
+			got := n
+			if err := store.Tx(func(tx Tx) (err error) { got, _, err = tx.NoticeByID("n"); return err }); err != nil {
+				t.Fatal(err)
+			}
+			if moved := !got.Deadline.Equal(old); moved != c.moves || c.moves && (!got.Deadline.Equal(w.clock().Add(time.Minute)) || !got.DeadlineMoved || got.Boot != "boot-2") {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+// All deadlines count from one time, and reading the notices takes none of the grace.
+func TestMoveDeadlinesReadsOneTimeBehindTheNotices(t *testing.T) {
+	w := newWorld()
+	store := NewMemStore()
+	var stops []Stop
+	if err := store.Tx(func(tx Tx) error {
+		for _, route := range []string{"harbor", "quay"} {
+			if err := errors.Join(tx.PutRoute(RouteState{Repo: "/r", Route: route, Stopping: true, StopOp: "op-" + route, Grace: time.Minute}),
+				tx.PutNotice(Notice{ID: "n-" + route, Key: route, Kind: KindFinalReport, Repo: "/r", Route: route, Execution: "e-" + route, Issuer: "op-" + route, State: StateIssued, Boot: "boot-1"})); err != nil {
+				return err
+			}
+			stops = append(stops, Stop{Repo: "/r", Route: route, Op: "op-" + route})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(slowStore{store, w}, w, Config{Now: w.clock, Boot: "boot-2"})
+	defer s.Close()
+	begin := w.clock()
+	if err := s.MoveDeadlines(stops); err != nil {
+		t.Fatal(err)
+	}
+	until := begin.Add(20*time.Second + time.Minute) // Behind two reads, before the first write.
+	for _, stop := range stops {
+		if got, err := s.FinalReports(stop.Repo, stop.Route); err != nil || len(got) != 1 || !got[0].Deadline.Equal(until) {
+			t.Fatalf("%v %+v, not %v", err, got, until)
+		}
+	}
+}
+
+// slowStore takes ten seconds of the clock to read a route's notices, or to write one.
+type slowStore struct {
+	Store
+	w *world
+}
+
+func (s slowStore) Tx(fn func(Tx) error) error {
+	return s.Store.Tx(func(tx Tx) error { return fn(slowTx{tx, s.w}) })
+}
+
+type slowTx struct {
+	Tx
+	w *world
+}
+
+func (t slowTx) RouteNotices(repo, route string) ([]Notice, error) {
+	t.w.advance(10 * time.Second)
+	return t.Tx.RouteNotices(repo, route)
+}
+
+func (t slowTx) PutNotice(n Notice) error {
+	t.w.advance(10 * time.Second)
+	return t.Tx.PutNotice(n)
 }
 
 // Wait capacity: many executions hold waits at once while reads and acks

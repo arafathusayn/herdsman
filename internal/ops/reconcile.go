@@ -50,12 +50,33 @@ func (e *Engine) reconcileOperation(ctx context.Context, id string) error {
 
 func (e *Engine) running() ([]string, error) {
 	var ids []string
-	err := e.Read(func(c store.Conn) error {
-		var err error
-		ids, err = queryIDs(c, "SELECT id FROM operations WHERE state = 'running' ORDER BY id")
-		return err
-	})
+	err := e.Read(func(c store.Conn) (err error) { ids, err = runningIDs(c); return err })
 	return ids, err
+}
+
+func runningIDs(c store.Conn) ([]string, error) {
+	return queryIDs(c, "SELECT id FROM operations WHERE state = 'running' ORDER BY id")
+}
+
+// Running lists the operations that are not at an end and wait for no person. It
+// loads no other.
+func (e *Engine) Running() ([]*Operation, error) {
+	var out []*Operation
+	err := e.Read(func(c store.Conn) error {
+		ids, err := runningIDs(c)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			op, err := loadOperation(c, id)
+			if err != nil {
+				return err
+			}
+			out = append(out, op)
+		}
+		return nil
+	})
+	return out, err
 }
 
 // reconcileStep applies one verdict and reports whether the operation stopped.
