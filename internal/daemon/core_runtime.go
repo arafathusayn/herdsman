@@ -83,7 +83,9 @@ type coreRuntime struct {
 	app      *herdrapp.App
 	bindings core.Bindings
 
-	mu          sync.Mutex
+	mu sync.Mutex
+	// reconcilers are those that watch made, one for each core that is
+	// followed. A look at a core puts none here.
 	reconcilers map[string]*core.Reconciler
 	// registrar is the launch socket, opened by the first core step: a
 	// daemon whose routes never use core listens on nothing for it.
@@ -248,23 +250,30 @@ func (c *coreRuntime) provider(endpoint string) *core.Provider {
 	return p
 }
 
-// reconciler is the reconciler of an endpoint, made once.
-func (c *coreRuntime) reconciler(endpoint string) (*core.Reconciler, bool) {
+// followed is the reconciler that follows an endpoint, or nil.
+func (c *coreRuntime) followed(endpoint string) *core.Reconciler {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if r, ok := c.reconcilers[endpoint]; ok {
-		return r, false
-	}
-	r := &core.Reconciler{Socket: endpoint, Records: c.records, Procs: c.cfg.Procs, App: c.app, AppFor: c.appFor, Bindings: c.bindings,
-		HarnessNames: route.HarnessNames, Restricted: c.restricted, Emit: c.emit, Sessions: c.sessions(), Marks: c.noticeMarks}
-	c.reconcilers[endpoint] = r
-	return r, true
+	return c.reconcilers[endpoint]
 }
 
-// watch runs the reconciler of an endpoint until ctx ends, once.
+// newReconciler is a reconciler of an endpoint that nothing runs yet.
+func (c *coreRuntime) newReconciler(endpoint string) *core.Reconciler {
+	return &core.Reconciler{Socket: endpoint, Records: c.records, Procs: c.cfg.Procs, App: c.app, AppFor: c.appFor, Bindings: c.bindings,
+		HarnessNames: route.HarnessNames, Restricted: c.restricted, Emit: c.emit, Sessions: c.sessions(), Marks: c.noticeMarks}
+}
+
+// watch runs the reconciler of an endpoint until ctx ends, once. One that froze
+// stays the endpoint's, so nothing starts there until a person settles it.
 func (c *coreRuntime) watch(ctx context.Context, endpoint string) *core.Reconciler {
-	r, fresh := c.reconciler(endpoint)
-	if !fresh || c.cfg.NoReconcile {
+	c.mu.Lock()
+	r, known := c.reconcilers[endpoint]
+	if !known {
+		r = c.newReconciler(endpoint)
+		c.reconcilers[endpoint] = r
+	}
+	c.mu.Unlock()
+	if known || c.cfg.NoReconcile {
 		return r
 	}
 	c.d.bg.Add(1)
@@ -379,10 +388,13 @@ func (i coreInventory) Unknown(ctx context.Context, _ map[string]any) ([]inbox.U
 }
 
 // routeInventory classifies the core a route runs on, from the last pass or
-// from a pass made now.
+// from a pass made now. A core that is not followed gets that pass alone.
 func (c *coreRuntime) routeInventory(ctx context.Context, repo, name string) (core.Inventory, error) {
 	endpoint := c.endpointOf(repo, name)
-	r, _ := c.reconciler(endpoint)
+	r := c.followed(endpoint)
+	if r == nil {
+		r = c.newReconciler(endpoint)
+	}
 	if inv, ok := r.RouteInventory(repo, name); ok {
 		return inv, nil
 	}
