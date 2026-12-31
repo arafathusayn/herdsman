@@ -431,7 +431,7 @@ var settingsReaders = map[string]string{
 	"Daemon.existingRuntimeConfig": "answer to up and runtime doctor",
 	"loadWithoutView":              "answer, or left out by executionEndpoint and appFor",
 	"runtimeService.Doctor":        "answer to runtime doctor",
-	"loadPolicy":                   "answer, or the reason of an operation, which only whoever asks for it gets; restricted takes any error as a yes",
+	"loadPolicyNamed":              "answer, or the reason of an operation, which only whoever asks for it gets; restricted takes any error as a yes",
 	"routeService.upOnce":          "answer to up",
 	"routeService.request":         "answer to up",
 	"projectFile":                  "answer to config",
