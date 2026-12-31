@@ -228,7 +228,7 @@ func TestTheServiceOfAnotherFolderIsJudgedByItsOwnData(t *testing.T) {
 func onlyRefuses(t *testing.T, refusals ...error) {
 	t.Helper()
 	for _, err := range refusals {
-		if err != nil && (!strings.Contains(err.Error(), NotStarted) || strings.Contains(err.Error(), rpc.NotRunning)) {
+		if err != nil && (!strings.HasPrefix(err.Error(), "the daemon is not running (socket ") || !strings.Contains(err.Error(), NotStarted) || strings.Contains(err.Error(), rpc.NotRunning)) {
 			t.Errorf("the form of up does not know this as a refusal: %v", err)
 		}
 	}

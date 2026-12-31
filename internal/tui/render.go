@@ -146,6 +146,24 @@ func Truncate(s string, cols int) string {
 	return b.String()
 }
 
+// Wrap splits a line without styles into rows of at most cols cells, at a space where a row has
+// one. Only that space is lost. With no width yet, the line stays whole.
+func Wrap(line string, cols int) []string {
+	var rows []string
+	for Width(line) > cols {
+		n := len(Truncate(line, cols))
+		if n == 0 {
+			break
+		}
+		next := n
+		if i := strings.LastIndexByte(line[:n+1], ' '); i > 0 {
+			n, next = i, i+1
+		}
+		rows, line = append(rows, line[:n]), line[next:]
+	}
+	return append(rows, line)
+}
+
 // renderer paints frames in the normal screen, so that a form scrolls with the
 // terminal and what was typed stays visible afterwards. Only changed lines are
 // written. The cursor rests on the frame's last line.

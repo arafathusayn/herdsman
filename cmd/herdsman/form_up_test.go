@@ -490,7 +490,8 @@ func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
 	old := planProgram
 	t.Cleanup(func() { planProgram = old })
 	down := "herdsman up: " + (&rpc.NotRunningError{Socket: "/x/run/daemon.sock"}).Error() + "\n"
-	refused := "warning: w\nherdsman up: it is down, " + notStarted + ": why\n"
+	reason := "the daemon is not running (socket /x/run/daemon.sock), " + notStarted + ": why"
+	refused := "herdsman up: " + reason + "\n"
 	for name, c := range map[string]struct {
 		text       string
 		planned    bool
@@ -499,9 +500,15 @@ func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
 		"a plan":                        {"start route r1\n", true, "start route r1", "r1"},
 		"a plan that quotes both texts": {down + refused, true, strings.TrimRight(down+refused, "\n"), "why"},
 		"another failure":               {"herdsman up: bad\n", false, "herdsman up: bad", "bad"},
+		"a failure without a name":      {"could not build the plan: x", false, "could not build", "x"},
 		"no daemon":                     {down, false, "There is no plan to show, because the daemon is not running.\nIf you confirm, herdsman tries to start", "when the daemon runs."},
-		"a start that is refused":       {refused, false, "There is no plan to show, and the route cannot start yet: warning: w\nit is down, " + notStarted + ": why\nOnce that is fixed, confirm", "before it starts anything."},
-		"a refusal that quotes the way": {refused + down, false, "There is no plan to show, and the route cannot start yet: ", "before it starts anything."},
+		"no daemon, after a warning":    {"warning: w\n" + down, false, "warning: w\nThere is no plan to show, because", "when the daemon runs."},
+		"a start that is refused":       {"warning: w\n" + refused, false, "warning: w\nThere is no plan to show, and the route cannot start yet:\n" + reason + "\nOnce that is fixed, confirm", "before it starts anything."},
+		"a refusal that quotes no daemon": {refused[:len(refused)-1] + ", as " + rpc.NotRunning + " (socket y)\n", false,
+			"There is no plan to show, and the route cannot start yet:\n", "before it starts anything."},
+		"a failure that quotes no daemon": {"herdsman up: bad line: " + down, false, "herdsman up: bad line: ", "daemon.sock)"},
+		"a failure that quotes a refusal": {"herdsman up: bad line: " + reason + "\n", false, "herdsman up: bad line: ", "why"},
+		"a warning that quotes no daemon": {"warning: " + strings.TrimPrefix(down, "herdsman up: ") + "herdsman up: bad\n", false, "warning: the daemon", "herdsman up: bad"},
 	} {
 		planProgram = func([]string) (string, bool) { return c.text, c.planned }
 		// The plain form does not go on with Enter alone.

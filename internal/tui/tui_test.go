@@ -219,6 +219,28 @@ func paintAll(t *testing.T, r *renderer, frames ...string) []string {
 	return out
 }
 
+func TestWrap(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		cols int
+		want []string
+	}{
+		{"", 5, []string{""}},
+		{"fits", 4, []string{"fits"}},
+		{"one two three", 7, []string{"one two", "three"}},
+		{"one two three", 8, []string{"one two", "three"}},
+		{"one  two", 4, []string{"one ", "two"}},
+		{"abcdefgh", 3, []string{"abc", "def", "gh"}},
+		{"\u4e16\u754c\u4e16", 5, []string{"\u4e16\u754c", "\u4e16"}},
+		{"\u4e16", 1, []string{"\u4e16"}},
+		{"no width yet", 0, []string{"no width yet"}},
+	} {
+		if got := Wrap(c.line, c.cols); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("Wrap(%q, %d) = %q, want %q", c.line, c.cols, got, c.want)
+		}
+	}
+}
+
 func TestRendererPaintsOnlyChangedLines(t *testing.T) {
 	r := &renderer{w: &bytes.Buffer{}, cols: 80, rows: 24}
 	got := paintAll(t, r, "a\nb\nc", "a\nB\nc", "a\nB\nc")

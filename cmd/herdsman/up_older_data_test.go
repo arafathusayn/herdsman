@@ -110,7 +110,7 @@ func TestThePlanOfUpWithOlderData(t *testing.T) {
 	if planned || *starts != 0 || strings.Contains(said, rpc.NotRunning) || strings.Count(said, "make an export with it: herdsman export <new folder>") != 1 {
 		t.Errorf("a plan is %v, %d starts: %s", planned, *starts, said)
 	}
-	if got := upPlan(dry); !strings.Contains(got, "the route cannot start yet: the daemon is not running") || strings.Count(got, "make an export") != 1 || strings.Contains(got, "tries to start") {
+	if got := upPlan(dry); !strings.Contains(got, "the route cannot start yet:\nthe daemon is not running (socket ") || strings.Count(got, "make an export") != 1 || strings.Contains(got, "tries to start") {
 		t.Errorf("got %q", got)
 	}
 	// With data of this version the plan needs a daemon, and the form tries to start it.
@@ -130,9 +130,12 @@ func TestThePlanOfUpWithAServiceThatIsNotSure(t *testing.T) {
 	_, starts := upWithoutADaemon(t, 0)
 	real, asked := upPreview, 0
 	t.Cleanup(func() { upPreview = real })
-	upPreview = func() error { asked++; return errors.New("not running, " + notStarted + ": a stand-in") }
+	upPreview = func() error {
+		asked++
+		return errors.New("the daemon is not running (socket x), " + notStarted + ": a stand-in")
+	}
 	got := upPlan(append(append([]string{}, upArgs...), "--dry-run"))
-	if asked != 1 || *starts != 0 || !strings.Contains(got, "the route cannot start yet: not running, "+notStarted+": a stand-in\n") {
+	if asked != 1 || *starts != 0 || !strings.Contains(got, "the route cannot start yet:\nthe daemon is not running (socket x), "+notStarted+": a stand-in\n") {
 		t.Errorf("%d questions, %d starts: %s", asked, *starts, got)
 	}
 	var out, errs bytes.Buffer

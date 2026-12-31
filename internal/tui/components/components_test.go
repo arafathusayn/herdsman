@@ -258,6 +258,32 @@ func TestFormPlanScreen(t *testing.T) {
 	}
 }
 
+// What is longer than the screen is wide goes on in the next row, and the rows scroll.
+func TestThePlanScreenHidesNothing(t *testing.T) {
+	command := "  herdsman " + strings.Repeat("--repo web ", 9) + "--last"
+	reason := "There is none: " + strings.Repeat("socket and folder, ", 8) + "THE REASON\n" + command + "\n" + strings.Repeat("x", 170) + "END"
+	form := NewForm("T", plain).WithPlan(func([]any) string { return reason })
+	f, _ := send(t, form, tui.Resize{Cols: 80, Rows: 24}, key(tui.KeyEnter))
+	view := f.View()
+	for _, row := range strings.Split(view, "\n") {
+		if tui.Width(row) > 80 && row != command {
+			t.Errorf("%d cells are cut: %q", tui.Width(row), row)
+		}
+	}
+	joined := strings.ReplaceAll(view, "\n", " ")
+	if !strings.Contains(joined, strings.ReplaceAll(strings.Split(reason, "\n")[0], "\n", " ")) || !strings.Contains(view, "\n"+command+"\n") || !strings.Contains(view, "xEND") {
+		t.Errorf("got:\n%s", view)
+	}
+	f, _ = send(t, f, tui.Resize{Cols: 20, Rows: 7}, key(tui.KeyEnd))
+	if view = f.View(); !strings.Contains(view, "xEND") || strings.Contains(view, "THE REASON") {
+		t.Errorf("the end in a small window:\n%s", view)
+	}
+	f, _ = send(t, f, tui.Resize{Cols: 300, Rows: 24})
+	if view = f.View(); !strings.Contains(view, reason) {
+		t.Errorf("a wide window:\n%s", view)
+	}
+}
+
 func TestTextEditing(t *testing.T) {
 	var f Field = NewTextInput("A", "ac\nd")
 	if f.Value() != "ac d" {

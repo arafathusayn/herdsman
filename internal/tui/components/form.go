@@ -9,14 +9,31 @@ import (
 
 // PlanViewer shows read-only lines through a window that scrolls.
 type PlanViewer struct {
-	lines  []string
+	text   string
+	lines  []string // text, in rows of the width that there is
 	top    int
 	height int
 }
 
 // NewPlanViewer returns a viewer of text, showing height lines at a time.
 func NewPlanViewer(text string, height int) PlanViewer {
-	return PlanViewer{lines: strings.Split(tui.Clean(text), "\n"), height: max(height, 1)}
+	text = tui.Clean(text)
+	return PlanViewer{text: text, lines: strings.Split(text, "\n"), height: max(height, 1)}
+}
+
+// Within wraps the lines that are longer than cols cells, so that a reason or a warning can be
+// read to its end. An indented line can be a command to copy, so it stays one line.
+func (v PlanViewer) Within(cols int) PlanViewer {
+	v.lines = nil
+	for line := range strings.SplitSeq(v.text, "\n") {
+		if strings.HasPrefix(line, " ") {
+			v.lines = append(v.lines, line)
+			continue
+		}
+		v.lines = append(v.lines, tui.Wrap(line, cols)...)
+	}
+	v.top = min(v.top, v.last())
+	return v
 }
 
 // SetHeight changes the window and keeps it inside the text.
@@ -153,7 +170,7 @@ func (f Form) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	case tui.Resize:
 		f.rows, f.cols = msg.Rows, msg.Cols
 		if f.planning {
-			f.viewer = f.viewer.SetHeight(f.rows - framing)
+			f.viewer = f.viewer.SetHeight(f.rows - framing).Within(f.cols)
 		}
 		return f, nil
 	case tui.Paste:
@@ -243,7 +260,7 @@ func (f Form) submit() (tui.Model, tui.Cmd) {
 		return f.finish(Submitted)
 	}
 	f.planning = true
-	f.viewer = NewPlanViewer(f.plan(f.Values()), f.rows-framing)
+	f.viewer = NewPlanViewer(f.plan(f.Values()), f.rows-framing).Within(f.cols)
 	return f, nil
 }
 
