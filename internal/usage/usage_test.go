@@ -51,20 +51,31 @@ func (b *bench) Binding(usage.Rules, string) (by usage.Binding, err error) {
 }
 
 func (b *bench) Deliver(rules usage.Rules, h usage.Handover) (bool, error) {
-	if by, err := b.Binding(rules, h.Service); err != nil || by != h.Binding {
+	by, err := b.Binding(rules, h.Service)
+	switch {
+	case err != nil:
 		return false, err
+	case b.person == nil:
+		return false, usage.ErrNoSignIn
+	case !by.Person.Same(h.Binding.Person):
+		return false, nil
 	}
 	if b.uncommit != nil {
 		return false, b.uncommit
 	}
+	taken := true
 	for _, e := range h.Events {
+		if e.Personal && by != h.Binding {
+			taken = false
+			continue
+		}
 		if !rules.Allow(e.About) {
 			b.t.Errorf("queued an event about the account of another: %+v", e)
 		}
 		b.events[e.ID] = e
 		b.puts++
 	}
-	return true, nil
+	return taken, nil
 }
 
 func (b *bench) begin(service string) usage.SessionKey {
@@ -463,6 +474,39 @@ func TestANumberOfTheSameMomentDoesNotLabel(t *testing.T) {
 	if got := b.limits(); len(got) != 0 {
 		t.Errorf("%v", got)
 	}
+}
+
+// A session has room for so many limits that wait. One more is lost, and that is noted. The
+// same ones again need no room.
+func TestTooManyLimitsOfASession(t *testing.T) {
+	b := newBench(t)
+	b.rules.Endpoints = []string{"https://a.example"}
+	memory := usage.InRAM()
+	b.tracker = usage.New(b, memory, tools.All(), b.rules, func() time.Time { return b.now })
+	s := b.begin("claude")
+	b.uncommit = errors.New("full")
+	read := func(conversation string, percent float64) {
+		_ = b.tracker.Line(s, b.line(conversation, percent))
+		_ = b.tracker.Metrics(s, b.point(conversation, "org", 1))
+	}
+	wait := func(want int, lost bool) {
+		t.Helper()
+		since, err := b.tracker.Lost()
+		b.must(err)
+		waiting, _, err := memory.Pending(0, 1000)
+		b.must(err)
+		if len(waiting) != want || since.IsZero() == lost {
+			t.Errorf("%d wait, want %d; a loss since %v", len(waiting), want, since)
+		}
+	}
+	for i := range 256 {
+		read(fmt.Sprint(i%64), float64(1+i/64))
+	}
+	wait(256, false)
+	read("63", 4)
+	wait(256, false)
+	read("63", 5)
+	wait(256, true)
 }
 
 func TestAnAccountThatCannotBeRememberedLabelsNothing(t *testing.T) {

@@ -78,17 +78,28 @@ func (p peopleStore) change(write func(c store.Conn) error, tell func(org string
 }
 
 func (p peopleStore) SignIn(ctx context.Context, r identity.Record) (deleted identity.Deleted, err error) {
+	another := false
 	held := store.UsagePerson{Issuer: r.Person.Issuer, Subject: r.Person.Subject, Email: r.Person.Email, Client: r.Client, SignIn: r.ID, SignedIn: p.d.now()}
 	err = p.change(func(c store.Conn) error {
 		return c.Tx(func(tx store.Conn) error {
 			if err := ctx.Err(); err != nil { // The turn to write can have taken a while.
 				return err
 			}
+			before, found, err := store.ReadUsagePerson(tx, p.org)
+			if err != nil {
+				return err
+			}
+			another = !found || before.Issuer != held.Issuer || before.Subject != held.Subject
 			gone, err := store.SignInUsageIn(tx, p.org, held)
 			deleted = identity.Deleted(gone)
 			return err
 		})
-	}, p.d.usage.senders.Resume)
+	}, func(org string) {
+		p.d.usage.senders.Resume(org) // It ends a request at once, and forget can wait for a message.
+		if another {
+			p.forget(org)
+		}
+	})
 	return deleted, err
 }
 
@@ -100,7 +111,18 @@ func (p peopleStore) End() error {
 }
 
 func (p peopleStore) SignOut() error {
-	return p.change(func(c store.Conn) error { return store.SignOutUsage(c, p.org) }, p.d.usage.senders.Forget)
+	return p.change(func(c store.Conn) error { return store.SignOutUsage(c, p.org) }, func(org string) {
+		p.d.usage.senders.Forget(org) // As in SignIn. What it reads again is empty by now.
+		p.forget(org)
+	})
+}
+
+// forget deletes what the sessions of a person left in the memory. It does not wait for the
+// next look at the settings: the same person can be back before that.
+func (p peopleStore) forget(org string) {
+	if err := p.d.usage.group.Purge(org); err != nil {
+		p.d.logf("usage: what waits for %s is not deleted yet, and does not go out: %v", org, err)
+	}
 }
 
 func (p peopleStore) Cleaned() error {

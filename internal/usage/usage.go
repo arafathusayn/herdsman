@@ -1,7 +1,8 @@
 // Package usage turns what the agents' tools say about their use into the events
-// that the machine's owner may report. It keeps what it holds in memory only.
+// that the machine's owner may report. It knows no file and no database.
 // It owns the types and the interfaces that the packages around it meet: tools
-// reads the messages, receiver takes them in, and outbox stores the events.
+// reads the messages, receiver takes them in, outbox stores the events, and
+// localfile keeps the sessions.
 package usage
 
 import (
@@ -20,7 +21,8 @@ type Person struct {
 	SignIn string
 }
 
-func (p Person) same(other Person) bool {
+// Same says whether it is the same person, also in another sign-in.
+func (p Person) Same(other Person) bool {
 	return p.Issuer == other.Issuer && p.Subject == other.Subject
 }
 
@@ -45,6 +47,11 @@ type Event struct {
 	// machine only.
 	Service  string
 	Personal bool
+	// To are the addresses that it was made for. It goes to no other one, also when the
+	// settings have others by the time that it is delivered.
+	To []string
+	// Origin is kept beside the event and is no part of it.
+	Origin Origin `json:"-"`
 }
 
 // Replaces says whether the event takes the place of one with the same ID. A limit only
@@ -89,30 +96,13 @@ type Handover struct {
 type Outbox interface {
 	// Binding returns the one of now for a service.
 	Binding(rules Rules, service string) (Binding, error)
-	// Deliver queues the events for the addresses of the rules, and the personal ones
-	// only for those that the consent reaches. When the binding is another one by now,
-	// it queues nothing and returns false, and so it does when nobody is signed in. All of it is one step: nobody signs out in
-	// between.
+	// Deliver queues the events for those of their addresses that are in the rules. The
+	// personal ones need the whole binding of the handover, and go only where the consent
+	// reaches. The others need only the same person. It returns false when it left any out,
+	// which nobody can deliver any more, and ErrNoSignIn when nobody is signed in now. All
+	// of it is one step: nobody signs out in between.
 	Deliver(rules Rules, h Handover) (bool, error)
 }
-
-// Memory keeps what is on its way to the outbox. Nothing is published that it could
-// not keep.
-type Memory interface {
-	// Save keeps a handover before the outbox gets it.
-	Save(session SessionKey, h Handover) error
-	// Clear forgets what Save kept, after the outbox took it or refused it.
-	Clear(session SessionKey, h Handover) error
-}
-
-// NoMemory keeps nothing, and never fails.
-type NoMemory struct{}
-
-// Save implements Memory.
-func (NoMemory) Save(SessionKey, Handover) error { return nil }
-
-// Clear implements Memory.
-func (NoMemory) Clear(SessionKey, Handover) error { return nil }
 
 // Rules are the owner's settings for one organisation at one moment: what it
 // gets, and where. Nobody changes them. Other settings are other Rules.
@@ -136,6 +126,19 @@ func (r Rules) company(service, account string) bool {
 
 // Keeps says whether an event about a service may still go out. One about none may.
 func (r Rules) Keeps(service string) bool { return service == "" || r.reports(service) }
+
+// fits says whether a handover may still go out: to all of its addresses, and about its
+// services and accounts.
+func (r Rules) fits(h Handover) bool {
+	return !slices.ContainsFunc(h.Events, func(e Event) bool {
+		return len(r.still(e.To)) < len(e.To) || !r.Allow(e.About) || !r.Keeps(e.Service)
+	})
+}
+
+// still returns the addresses that are in the rules too.
+func (r Rules) still(to []string) []string {
+	return slices.DeleteFunc(slices.Clone(to), func(to string) bool { return !slices.Contains(r.Endpoints, to) })
+}
 
 const (
 	aboutCompany  = "company:"

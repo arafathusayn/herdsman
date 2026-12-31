@@ -430,6 +430,8 @@ In settings that are there already, it is the value of `endpoints` for your orga
 
 The server refuses reports for the first minute after `init`, and for a minute after `end-access`. herdsman keeps them and tries again by itself, normally in about an hour, while the daemon runs and usage reporting is on. Look at `herdsman usage status` after that. If the Cloud still refuses them, ask an admin of the Cloud first.
 
+When you switch usage reporting off, the reports that already wait are kept, and they can go out when it is on again. A sign-out deletes them.
+
 **Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits for that organisation is deleted. When a sign-in could delete something, the command says so before it opens the browser. Afterwards it says how many it deleted, if there were any and the daemon gives the number.
 
 A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.

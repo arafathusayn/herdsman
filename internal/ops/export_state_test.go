@@ -12,6 +12,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/usage/localfile"
 )
 
 const lockProbeEnv = "HERDSMAN_TEST_LOCK_PROBE"
@@ -111,6 +112,30 @@ func TestExportLeavesTheSettingsOfARunningTool(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(dest, "state", "daemon", "usage-apple")); got != "kept" {
 		t.Errorf("a file with a similar name: %q", got)
+	}
+	if err := ops.Import(context.Background(), dest, filepath.Join(t.TempDir(), "state")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The sessions that run belong to this computer and to its tools.
+func TestExportLeavesTheUsageSessions(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	run := filepath.Join(r.state, "run")
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := localfile.Open(filepath.Join(run, "usage.db"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	dest := filepath.Join(t.TempDir(), "export")
+	if _, err := r.rec.Export(context.Background(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "state", "run")); !os.IsNotExist(err) {
+		t.Errorf("the sessions are in the export: %v", err)
 	}
 	if err := ops.Import(context.Background(), dest, filepath.Join(t.TempDir(), "state")); err != nil {
 		t.Fatal(err)

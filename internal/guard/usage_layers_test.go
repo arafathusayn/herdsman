@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,40 @@ func TestUsageSendingImportsNoneOfItsAdapters(t *testing.T) {
 	importsOnly(t, "usage/send", "internal/usage")
 	importsOnly(t, "usage/send/otlphttp", "internal/usage", "internal/usage/send", "internal/otlp")
 	importsOnly(t, "usage/send/storequeue", "internal/usage", "internal/usage/send", "internal/usage/outbox", "internal/daemon/store")
+}
+
+// The file of the sessions knows the rules and SQLite, and nothing of the outbox.
+func TestUsageFileKnowsOnlyTheRules(t *testing.T) {
+	importsOnly(t, "usage/localfile", "internal/usage", "internal/sqlitefile")
+}
+
+// Nothing in the program opens the file of the sessions yet. Whoever does it first has to
+// decide which sessions still run after a start, and removes this test.
+func TestNobodyOpensTheFileOfTheUsageSessions(t *testing.T) {
+	files := 0
+	for _, root := range []string{"internal", "cmd", "sdk"} {
+		err := filepath.WalkDir(filepath.Join(repoRoot, root), func(path string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			file, err := filepath.Rel(repoRoot, path)
+			if err != nil {
+				return err
+			}
+			files++
+			imports, err := fileImports(repoRoot, file)
+			if slices.Contains(imports, rootModule+"/internal/usage/localfile") {
+				t.Errorf("%s has the file of the usage sessions", file)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files == 0 {
+		t.Error("no files, so this test looks at nothing")
+	}
 }
 
 // How a tool is made to report knows nothing of who starts the tool.
