@@ -6,6 +6,9 @@ import "fmt"
 // sign-in that is still good often passes.
 const TriesAgain = "herdsman tries again by itself, normally in about an hour, while the daemon runs and usage reporting is on"
 
+// QueueFull is what a full queue does.
+const QueueFull = "While the queue is full, a new report takes the place of the oldest one that waits"
+
 // SignInCosts says what a new sign-in of the same person deletes, when so many reports about
 // their own account wait. It is empty when that is nothing, or when it is not known.
 func SignInCosts(personal int64) string {

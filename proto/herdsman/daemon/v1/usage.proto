@@ -112,6 +112,9 @@ message UsageAddressStatus {
   // What the problem is about: "sign_in", "access" or "address". Empty for no
   // problem, and for one that needs nothing from the person.
   string fix = 10;
+  // The queue has no room for one more. While that is so, a new report takes the place
+  // of the oldest one that waits.
+  bool full = 11;
 }
 
 // UsageLimitReading is how much of a limit was used.

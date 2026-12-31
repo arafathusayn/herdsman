@@ -233,6 +233,7 @@ type usageAddressJSON struct {
 	Stopped     bool       `json:"stopped"`
 	Refused     int64      `json:"refused"`
 	LastRefusal string     `json:"last_refusal,omitempty"`
+	Full        bool       `json:"full"`
 }
 
 type usageOrgJSON struct {
@@ -284,7 +285,7 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 			if got.GetEnabled() && a.GetProblem() != "" {
 				code = 1
 			}
-			org.Addresses = append(org.Addresses, usageAddressJSON{a.GetAddress(), a.GetWaiting(), timeOrNil(a.GetLastSuccess()), a.GetProblem(), a.GetAdvice(), a.GetStopped(), a.GetRefused(), a.GetLastRefusal()})
+			org.Addresses = append(org.Addresses, usageAddressJSON{a.GetAddress(), a.GetWaiting(), timeOrNil(a.GetLastSuccess()), a.GetProblem(), a.GetAdvice(), a.GetStopped(), a.GetRefused(), a.GetLastRefusal(), a.GetFull()})
 		}
 		for _, l := range o.GetLimits() {
 			org.Limits = append(org.Limits, usageLimitJSON{l.GetService(), l.GetPlan(), l.GetLimit(), l.GetWindowSeconds(), l.GetUsedPercent(), timeOrNil(l.GetResetsAt()), timeOrNil(l.GetObservedAt())})
@@ -388,6 +389,9 @@ func writeUsageOrg(b *strings.Builder, o usageOrgJSON) {
 			last = "the last report was taken at " + local(a.LastSuccess)
 		}
 		fmt.Fprintf(b, "  %s: %s; %d waiting.\n", approvals.Shown(a.Address), last, a.Waiting)
+		if a.Full {
+			fmt.Fprintf(b, "    %s.\n", doctor.QueueFull)
+		}
 		if a.Problem != "" {
 			fmt.Fprintf(b, "    In the way: %s\n", a.Problem)
 			if a.Advice != "" {

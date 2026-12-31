@@ -341,6 +341,24 @@ func TestSendingFollowsTheSettingsAtOnce(t *testing.T) {
 	want(t, "the new address", after.got(), "ada@example.org 3")
 }
 
+// What was answered makes room, so only reports that wait fill a queue.
+func TestTheStatusSaysWhenAQueueIsFull(t *testing.T) {
+	s, p := newAuthHarness(t)
+	s.d.cfg.HoldUsage = true
+	s.reportsTo("https://a.example")
+	s.mustLogIn(p, "acme")
+	if _, err := s.d.acctDB.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO usage_outbox(org, endpoint, event_id, body, state) SELECT 'acme', 'https://a.example', i, X'31', iif(i = 1, 'sent', 'queued') FROM n`, store.UsageOutboxRows); err != nil {
+		t.Fatal(err)
+	}
+	for _, full := range []bool{false, true} {
+		if got := s.usage("acme").GetOrgs()[0].GetAddresses()[0]; got.GetFull() != full {
+			t.Errorf("with %d that wait, full is %v", got.GetWaiting(), got.GetFull())
+		}
+		s.report("acme", usage.Event{ID: "new"})
+	}
+}
+
 // A request that is under way ends when its organisation leaves the settings, and its
 // reports are gone with it.
 func TestARequestEndsWithItsOrganisation(t *testing.T) {

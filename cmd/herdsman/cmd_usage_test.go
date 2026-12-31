@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -107,6 +108,20 @@ func TestUsageStatusSaysWhatIsInTheWay(t *testing.T) {
 	older := rpc.Errorf(rpc.Unimplemented, "no such procedure: x")
 	if code, _, errs := usageCall(t, &usageDaemon{err: older}, "", "status"); code != 1 || !strings.Contains(errs, " daemon status") || strings.Contains(errs, "no such procedure") {
 		t.Errorf("%d, %s", code, errs)
+	}
+}
+
+func TestUsageStatusSaysThatTheQueueIsFull(t *testing.T) {
+	address := &daemonv1.UsageAddressStatus{Address: "https://a.example", Waiting: 9_999}
+	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{acmeUsage(address)}}}
+	for _, full := range []bool{false, true} {
+		address.Full = full
+		if code, out, _ := usageCall(t, d, "", "status"); code != 0 || strings.Contains(out, "While the queue is full, a new report takes the place of the oldest one that waits.\n") != full {
+			t.Errorf("full is %v: %d, %s", full, code, out)
+		}
+		if _, out, _ := usageCall(t, d, "", "status", "--json"); !strings.Contains(out, fmt.Sprintf(`"full":%v`, full)) {
+			t.Error(out)
+		}
 	}
 }
 

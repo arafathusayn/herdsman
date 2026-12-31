@@ -434,7 +434,7 @@ When you switch usage reporting off, the reports that already wait are kept, and
 
 **Do not sign in again to hurry it.** A new `herdsman auth login` deletes the reports about your own account that still wait, and needs a new yes for the next ones. If somebody else signs in than before, everything that waits for that organisation is deleted. When a sign-in could delete something, the command says so before it opens the browser. Afterwards it says how many it deleted, if there were any and the daemon gives the number.
 
-A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped.
+A computer keeps at most 10,000 waiting reports for each address. When more wait, the oldest are dropped. While that is so, `herdsman usage status` says that the queue is full.
 
 No command shows the usage at the Cloud. A program can ask for it with the [Go SDK](sdk.md). For a weekly report from a file, use an [OpenTelemetry Collector](usage-collector.md).
 
