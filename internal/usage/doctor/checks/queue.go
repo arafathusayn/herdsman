@@ -11,7 +11,7 @@ import (
 // longest is how long a report can wait before something is in the way.
 const longest = 24 * time.Hour
 
-// QueueCheck looks whether reports wait too long, or were refused.
+// QueueCheck looks whether reports wait too long, have no room any more, or were refused.
 type QueueCheck struct {
 	Facts
 	Now func() time.Time
@@ -36,6 +36,8 @@ func (c QueueCheck) Look(ctx context.Context) []doctor.Finding {
 func (c QueueCheck) queue(org string, a *daemonv1.UsageAddressStatus) doctor.Finding {
 	since := time.Unix(a.GetWaitingSince(), 0)
 	switch {
+	case a.GetFull():
+		return failed(status(org), "%d reports wait. %s", a.GetWaiting(), doctor.QueueFull)
 	case a.GetWaitingSince() != 0 && c.Now().Sub(since) > longest:
 		return failed(status(org), "%d reports wait, the oldest since %s", a.GetWaiting(), since.Local().Format("2006-01-02 15:04"))
 	case a.GetRefused() > 0:

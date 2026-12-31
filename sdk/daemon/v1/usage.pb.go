@@ -472,7 +472,10 @@ type UsageAddressStatus struct {
 	WaitingSince int64 `protobuf:"varint,9,opt,name=waiting_since,json=waitingSince,proto3" json:"waiting_since,omitempty"`
 	// What the problem is about: "sign_in", "access" or "address". Empty for no
 	// problem, and for one that needs nothing from the person.
-	Fix           string `protobuf:"bytes,10,opt,name=fix,proto3" json:"fix,omitempty"`
+	Fix string `protobuf:"bytes,10,opt,name=fix,proto3" json:"fix,omitempty"`
+	// The queue has no room for one more. While that is so, a new report takes the place
+	// of the oldest one that waits.
+	Full          bool `protobuf:"varint,11,opt,name=full,proto3" json:"full,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -575,6 +578,13 @@ func (x *UsageAddressStatus) GetFix() string {
 		return x.Fix
 	}
 	return ""
+}
+
+func (x *UsageAddressStatus) GetFull() bool {
+	if x != nil {
+		return x.Full
+	}
+	return false
 }
 
 // UsageLimitReading is how much of a limit was used.
@@ -1019,7 +1029,7 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	" \x01(\bR\rotherSettings\x12\x1c\n" +
 	"\tunchecked\x18\v \x01(\bR\tunchecked\x12.\n" +
 	"\x10personal_waiting\x18\f \x01(\x03H\x00R\x0fpersonalWaiting\x88\x01\x01B\x13\n" +
-	"\x11_personal_waiting\"\xab\x02\n" +
+	"\x11_personal_waiting\"\xbf\x02\n" +
 	"\x12UsageAddressStatus\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x18\n" +
 	"\awaiting\x18\x02 \x01(\x03R\awaiting\x12!\n" +
@@ -1031,7 +1041,8 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\flast_refusal\x18\b \x01(\tR\vlastRefusal\x12#\n" +
 	"\rwaiting_since\x18\t \x01(\x03R\fwaitingSince\x12\x10\n" +
 	"\x03fix\x18\n" +
-	" \x01(\tR\x03fix\"\xdf\x01\n" +
+	" \x01(\tR\x03fix\x12\x12\n" +
+	"\x04full\x18\v \x01(\bR\x04full\"\xdf\x01\n" +
 	"\x11UsageLimitReading\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x12\n" +
 	"\x04plan\x18\x02 \x01(\tR\x04plan\x12\x14\n" +

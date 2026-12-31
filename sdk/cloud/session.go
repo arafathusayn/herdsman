@@ -268,7 +268,8 @@ func (k *keeper) owes() bool {
 }
 
 // finish deletes the session of somebody who has signed out and tells the Cloud, the one
-// also when the other fails. What failed is still owed.
+// also when the other fails. What failed is still owed, but not what the Cloud refused for
+// good: only this call gives that error.
 func (k *keeper) finish(ctx context.Context) error {
 	if k.leaving {
 		s, err := k.read(ctx)

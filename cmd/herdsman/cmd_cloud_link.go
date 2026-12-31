@@ -251,14 +251,14 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	case err != nil:
 		return fail(hintDaemon(err, false))
 	case got.GetStillKept():
-		return fail(fmt.Errorf("the sign-in at %s is not used any more, but it is not deleted from this computer yet; the daemon tries again: %s", got.GetAddress(), got.GetUnfinished()))
+		return fail(fmt.Errorf("the sign-in at %s is not used any more, but it is not deleted from this computer yet; the daemon tries again: %s. %s", got.GetAddress(), got.GetUnfinished(), signOutLater()))
 	case got.GetAddress() == "":
 		fmt.Fprintln(stdout, "Nobody was signed in to a Cloud.")
 		return 0
 	}
 	fmt.Fprintf(stdout, "Signed out of %s.\n", printable(got.GetAddress()))
 	if got.GetUnfinished() != "" {
-		fmt.Fprintf(stderr, "herdsman cloud logout: not everything is done yet, and the daemon tries again: %s\n", printable(got.GetUnfinished()))
+		fmt.Fprintf(stderr, "herdsman cloud logout: not everything is done yet, and the daemon tries again: %s. %s\n", printable(got.GetUnfinished()), signOutLater())
 	}
 	return 0
 }
@@ -338,6 +338,17 @@ func (c cloudLinkCLI) login(ctx context.Context, service daemonv1beta1.CloudLink
 	}
 }
 
+// cloudSessionHours is the longest that a Cloud keeps a session that nobody extends.
+const cloudSessionHours = 24
+
+// signOutLater is what becomes of a sign-out that is not finished, for somebody who sees that
+// nobody is signed in now. The Cloud can have heard of it, so the text does not say that a
+// session is left. The command ends whoever is signed in when it runs, and a text stays on a
+// screen for long.
+func signOutLater() string {
+	return fmt.Sprintf("If the Cloud still has that session, it ends it by itself, at the latest %d hours after the sign-out. To try again at once, before anybody signs in again: %s", cloudSessionHours, daemonAdvice().SignOut())
+}
+
 var cloudLinkStates = map[daemonv1beta1.CloudLinkState]string{
 	daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT: "signed_out",
 	daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN:  "signed_in",
@@ -369,14 +380,14 @@ func showCloudLink(link *daemonv1beta1.CloudLink, stdout io.Writer) int {
 	case daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN:
 		fmt.Fprintf(stdout, "Signed in to %s as %s until %s.\n", address, email, time.UnixMilli(link.GetSessionEndsAtMs()).Local().Format("Mon 2 Jan 2006 15:04 MST"))
 	case daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_ENDED:
-		fmt.Fprintf(stdout, "The sign-in at %s has ended. Sign in again with: %s\n", address, strings.TrimSuffix(daemonAdvice().SignIn(), "<url>")+address)
+		fmt.Fprintf(stdout, "The sign-in at %s has ended. Sign in again with: %s\n", address, daemonAdvice().SignInAt(address))
 	default:
 		fmt.Fprintln(stdout, "Nobody is signed in to a Cloud. Sign in with: "+daemonAdvice().SignIn())
 	}
 	switch {
 	case link.GetUnconfirmed() == "":
 	case link.GetState() == daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT:
-		fmt.Fprintf(stdout, "At %s: %s\n", address, printable(link.GetUnconfirmed()))
+		fmt.Fprintf(stdout, "At %s: %s. %s\n", address, printable(link.GetUnconfirmed()), signOutLater())
 	default:
 		fmt.Fprintf(stdout, "That is what this computer knows, because %s.\n", printable(link.GetUnconfirmed()))
 	}

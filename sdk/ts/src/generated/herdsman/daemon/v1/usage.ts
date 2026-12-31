@@ -164,6 +164,11 @@ export interface UsageAddressStatus {
    * problem, and for one that needs nothing from the person.
    */
   fix?: string;
+  /**
+   * The queue has no room for one more. While that is so, a new report takes the place
+   * of the oldest one that waits.
+   */
+  full?: boolean;
 }
 
 /**

@@ -682,6 +682,10 @@ func TestASignOutThatTheCloudRefuses(t *testing.T) {
 		if err := w.client.SignOut(w.Context()); CodeOf(err) != Invalid {
 			w.Error(err)
 		}
+		// Asking again is of no use, so only the first call says it.
+		if err := w.client.SignOut(w.Context()); err != nil || w.count("SignOut") != 1 {
+			w.Errorf("%v, and the Cloud heard %q", err, w.calls)
+		}
 		if _, err := w.client.SignIn(w.Context(), "challenge", "proof", "computer"); err != nil {
 			w.Error(err)
 		}

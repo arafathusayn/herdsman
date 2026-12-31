@@ -44,10 +44,21 @@ func (a Advice) Program() string {
 	return programWord(a.s.Binary, a.s.OnPath)
 }
 
-// SignIn is the sign-in for this folder, as a person types it. It can start a daemon, so a copy of
-// it must not reach another folder. It has no --private-home, so a variable names the folder.
-func (a Advice) SignIn() string {
-	command := a.Program() + " cloud login --url <url>"
+// SignIn is the sign-in for this folder, as a person types it.
+func (a Advice) SignIn() string { return a.cloud("login --url <url>") }
+
+// SignInAt is SignIn at this address. It comes from outside, so it is quoted for the shell.
+func (a Advice) SignInAt(address string) string {
+	return a.cloud("login --url " + shellWord(address))
+}
+
+// SignOut is the sign-out for this folder. In another one it would be about somebody else.
+func (a Advice) SignOut() string { return a.cloud("logout") }
+
+// cloud is a command about the sign-in at a Cloud. The sign-in can start a daemon, so a copy of it
+// must not reach another folder. It has no --private-home, so a variable names the folder.
+func (a Advice) cloud(rest string) string {
+	command := a.Program() + " cloud " + rest
 	switch {
 	case a.s == nil || a.s.Plain != "" && a.Usual():
 		return command

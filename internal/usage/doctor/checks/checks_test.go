@@ -208,6 +208,7 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"none is named":   {func(m *machine) {}, "sandbox", doctor.Skipped, "", "names no program"},
 
 		"it waits too long": {func(m *machine) { m.address().WaitingSince = now.Add(-25 * time.Hour).Unix() }, "queue", doctor.Failed, "herdsman usage status --org acme", "3 reports wait"},
+		"it is full":        {func(m *machine) { m.address().Full, m.address().Waiting = true, 10_000 }, "queue", doctor.Failed, "herdsman usage status --org acme", "10000 reports wait. " + doctor.QueueFull},
 		"refused":           {func(m *machine) { m.address().Refused, m.address().LastRefusal = 2, "status 400" }, "queue", doctor.Failed, "herdsman usage status --org acme", "status 400"},
 	} {
 		m := good()

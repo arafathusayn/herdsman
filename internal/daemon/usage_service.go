@@ -157,7 +157,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 				if err != nil {
 					return err
 				}
-				address.Waiting, address.WaitingSince = int64(waiting), unixOrZero(since)
+				address.Waiting, address.WaitingSince, address.Full = int64(waiting), unixOrZero(since), waiting >= store.UsageOutboxRows
 				org.Addresses = append(org.Addresses, address)
 			}
 			return nil
