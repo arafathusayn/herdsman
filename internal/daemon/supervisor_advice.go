@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/statedir"
 )
 
@@ -176,12 +177,25 @@ func (s *Supervisor) replaces() string {
 // that does not run. Another path does not say which of the two is older.
 const exportFirst = "If an earlier herdsman ran here last, first start that one again and make an export with it, because this one can convert its data for good"
 
-// exportFrom is that sentence, or "" when no daemon has left anything in folder.
+// exportFrom is that sentence, or a sure one when the data is surely older, or "" when no daemon
+// has left anything in folder.
 func exportFrom(folder string) string {
 	if _, err := os.Lstat(filepath.Join(folder, "daemon")); errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
+	if errors.Is(convertsNothing(folder), store.ErrSchemaOlder) {
+		return "The data in " + folder + " is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it"
+	}
 	return exportFirst
+}
+
+// exportBefore is exportFrom for a service of this program, which can have been replaced at its
+// place. Data of this version, or of a newer one, says that there is nothing to export.
+func exportBefore(folder string) string {
+	if err := convertsNothing(folder); err == nil || errors.Is(err, store.ErrSchemaNewer) {
+		return ""
+	}
+	return exportFrom(folder)
 }
 
 // way is one command for a person: why it is this one, what to do before it, the words that
@@ -223,7 +237,7 @@ func (s *Supervisor) serviceAdvice(verb string) way {
 	this, another := u.runs(s.Binary, s.PrivateHome)
 	switch {
 	case this:
-		return way{lead: "To " + verb + " it with the service file that is there", command: s.command(verb)}
+		return way{before: exportBefore(s.PrivateHome), lead: "To " + verb + " it with the service file that is there", command: s.command(verb)}
 	case another:
 		return way{"The service file is for another program, " + u.program, exportFrom(s.PrivateHome), "To have a service for this one", s.command("install"), s.replaces() + ", and restarts the daemon"}
 	case u.folder != "" && !sameFolder(u.folder, s.PrivateHome):
@@ -240,11 +254,12 @@ func (s *Supervisor) otherFolder(verb string) error {
 	if u.folder == "" || sameFolder(u.folder, s.PrivateHome) {
 		return nil
 	}
-	if this, _ := u.runs(s.Binary, u.folder); !this {
-		verb = "status"
+	that := way{lead: "For that service", command: s.commandFor(u.folder, "status")}
+	if this, _ := u.runs(s.Binary, u.folder); this {
+		that.before, that.command = exportBefore(u.folder), s.commandFor(u.folder, verb)
 	}
-	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. %s",
-		s.UnitPath(), u.folder, s.PrivateHome, s.commandFor(u.folder, verb),
+	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. %s. %s",
+		s.UnitPath(), u.folder, s.PrivateHome, that,
 		way{before: exportFrom(s.PrivateHome), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})
 }
 

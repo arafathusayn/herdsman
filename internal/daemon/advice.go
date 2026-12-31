@@ -3,10 +3,12 @@ package daemon
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/statedir"
 )
 
@@ -75,6 +77,27 @@ func (a Advice) Missing(what, socket string, warned bool) string {
 		p = p.warned()
 	}
 	return what + ". " + p.String()
+}
+
+// Unasked is why a command must not start the daemon of this folder by itself, or nil when that
+// surely converts nothing. A person can still start it by name, but cannot take a conversion back.
+func (a Advice) Unasked() error {
+	if a.s == nil {
+		return nil // The start itself says what is wrong with the folder.
+	}
+	socket := SocketPath(a.dir.Root)
+	what := "the daemon is not running (socket " + socket + "), and this command does not start it"
+	err := convertsNothing(a.dir.Root)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrSchemaNewer):
+		return fmt.Errorf("%s, because the data is from a newer herdsman: %w", what, err)
+	case !errors.Is(err, store.ErrSchemaOlder):
+		// The reader's own hint is the very start that is not sure here.
+		what += ", because it is not sure that the data is of this version: " + strings.TrimSuffix(err.Error(), " (start the daemon)")
+	}
+	return errors.New(a.Missing(what, socket, false))
 }
 
 // Commands are status, the command for a daemon that is not there, and what to know before that.

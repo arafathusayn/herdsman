@@ -29,6 +29,7 @@ import (
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 func init() {
@@ -73,6 +74,11 @@ a person submits in the agent's pane (needs_attention). Then run up
 confine.
 When usage is reported and nobody is signed in for an organisation, a warning
 names it and the sign-in command. The start goes on.
+
+up starts the daemon when it does not run. It does not when the data is from an
+earlier herdsman, or when that is not sure, because a start converts such data
+for good. It then says how to make an export first, names the command that
+starts the daemon, and exits 1 without a question.
 
 exit codes:
   0  the route is up, --dry-run printed the plan, or the form was canceled
@@ -485,7 +491,17 @@ func upHerdr(ctx context.Context, dryRun bool) (string, error) {
 	return "", errors.New("the herdr server did not come up")
 }
 
-// upDaemon reaches the daemon, starting it when it is down.
+// upStart runs daemon start; tests replace it.
+var upStart = func() ([]byte, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command(exe, "daemon", "start").CombinedOutput()
+}
+
+// upDaemon reaches the daemon. It starts one that is not there, but only when that surely
+// converts no data of an earlier version. It asks nothing, because a script or an agent may wait.
 func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	sdk, err := client.Dial(client.Options{})
 	if err != nil {
@@ -499,14 +515,14 @@ func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	if down == nil {
 		return sdk, nil
 	}
-	if dryRun {
+	// A daemon that answers with an error runs, so a start is no way out.
+	if _, missing := errors.AsType[*rpc.NotRunningError](down); dryRun || !missing {
 		return nil, down
 	}
-	exe, err := os.Executable()
-	if err != nil {
+	if err := daemonAdvice().Unasked(); err != nil {
 		return nil, err
 	}
-	if out, err := exec.Command(exe, "daemon", "start").CombinedOutput(); err != nil {
+	if out, err := upStart(); err != nil {
 		return nil, fmt.Errorf("start the daemon: %v: %s", err, out)
 	}
 	for range 50 {

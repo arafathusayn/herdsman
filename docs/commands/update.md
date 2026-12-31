@@ -12,6 +12,10 @@ carry a signature from a key this binary trusts, and the archive must match
 that list, before anything is replaced; the new binary must also run and report
 its version. A binary installed by a package manager is left to that manager.
 
+If you may need to go back, export with the current daemon before updating:
+herdsman export <new folder>. A service can restart by itself and convert the
+data.
+
   --check            Say whether a newer release exists; change nothing.
   --version <v>      Install this version instead of the latest.
   --allow-downgrade  Allow a version older than this binary.

@@ -769,3 +769,29 @@ func TestRunStopsWaitingForAnotherUpdate(t *testing.T) {
 		t.Fatal("still waiting for the other update")
 	}
 }
+
+// The export has to come before the update: a daemon ends when its program was replaced, and its
+// service can start the new one at once. Afterwards nobody is promised that the old one still runs.
+func TestTheExportIsNamedBeforeTheUpdate(t *testing.T) {
+	const export, after = "export with the current daemon before updating", "The service may have restarted already. Check with: herdsman daemon status\n"
+	for name, k := range map[string]struct {
+		tag, target string
+		check       bool
+		says, not   string
+	}{
+		"a newer one is there":  {"v1.2.0", "", true, export, after},
+		"an older one is meant": {"v0.9.0", "0.9.0", true, "available", export},
+		"the update":            {"v1.2.0", "", false, " to 1.2.0. " + after, export},
+	} {
+		r := goodRelease(t, k.tag)
+		var out bytes.Buffer
+		o := options(t, r.server(t), &out)
+		o.Target, o.Check = k.target, k.check
+		if err := Run(context.Background(), o); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := out.String(); !strings.Contains(got, k.says) || strings.Contains(got, k.not) || strings.Contains(got, "restart a running daemon") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

@@ -457,22 +457,11 @@ func (s *Supervisor) checkData() error {
 
 // checkAccount wants an account database with the schema of this herdsman, or surely none.
 func (s *Supervisor) checkAccount() error {
-	path := filepath.Join(s.PrivateHome, "daemon", "account.db")
+	path := accountIn(s.PrivateHome)
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		// The daemon makes a new one, but not over what is left of another one.
-		for _, side := range []string{"-wal", "-shm", "-journal"} {
-			if _, err := os.Lstat(path + side); err == nil {
-				return fmt.Errorf("%s is there without its database %s", path+side, path)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("the data cannot be checked: %w", err)
-			}
-		}
-		return nil
+		return noSides(path)
 	}
-	c, err := store.Open(path, store.Reader, store.KindAccount)
-	if err == nil {
-		err = c.Close()
-	}
+	err := readAccount(path)
 	switch {
 	case err == nil:
 		return nil
@@ -482,6 +471,41 @@ func (s *Supervisor) checkAccount() error {
 		return fmt.Errorf("the data is from a newer herdsman: %w", err)
 	}
 	return fmt.Errorf("the data cannot be checked: %w. A start can fail or convert it. %s", err, s.loadedAdvice())
+}
+
+func accountIn(folder string) string { return filepath.Join(folder, "daemon", "account.db") }
+
+// noSides wants nothing beside a database that is not there. The daemon makes a new one, but not
+// over what is left of another one.
+func noSides(path string) error {
+	for _, side := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(path + side); err == nil {
+			return fmt.Errorf("%s is there without its database %s", path+side, path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the data cannot be checked: %w", err)
+		}
+	}
+	return nil
+}
+
+// readAccount reads the schema of an account database, and changes nothing.
+func readAccount(path string) error {
+	c, err := store.Open(path, store.Reader, store.KindAccount)
+	if err == nil {
+		err = c.Close()
+	}
+	return err
+}
+
+// convertsNothing is nil when a start in folder surely converts nothing: the account database is
+// of this version, empty or not there. Else it says why, store.ErrSchemaOlder when it surely does.
+func convertsNothing(folder string) error {
+	path := accountIn(folder)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+		return noSides(path)
+	}
+	return readAccount(path)
 }
 
 // EnsureRunning is for a command that found no daemon, and starts it. When it is not
