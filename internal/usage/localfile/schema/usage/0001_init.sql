@@ -23,7 +23,8 @@ CREATE TABLE report (              -- the outbox does not have it yet
 ) STRICT;
 CREATE TABLE link (                -- one session of a tool
   tool BLOB PRIMARY KEY CHECK (length(tool) = 32),  -- the digest of the secret that the tool has
-  execution TEXT NOT NULL, service TEXT NOT NULL, address TEXT NOT NULL
+  execution TEXT NOT NULL, service TEXT NOT NULL, address TEXT NOT NULL,
+  over INTEGER NOT NULL CHECK (over IN (0, 1))      -- nothing of it counts any more, and its members only finish their days
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE member (              -- whose sessions it is
   tool BLOB NOT NULL REFERENCES link(tool), org TEXT NOT NULL, session BLOB NOT NULL CHECK (length(session) = 32),

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -35,6 +36,7 @@ type lasting struct {
 	p         *oidctest.Provider
 	execution runtime.Execution
 	secret    string
+	url       string // that it sends to
 }
 
 func newLasting(t *testing.T, orgs ...string) *lasting {
@@ -59,6 +61,7 @@ func newLasting(t *testing.T, orgs ...string) *lasting {
 		LaunchIntent: "a launch", Backend: runtime.BackendCore, EndpointID: "core-1", HarnessKind: "claude", PID: int64(process.PID), ProcessStart: process.Start,
 		DesiredState: "running", Process: "live", Readiness: "waiting", Program: "idle", Visibility: "verified", Orchestration: "active", ObservedAt: 10})}
 	l.put()
+	l.url = s.d.usage.url()
 	if l.secret, err = s.d.usage.reserve(l.execution.ID, "claude", "writer"); err == nil {
 		err = s.d.usage.confirm(l.execution.ID, s.d.usage.url(), s.d.now())
 	}
@@ -730,6 +733,57 @@ func TestAnEndCountsForEveryOrganisation(t *testing.T) {
 	}
 }
 
+// What was said about a session holds for the next daemon too, whatever changes back meanwhile.
+func TestAnEndHoldsAfterAnotherStop(t *testing.T) {
+	port := func(l *lasting, port int32) {
+		next := proto.CloneOf(l.settings.Load())
+		next.ReceiverPort = &port
+		l.settings.Store(next)
+	}
+	process := "UPDATE executions SET observed_process_start = "
+	for name, c := range map[string]struct{ no, yes func(l *lasting) }{
+		"another address": {func(l *lasting) { port(l, int32(freePort(l.t))) }, func(l *lasting) {
+			var own int32
+			if _, err := fmt.Sscanf(l.url, "http://127.0.0.1:%d", &own); err != nil {
+				l.t.Fatal(err)
+			}
+			port(l, own)
+		}},
+		"another process": {func(l *lasting) { l.change(process + "'before'") },
+			func(l *lasting) { l.change(process + "'" + l.execution.Evidence.Start + "'") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLasting(t, "late")
+			l.uses(5)
+			l.inner.stop()
+			c.no(l)
+			l.inner.cfg.Secrets = lockedSecret{l.keychain, "sign-in/late"}
+			for range 2 { // It is handed on more than once.
+				if l.begin("acme"); l.known() {
+					t.Error("it goes on")
+				}
+				l.inner.stop()
+			}
+			c.yes(l)
+			l.begin("acme")
+			if code := l.uses(3); code != http.StatusNotFound {
+				t.Errorf("before the check of the last one: %d", code)
+			}
+			l.inner.stop()
+			l.inner.cfg.Secrets = l.keychain
+			l.start()
+			if code := l.uses(3); code != http.StatusNotFound || len(l.d.usage.sessions) != 0 {
+				t.Errorf("%d, %d sessions", code, len(l.d.usage.sessions))
+			}
+			for _, org := range []string{"acme", "late"} {
+				if n, complete := l.tokens(org); n != 5 || complete {
+					t.Errorf("%s: %v tokens, complete %v", org, n, complete)
+				}
+			}
+		})
+	}
+}
+
 // begin starts a daemon, and does not wait for the checks of the others.
 func (l *lasting) begin(org string) {
 	l.t.Helper()
@@ -754,7 +808,9 @@ func TestAPausedOrganisationHoldsNoEndUp(t *testing.T) {
 	}
 	l.start()
 	if n, complete := l.tokens("acme"); n != 5 || complete || len(l.d.usage.sessions) != 0 {
-		t.Errorf("%v tokens, complete %v, %d sessions", n, complete, len(l.d.usage.sessions))
+		l.d.usage.mu.Lock()
+		defer l.d.usage.mu.Unlock()
+		t.Errorf("%v tokens, complete %v, sessions %+v, held %v, checked %v", n, complete, l.d.usage.sessions, l.d.usage.held, l.d.signInChecked("late"))
 	}
 }
 

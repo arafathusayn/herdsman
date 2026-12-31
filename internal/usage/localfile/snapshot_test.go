@@ -34,7 +34,7 @@ func full() Snapshot {
 		org: {SignIn: "n", Part: usage.Part{States: []usage.State{state}, Lost: at(0),
 			Waiting: []usage.Handover{{Service: "codex", Binding: usage.Binding{Person: who, Series: "y"}, Events: []usage.Event{report}}}}},
 		"other": {},
-	}, Links: []Link{{Tool: usage.KeyOf("tool"), Execution: "x", Service: "codex", Address: "http://127.0.0.1:1", Members: map[string]usage.SessionKey{org: state.Key}}}}
+	}, Links: []Link{{Tool: usage.KeyOf("tool"), Execution: "x", Service: "codex", Address: "http://127.0.0.1:1", Over: true, Members: map[string]usage.SessionKey{org: state.Key}}}}
 }
 
 // place is a path in a folder for one person.
@@ -100,7 +100,7 @@ func TestTheContentsBelongToTheVersion(t *testing.T) {
 	if err := db.Query("SELECT v FROM meta WHERE k = 'digest'", nil, func(r sqlitefile.Row) error { got = r.Text(0); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if want := "0c45356bce459b9bdb07a1ebc659cef73ed1f1b7a628f5ca8a38c458736b13d4"; got != want {
+	if want := "f4d7e7256cd468a05a4e0752a360cc73b0e0b3d3b6ca7efc750658c1316ee34b"; got != want {
 		t.Errorf("version 1 has the digest %s, and not %s", got, want)
 	}
 }
@@ -131,6 +131,7 @@ func TestASnapshotCountsWholeOrNotAtAll(t *testing.T) {
 		"one byte of a number":       "UPDATE session SET state = replace(state, '\"Count\":7', '\"Count\":6')",
 		"one byte of a text":         "UPDATE report SET service = 'codey'",
 		"another sign-in":            "UPDATE org SET sign_in = 'm' WHERE sign_in = 'n'",
+		"a session goes on again":    "UPDATE link SET over = 0",
 		"another second":             "UPDATE org SET lost = lost + 1 WHERE lost IS NOT NULL",
 		"a newer version":            "PRAGMA user_version = 99",
 	} {

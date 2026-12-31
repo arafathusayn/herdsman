@@ -46,6 +46,7 @@ type Link struct {
 	Execution string
 	Service   string
 	Address   string // of the receiver that the tool sends to
+	Over      bool   // it goes on nowhere, and its members do not know it yet
 	Members   map[string]usage.SessionKey
 }
 
@@ -61,7 +62,7 @@ var tables = [][]string{
 	{"org", "org", "sign_in", "lost"},
 	{"session", "org", "session", "state"},
 	{"report", "seq", "org", "endpoint", "service", "issuer", "subject", "sign_in", "series", "event", "session", "conversation", "named", "replaced"},
-	{"link", "tool", "execution", "service", "address"},
+	{"link", "tool", "execution", "service", "address", "over"},
 	{"member", "tool", "org", "session"},
 }
 
@@ -193,7 +194,7 @@ func (s Snapshot) write(tx sqlitefile.Conn) error {
 		}
 	}
 	for _, l := range s.Links {
-		if err := add("link", "(?, ?, ?, ?)", l.Tool[:], l.Execution, l.Service, l.Address); err != nil {
+		if err := add("link", "(?, ?, ?, ?, ?)", l.Tool[:], l.Execution, l.Service, l.Address, l.Over); err != nil {
 			return err
 		}
 		for org, own := range l.Members {
@@ -303,7 +304,7 @@ func (s *Snapshot) read(tx sqlitefile.Conn) error {
 		return err
 	}
 	links := map[usage.SessionKey]Link{}
-	if err := tx.Query("SELECT link.tool, execution, service, address, org, session FROM link JOIN member USING (tool)", nil, func(r sqlitefile.Row) error {
+	if err := tx.Query("SELECT link.tool, execution, service, address, org, session, over FROM link JOIN member USING (tool)", nil, func(r sqlitefile.Row) error {
 		tool, err := sessionKey(r.Bytes(0))
 		own, failed := sessionKey(r.Bytes(5))
 		if _, there := s.Orgs[r.Text(4)]; !there || err != nil || failed != nil {
@@ -311,7 +312,7 @@ func (s *Snapshot) read(tx sqlitefile.Conn) error {
 		}
 		l, there := links[tool]
 		if !there {
-			l = Link{Tool: tool, Execution: r.Text(1), Service: r.Text(2), Address: r.Text(3), Members: map[string]usage.SessionKey{}}
+			l = Link{Tool: tool, Execution: r.Text(1), Service: r.Text(2), Address: r.Text(3), Over: r.Int64(6) != 0, Members: map[string]usage.SessionKey{}}
 		}
 		l.Members[r.Text(4)] = own
 		links[tool] = l

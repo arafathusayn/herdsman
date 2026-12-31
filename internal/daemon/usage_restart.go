@@ -175,9 +175,14 @@ func (d *Daemon) putUsage(db store.Conn, left localfile.Snapshot) {
 	links := map[usage.SessionKey]usage.Link{}
 	for _, l := range left.Links {
 		links[l.Tool] = l.Members
-		u.sessions[l.Execution] = counted{key: l.Tool, service: l.Service, url: l.Address, begun: true, asks: slices.Collect(maps.Keys(l.Members))}
+		u.sessions[l.Execution] = counted{key: l.Tool, service: l.Service, url: l.Address, begun: true, over: l.Over, asks: slices.Collect(maps.Keys(l.Members))}
 	}
 	u.group.Take(links)
+	for _, l := range left.Links {
+		if l.Over {
+			u.group.End(l.Tool) // What was said about it once holds, also when its tool could go on now.
+		}
+	}
 	names := slices.Collect(maps.Keys(u.orgs))
 	u.answer = time.AfterFunc(usageAnswer, func() { u.group.Proceed(names...) })
 }
@@ -334,7 +339,7 @@ func (d *Daemon) writeUsage(u *usageReceiver, file *publication) error {
 		members := maps.Clone(links[one.key])
 		maps.DeleteFunc(members, func(org string, _ usage.SessionKey) bool { _, there := s.Orgs[org]; return !there })
 		if len(members) > 0 {
-			s.Links = append(s.Links, localfile.Link{Tool: one.key, Execution: execution, Service: one.service, Address: one.url, Members: members})
+			s.Links = append(s.Links, localfile.Link{Tool: one.key, Execution: execution, Service: one.service, Address: one.url, Over: one.over, Members: members})
 		}
 	}
 	d.crash("usage.leaving")
