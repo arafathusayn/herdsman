@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -589,11 +590,13 @@ func TestASilentCoreHidesNoShell(t *testing.T) {
 			}
 		}
 	}
-	says(t, blocked["one"], "herdr-core does not answer", "the agent of task one", "Try this task alone", "ps -o", "not", "hc kill")
+	says(t, blocked["one"], "the plan lists process ", "herdr-core could not confirm its terminal", "the agent of task one", "Try this task alone", "ps -o", "not", "hc kill")
 	says(t, blocked["two"], "its terminal "+second.row.TerminalAddress+" still runs process", "hc kill")
 	if free, planned := blocked["three"]; free != "" || !planned {
 		t.Errorf("the free one: %q, planned %v", free, planned)
 	}
+	alone := f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0].Blocked
+	says(t, alone, "could not confirm its terminal", "Look at the process before you end it", "ps -o", "not", "Try this task alone", "hc kill")
 	// It is not asked twice, and what it hides stays unknown.
 	r := &repository{service: f.svc, silent: map[string]bool{silent: true}}
 	if _, ok, known := r.terminalOf(t.Context(), executionOf(first.row)); ok || known {
@@ -603,6 +606,50 @@ func TestASilentCoreHidesNoShell(t *testing.T) {
 	first.row.AppBinding = `{"socket":"/nowhere.sock"}`
 	if plan := f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0]; plan.Blocked != "" || len(plan.Running) == 0 {
 		t.Errorf("no core: %+v", plan)
+	}
+}
+
+// One task has all the time that is left, so a slow core is still heard. In a list it
+// has half of it. A second of the two is used up here, so that the test is short.
+func TestASlowCoreIsHeardForOneTask(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	a := newOldAgent(t, f, "one", "/")
+	fake := a.onCore(uint32(a.row.PID))
+	folder, err := os.MkdirTemp("", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+	slow, err := net.Listen("unix", filepath.Join(folder, "c.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = slow.Close() })
+	go func() {
+		for {
+			conn, err := slow.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				time.Sleep(600 * time.Millisecond)
+				core, err := net.Dial("unix", fake.Socket)
+				if err != nil {
+					return
+				}
+				defer core.Close()
+				go func() { _, _ = io.Copy(core, conn) }()
+				_, _ = io.Copy(conn, core)
+			}()
+		}
+	}()
+	a.row.AppBinding = `{"socket":"` + slow.Addr().String() + `"}`
+	for several, heard := range map[bool]bool{false: true, true: false} {
+		r := &repository{service: f.svc, main: f.main, waited: coreWait - time.Second, several: several}
+		if _, ok, known := r.terminalOf(t.Context(), executionOf(a.row)); ok != heard || known != heard {
+			t.Errorf("several %v: ok %v, known %v", several, ok, known)
+		}
 	}
 }
 

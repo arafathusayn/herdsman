@@ -133,8 +133,11 @@ func (r *repository) terminalOf(ctx context.Context, e runtime.Execution) (t hc.
 	}
 	start := time.Now()
 	defer func() { r.waited += time.Since(start) }()
-	// Half of what is left, so that a silent core leaves time for the next one.
-	ctx, cancel := context.WithTimeout(ctx, (coreWait-r.waited)/2)
+	left := coreWait - r.waited
+	if r.several {
+		left /= 2 // A silent core leaves time for the one of the next task.
+	}
+	ctx, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
 	c, err := hc.Dial(ctx, e.App.Socket, hc.Options{ExpectCore: e.EndpointID})
 	if err == nil {
@@ -191,7 +194,11 @@ func (r *repository) shellOf(ctx context.Context, task, path string, running []s
 		}
 		t, ok, known := r.terminalOf(ctx, e)
 		if pid := firstProcess(running); !known && pid != 0 && unknown == "" {
-			unknown = fmt.Sprintf("%s still runs in this worktree, and herdr-core does not answer, so it can be in the terminal of the agent of task %s\nTry this task alone. When this stays so, look at the process before you end it:\n  %s", strings.Join(running, ", "), e.Agent, lookAtProcess(pid))
+			next := "Look"
+			if r.several {
+				next = "Try this task alone. When this stays so, look"
+			}
+			unknown = fmt.Sprintf("the plan lists process %d, and herdr-core could not confirm its terminal\nIt can be in the terminal of the agent of task %s. %s at the process before you end it:\n  %s", pid, e.Agent, next, lookAtProcess(pid))
 		}
 		if !ok || int64(*t.PID) == row.PID || running != nil && !r.holds(int(*t.PID), running) {
 			continue
