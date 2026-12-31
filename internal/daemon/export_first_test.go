@@ -96,6 +96,18 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 			_, errs, _ := c.daemon("start")
 			return errs
 		}},
+		"a daemon command, a replaced program and older data": {func(c *ensureCase) { c.stopped(); olderData(c) }, "herdsman daemon start", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("ops", "list")
+			return errs
+		}},
+		"a daemon command, a replaced program and data that cannot be read": {func(c *ensureCase) { c.stopped(); olderData(c); c.dropSides("-shm") }, "herdsman daemon start", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("ops", "list")
+			return errs
+		}},
+		"a start in another folder, whose own service has older data": {func(c *ensureCase) { c.stopped(); olderData(c); c.elsewhere() }, "For that service: herdsman daemon", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("start")
+			return errs
+		}},
 		"no service manager": {nothing, " run", func(c *ensureCase) string {
 			return c.s.runItYourself(errors.New("there is none")).Error()
 		}},

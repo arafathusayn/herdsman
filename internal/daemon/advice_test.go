@@ -23,6 +23,9 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 		usual := filepath.Join(home, ".herdsman-private")
 		advise := func(option string, env map[string]string) Advice {
 			s := &Supervisor{Home: home, Binary: "/opt/herdsman", OnPath: "/opt/herdsman", GOOS: goos}
+			s.Query = func(string, ...string) (string, error) {
+				return "LoadState=loaded\nFragmentPath=" + s.UnitPath() + "\nDropInPaths=\nNeedDaemonReload=no\n", nil
+			}
 			a := &AdminEnv{Getenv: func(name string) string {
 				if name == "HOME" {
 					return home

@@ -1,0 +1,363 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/statedir"
+)
+
+func (c *ensureCase) account() string { return accountIn(c.ph) }
+
+// clear takes the account database away, and all that is beside it.
+func (c *ensureCase) clear() {
+	c.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(c.account()), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	c.dropSides("", "-wal", "-shm", "-journal")
+}
+
+func (c *ensureCase) dropSides(sides ...string) {
+	c.t.Helper()
+	for _, side := range sides {
+		if err := os.Remove(c.account() + side); err != nil && !errors.Is(err, os.ErrNotExist) {
+			c.t.Fatal(err)
+		}
+	}
+}
+
+// olderData is a database of the version before this one.
+func olderData(c *ensureCase) {
+	c.t.Helper()
+	c.clear()
+	accountOf(store.Newest(store.KindAccount)-1, true)(c.t.(*testing.T), c.account())
+}
+
+// elsewhere goes on in another folder, without data. The service stays for the first one.
+func (c *ensureCase) elsewhere() {
+	c.t.Helper()
+	c.ph = filepath.Join(c.dir, "b")
+	if err := os.Mkdir(c.ph, 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	c.s.PrivateHome = c.ph
+}
+
+// files is what is in the folder of the database, to compare it. The -shm is not data: each
+// reader notes in it how far it reads, so of that one only the size counts.
+func (c *ensureCase) files() map[string]string {
+	c.t.Helper()
+	all := map[string]string{}
+	found, err := filepath.Glob(filepath.Join(filepath.Dir(c.account()), "*"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for _, path := range found {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			text = []byte(err.Error())
+		}
+		if strings.HasSuffix(path, "-shm") {
+			text = fmt.Append(nil, len(text))
+		}
+		all[filepath.Base(path)] = string(text)
+	}
+	return all
+}
+
+// A command starts the daemon by itself only when that surely converts nothing. The look at the
+// data changes no file and makes none.
+func TestOnlySurelyHarmlessDataIsStartedUnasked(t *testing.T) {
+	newest := store.Newest(store.KindAccount)
+	write := func(name, text string, mode os.FileMode) func(*ensureCase) {
+		return func(c *ensureCase) {
+			if err := os.WriteFile(c.account()+name, []byte(text), 0o600); err != nil {
+				c.t.Fatal(err)
+			}
+			if err := os.Chmod(c.account()+name, mode); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+	}
+	made := func(version int, without ...string) func(*ensureCase) {
+		return func(c *ensureCase) {
+			accountOf(version, true)(c.t.(*testing.T), c.account())
+			c.dropSides(without...)
+		}
+	}
+	const older, unsure = "would convert it for good", "it is not sure that the data is of this version"
+	for name, k := range map[string]struct {
+		make func(*ensureCase)
+		says string // "" when the daemon is started.
+	}{
+		"no folder": {func(c *ensureCase) {
+			if err := os.RemoveAll(filepath.Dir(c.account())); err != nil {
+				c.t.Fatal(err)
+			}
+		}, ""},
+		"no database":                      {func(*ensureCase) {}, ""},
+		"empty":                            {write("", "", 0o600), ""},
+		"this version":                     {made(newest), ""},
+		"older":                            {made(newest - 1), older},
+		"older without its -shm":           {made(newest-1, "-shm"), unsure},
+		"older without -wal and -shm":      {made(newest-1, "-wal", "-shm"), unsure},
+		"this version without its -shm":    {made(newest, "-shm"), unsure},
+		"newer":                            {made(newest + 1), "the data is from a newer herdsman"},
+		"a -wal without its database":      {write("-wal", "x", 0o600), "is there without its database"},
+		"empty beside a -wal":              {func(c *ensureCase) { write("", "", 0o600)(c); write("-wal", "x", 0o600)(c) }, unsure},
+		"a -journal without a database":    {write("-journal", "x", 0o600), unsure},
+		"no database, but another file":    {write("", strings.Repeat("x", 4096), 0o600), unsure},
+		"older, not readable":              {func(c *ensureCase) { made(newest - 1)(c); _ = os.Chmod(c.account(), 0) }, unsure},
+		"a folder in the database's place": {func(c *ensureCase) { _ = os.Mkdir(c.account(), 0o700) }, unsure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				c.stopped()
+				c.clear()
+				k.make(c)
+				had := c.files()
+				err := c.advice().Unasked()
+				if now := c.files(); !maps.Equal(had, now) {
+					t.Errorf("the look changed %q to %q", slices.Sorted(maps.Keys(had)), slices.Sorted(maps.Keys(now)))
+				}
+				c.onlyLooked()
+				if k.says == "" {
+					if err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatal("it would be started")
+				}
+				says(t, err.Error(), "the daemon is not running (socket "+SocketPath(c.ph)+")", k.says, "not", "start the daemon")
+				if name == "newer" {
+					says(t, err.Error(), "install", "not", "export", "herdsman daemon")
+					return
+				}
+				before, command, found := strings.Cut(err.Error(), "To start it with the service file that is there: ")
+				if !found || command != "herdsman daemon start" || strings.Count(before, "make an export") != 1 || k.says == unsure && !strings.Contains(before, exportFirst) {
+					t.Errorf("got %v", err)
+				}
+			})
+		})
+	}
+}
+
+// The command is the one for the folder that is meant. A command that only looks needs no export.
+func TestTheWayToStartOlderDataIsForItsFolder(t *testing.T) {
+	const export = "is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it: herdsman export <new folder>"
+	for name, k := range map[string]struct {
+		before func(*ensureCase)
+		env    string
+		ends   string
+		export bool
+	}{
+		"no service":     {func(*ensureCase) {}, "", "To install and start it: herdsman daemon --private-home FOLDER install", true},
+		"a state folder": {(*ensureCase).stopped, statedir.Env, "To start it there: HERDSMAN_STATE_DIR=FOLDER herdsman daemon run", true},
+		"the service of another folder": {func(c *ensureCase) { c.stopped(); c.elsewhere() }, statedir.PrivateHomeEnv,
+			"is for the private home " + "FIRST. Look at that daemon with: herdsman daemon --private-home FIRST status", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				first := c.ph
+				k.before(c)
+				olderData(c)
+				folder := c.ph
+				a := &AdminEnv{Getenv: func(name string) string {
+					if name == k.env {
+						return folder
+					}
+					return c.environ(name)
+				}, Supervisor: c.s}
+				if k.env == "" {
+					a.Getenv = c.environ
+				}
+				err := a.Advice("").Unasked()
+				if err == nil {
+					t.Fatal("it would be started")
+				}
+				ends := strings.NewReplacer("FOLDER", folder, "FIRST", first).Replace(k.ends)
+				if !strings.HasSuffix(err.Error(), ends) || strings.Contains(err.Error(), "The data in "+folder+" "+export) != k.export || strings.Count(err.Error(), "make an export") > 1 {
+					t.Errorf("got %v\nwant %s", err, ends)
+				}
+			})
+		})
+	}
+}
+
+// A start in another folder judges the service by the data of its own folder.
+func TestTheServiceOfAnotherFolderIsJudgedByItsOwnData(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.stopped()
+		first := c.ph
+		start := ". For that service: " + c.s.commandFor(first, "start") + ". "
+		c.elsewhere()
+		olderData(c) // That of the folder that is asked for says nothing about the service.
+		if err := c.s.Start(); err == nil || !strings.Contains(err.Error(), "so nothing was changed"+start) {
+			t.Errorf("data of this version: %v", err)
+		}
+		second := c.ph
+		c.ph = first
+		olderData(c)
+		c.ph = second
+		if err := c.s.Start(); err == nil || !strings.Contains(err.Error(), "so nothing was changed. The data in "+first+" is from an earlier herdsman") || !strings.Contains(err.Error(), "make an export with it: herdsman export <new folder>"+start) {
+			t.Errorf("older data: %v", err)
+		}
+		c.s.Binary = "/opt/another/herdsman"
+		if err := c.s.Start(); err == nil || !strings.Contains(err.Error(), "so nothing was changed. For that service: "+c.s.commandFor(first, "status")) {
+			t.Errorf("another program: %v", err)
+		}
+	})
+}
+
+// unasked is the start for a command that found no daemon in this folder.
+func (c *ensureCase) unasked() error { return c.admin().StartUnasked(context.Background()) }
+
+func (c *ensureCase) admin() *AdminEnv {
+	return &AdminEnv{Getenv: func(name string) string {
+		if name == statedir.PrivateHomeEnv && c.ph != filepath.Join(c.home, ".herdsman-private") {
+			return c.ph
+		}
+		return c.environ(name)
+	}, Supervisor: c.s}
+}
+
+// A command starts by itself only a service that surely runs this program in this folder. The data
+// of another folder was not looked at, and the start could convert it.
+func TestOnlyTheServiceOfThisFolderIsStartedUnasked(t *testing.T) {
+	const lookAtIt = "Look at the daemon with: "
+	// Without these words the folder of a service file cannot be read.
+	unclear := func(c *ensureCase, folder string) {
+		text := strings.Replace(c.unit(), `"`+folder+`"`, folder, 1)
+		if c.s.goos() == "darwin" {
+			text = strings.Replace(c.unit(), "<string>--private-home</string>", "<string>--private-home</string><!-- mine -->", 1)
+		}
+		if text == c.unit() {
+			c.t.Fatal("the service file is as it was")
+		}
+		writeUnit(c.t, c.s, text)
+	}
+	for name, k := range map[string]struct {
+		make  func(*ensureCase)
+		says  string // "" when it is started
+		linux bool   // launchd knows no drop-ins
+	}{
+		"this folder":                 {func(*ensureCase) {}, "", false},
+		"this folder, an empty file":  {func(c *ensureCase) { c.clear(); c.emptyAccount() }, "", false},
+		"this folder, no data at all": {(*ensureCase).clear, "", false},
+		"a file without a clear folder": {func(c *ensureCase) {
+			first := c.ph
+			c.elsewhere()
+			unclear(c, first)
+		}, lookAtIt, false},
+		"another folder": {(*ensureCase).elsewhere, "so it was left alone", false},
+		"a drop-in for another folder": {func(c *ensureCase) {
+			c.systemdSays(aDropIn(c.t.(*testing.T), c.dir, "herdsman-daemon.service.d", "[Service]\nExecStart=\nExecStart=\"/usr/local/bin/herdsman\" daemon run --private-home \"/srv/a\"\n"), false)
+		}, lookAtIt, true},
+		"the same, seen after a reload": {func(c *ensureCase) {
+			c.systemdSays(aDropIn(c.t.(*testing.T), c.dir, "herdsman-daemon.service.d", "[Service]\nExecStart=\nExecStart=\"/usr/local/bin/herdsman\" daemon run --private-home \"/srv/a\"\n"), true)
+		}, lookAtIt, true},
+		"another program": {func(c *ensureCase) { c.s.Binary = "/opt/another/herdsman" }, "To have a service for this one: ", false},
+		"no service": {func(c *ensureCase) {
+			if err := os.Remove(c.s.UnitPath()); err != nil {
+				c.t.Fatal(err)
+			}
+		}, "not installed", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				if k.linux && c.s.goos() == "darwin" {
+					t.Skip("launchd has only the file")
+				}
+				c.stopped()
+				k.make(c)
+				had, _ := os.ReadFile(c.s.UnitPath())
+				// The preview says the same before, and changes nothing. It cannot see what only a
+				// reload brings.
+				late := strings.Contains(name, "after a reload")
+				files := c.files()
+				seen := c.admin().Advice("").Preview()
+				if (seen != nil) != (k.says != "" && !late) || seen != nil && (!strings.Contains(seen.Error(), k.says) || !strings.Contains(seen.Error(), NotStarted)) {
+					t.Errorf("the preview is %v", seen)
+				}
+				if !maps.Equal(files, c.files()) {
+					t.Error("the preview changed the data")
+				}
+				c.onlyLooked()
+				err := c.unasked()
+				if now, _ := os.ReadFile(c.s.UnitPath()); string(now) != string(had) {
+					t.Errorf("the service file is now %q", now)
+				}
+				if k.says == "" {
+					if err != nil || c.starts() != 1 {
+						t.Errorf("got %v after %v", err, c.f.calls)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), k.says) || c.starts() != 0 {
+					t.Errorf("got %v after %v", err, c.f.calls)
+				}
+				if k.says == lookAtIt && (!strings.HasSuffix(err.Error(), " status") || strings.Contains(err.Error(), " start")) {
+					t.Errorf("it names more than a look: %v", err)
+				}
+			})
+		})
+	}
+}
+
+// The service never runs in the folder of HERDSMAN_STATE_DIR, so no start is tried, whatever the
+// data is.
+func TestAStateFolderIsNotStartedUnasked(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.stopped()
+		folder := filepath.Join(c.dir, "state")
+		c.s.PrivateHome = folder // As without a supervisor of a test.
+		a := &AdminEnv{Getenv: func(name string) string { return map[string]string{statedir.Env: folder}[name] }, Supervisor: c.s}
+		if err := a.Advice("").Unasked(); err == nil || !strings.HasSuffix(err.Error(), "To start it there: HERDSMAN_STATE_DIR="+folder+" herdsman daemon run") || strings.Contains(err.Error(), "export") {
+			t.Errorf("got %v", err)
+		}
+		if err := a.StartUnasked(context.Background()); err == nil {
+			t.Error("it was started")
+		}
+		c.onlyLooked()
+	})
+}
+
+// The advice names a start only for what systemd would really run.
+func TestADropInTakesTheStartOutOfTheAdvice(t *testing.T) {
+	c := newEnsureCase(t, "linux")
+	c.stopped()
+	const start = "herdsman daemon start"
+	if got := c.advice().Missing("x", SocketPath(c.ph), false); !strings.HasSuffix(got, start) {
+		t.Errorf("without one: %s", got)
+	}
+	c.systemdSays(aDropIn(t, c.dir, "herdsman-daemon.service.d", "[Service]\nExecStart=\nExecStart=/bin/other\n"), false)
+	if got := c.advice().Missing("x", SocketPath(c.ph), false); !strings.HasSuffix(got, "Look at the daemon with: herdsman daemon status") || strings.Contains(got, start) {
+		t.Errorf("with one: %s", got)
+	}
+	c.onlyLooked()
+	// The same for the service of another folder, for which a start by name gives the advice.
+	first := c.ph
+	c.elsewhere()
+	if err := c.s.Start(); err == nil || !strings.Contains(err.Error(), "For that service: "+c.s.commandFor(first, "status")) {
+		t.Errorf("another folder: %v", err)
+	}
+	c.onlyLooked()
+}
+
+func (c *ensureCase) emptyAccount() {
+	c.t.Helper()
+	if err := os.WriteFile(c.account(), nil, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}

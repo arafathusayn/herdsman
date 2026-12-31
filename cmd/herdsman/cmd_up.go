@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 func init() {
@@ -73,6 +75,11 @@ a person submits in the agent's pane (needs_attention). Then run up
 confine.
 When usage is reported and nobody is signed in for an organisation, a warning
 names it and the sign-in command. The start goes on.
+
+up starts the installed service when the daemon is down. If the format of the
+account data is then older or not sure, up exits 1 and says what to do next,
+because a start converts older data for good. It does the same when it is not
+sure that the service runs this herdsman in this folder. It asks no question.
 
 exit codes:
   0  the route is up, --dry-run printed the plan, or the form was canceled
@@ -485,7 +492,16 @@ func upHerdr(ctx context.Context, dryRun bool) (string, error) {
 	return "", errors.New("the herdr server did not come up")
 }
 
-// upDaemon reaches the daemon, starting it when it is down.
+// upStart starts the service that is there; tests replace it.
+var upStart = func(ctx context.Context) error {
+	return daemonEnv(nil, io.Discard, io.Discard).StartUnasked(ctx)
+}
+
+// upPreview is why upStart would refuse, or nil; tests replace it.
+var upPreview = func() error { return daemonAdvice().Preview() }
+
+// upDaemon reaches the daemon. It starts one that is not there, but only when that surely
+// converts no data of an earlier version. It asks nothing, because a script or an agent may wait.
 func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	sdk, err := client.Dial(client.Options{})
 	if err != nil {
@@ -499,15 +515,18 @@ func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	if down == nil {
 		return sdk, nil
 	}
-	if dryRun {
+	// A daemon that answers with an error runs, so a start is no way out.
+	if _, missing := errors.AsType[*rpc.NotRunningError](down); !missing {
 		return nil, down
 	}
-	exe, err := os.Executable()
-	if err != nil {
+	if dryRun {
+		return nil, cmp.Or(upPreview(), down)
+	}
+	if err := daemonAdvice().Unasked(); err != nil {
 		return nil, err
 	}
-	if out, err := exec.Command(exe, "daemon", "start").CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("start the daemon: %v: %s", err, out)
+	if err := upStart(ctx); err != nil {
+		return nil, fmt.Errorf("start the daemon: %w", err)
 	}
 	for range 50 {
 		if probe() == nil {

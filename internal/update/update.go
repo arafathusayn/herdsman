@@ -43,6 +43,13 @@ type Options struct {
 	AllowDowngrade bool
 }
 
+// A daemon that runs sees that its program was replaced and ends, and its service starts the new
+// one. So what a person has to do for a way back comes before the update.
+const (
+	exportFirst = "If you may need to go back, export with the current daemon before updating: herdsman export <new folder>. A service can restart by itself and convert the data."
+	lookAfter   = "The service may have restarted already. Check with: herdsman daemon status"
+)
+
 // Run finds the release, verifies it and replaces the binary.
 func Run(ctx context.Context, o Options) error {
 	if !o.Check && len(o.Keys) == 0 {
@@ -79,6 +86,9 @@ func Run(ctx context.Context, o Options) error {
 	}
 	if o.Check {
 		fmt.Fprintf(o.Stdout, "herdsman %s installed, %s available\n", o.Current, target)
+		if order > 0 {
+			fmt.Fprintln(o.Stdout, exportFirst)
+		}
 		return nil
 	}
 	if order < 0 && !o.AllowDowngrade {
@@ -133,7 +143,7 @@ func install(ctx context.Context, o Options, before os.FileInfo, version string)
 	defer unlock()
 	if now, err := os.Stat(o.Exe); err == nil && !sameBinary(before, now) {
 		if out, err := o.Smoke(ctx, o.Exe); err == nil && reportsVersion(out, version) {
-			fmt.Fprintf(o.Stdout, "herdsman %s was installed by another update; restart a running daemon to use it\n", version)
+			fmt.Fprintf(o.Stdout, "herdsman %s was installed by another update. %s\n", version, lookAfter)
 			return nil
 		}
 		return fmt.Errorf("%s changed while this update ran, so %s was not installed; run the update again", o.Exe, version)
@@ -141,7 +151,7 @@ func install(ctx context.Context, o Options, before os.FileInfo, version string)
 	if err := Replace(ctx, o.Exe, binary, version, o.Smoke); err != nil {
 		return err
 	}
-	fmt.Fprintf(o.Stdout, "herdsman updated from %s to %s; restart a running daemon to use it\n", o.Current, version)
+	fmt.Fprintf(o.Stdout, "herdsman updated from %s to %s. %s\n", o.Current, version, lookAfter)
 	return nil
 }
 

@@ -146,7 +146,7 @@ func (d cloudDoor) begin(ctx context.Context, at client.Cloud, order orderName) 
 	case err != nil:
 		return nil, order, hintOlderDaemon(err) // This call ends at the daemon.
 	case me.GetState() != daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN:
-		return nil, order, errors.New(signInFirst)
+		return nil, order, errors.New(signInFirst())
 	case order.of != "" && order.of != me.GetOrdersOf():
 		return nil, order, errors.New("this order was begun by another person, at another Cloud or on another computer, so nothing was sent. Only whoever began it there can give it again. To do the same as yourself, leave out --operation")
 	case order.id == "":
@@ -306,7 +306,9 @@ const cloudOrderOptions = `  --operation <order>
       --operation was given, which can also be for the first time
 `
 
-const signInFirst = "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: herdsman cloud login --url <url>"
+func signInFirst() string {
+	return "nobody is signed in to a Cloud, or the sign-in has ended. Sign in with: " + daemonAdvice().SignIn()
+}
 
 // cloudPageSize is the most that a Cloud gives in one page.
 const cloudPageSize = 500
@@ -362,7 +364,7 @@ func cloudCode(err error) string {
 func cloudWords(err error) string {
 	switch cloudCode(err) {
 	case "not_signed_in":
-		return signInFirst
+		return signInFirst()
 	case "last_platform_admin":
 		return "this is the last admin of the Cloud, and one has to stay. Make somebody else an admin first: herdsman cloud people make-admin <email>"
 	case "still_admin":

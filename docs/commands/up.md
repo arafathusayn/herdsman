@@ -42,6 +42,11 @@ confine.
 When usage is reported and nobody is signed in for an organisation, a warning
 names it and the sign-in command. The start goes on.
 
+up starts the installed service when the daemon is down. If the format of the
+account data is then older or not sure, up exits 1 and says what to do next,
+because a start converts older data for good. It does the same when it is not
+sure that the service runs this herdsman in this folder. It asks no question.
+
 exit codes:
   0  the route is up, --dry-run printed the plan, or the form was canceled
   1  the start was refused or failed, or waits for a person; also when the
