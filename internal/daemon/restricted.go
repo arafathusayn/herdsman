@@ -20,12 +20,16 @@ import (
 // repoPolicy reads what governs a route from the repository's configuration.
 // The daemon reads it itself, so a caller cannot claim a looser profile. It
 // also names the files a sandbox root must never hold.
-func repoPolicy(repo string) (policy.Policy, []string, error) {
-	return loadPolicy(config.Options{RepoRoot: repo})
+func repoPolicy(ctx context.Context, repo string) (policy.Policy, []string, error) {
+	return loadPolicyNamed(config.Options{RepoRoot: repo}, func(root string) (string, error) { return repoconfig.KeyContext(ctx, root) })
 }
 
 func loadPolicy(opts config.Options) (policy.Policy, []string, error) {
-	result, err := repoconfig.Load(opts)
+	return loadPolicyNamed(opts, repoconfig.Key)
+}
+
+func loadPolicyNamed(opts config.Options, name func(root string) (string, error)) (policy.Policy, []string, error) {
+	result, err := repoconfig.LoadNamed(opts, name)
 	if err != nil {
 		return policy.Policy{}, nil, err
 	}

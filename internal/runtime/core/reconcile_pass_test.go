@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,4 +143,70 @@ func TestAPassBesideRunLearnsTheCore(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// The end of the daemon waits for a pass, so a pass does not go on to the next route
+// then. What a lookup said that was cut off is no fault of the route.
+func TestAPassEndsBetweenTwoRoutes(t *testing.T) {
+	w := newWorld(t)
+	w.openApp()
+	w.up("life", "life-o", "orchestrator", "claude")
+	w.up("other", "other-o", "orchestrator", "claude")
+	ev := &events{}
+	r := w.reconciler(ev)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	asked := 0
+	r.Restricted = func(given context.Context, _, _ string) bool {
+		asked++
+		cancel()
+		if given.Err() == nil {
+			t.Error("the lookup does not hear of the end")
+		}
+		return true
+	}
+	if err := r.Pass(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
+	}
+	if asked != 1 {
+		t.Errorf("%d routes were looked up", asked)
+	}
+	for _, route := range []string{"life", "other"} {
+		if inv, ok := r.RouteInventory("/repo", route); ok {
+			t.Errorf("an inventory of %s is kept: %+v", route, inv)
+		}
+	}
+	if faults := ev.of(core.EventInventoryFault); len(faults) != 0 {
+		t.Errorf("%+v", faults)
+	}
+}
+
+// Who waited for a pass takes its inventory and makes no second one.
+func TestAnInventoryComesFromThePassItWaitedFor(t *testing.T) {
+	w := newWorld(t)
+	w.openApp()
+	_, e := w.up("life", "life-o", "orchestrator", "claude")
+	r := w.reconciler(&events{})
+	records := holdRecords(w.records)
+	r.Records = records
+	var passes atomic.Int32
+	r.Restricted = func(context.Context, string, string) bool { passes.Add(1); return false }
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- r.Pass(context.Background()) }()
+	<-records.held
+	go func() {
+		inv, ok, err := r.InventoryNow(context.Background(), e.Repo, e.Route)
+		if !ok || len(inv.Entries) == 0 {
+			t.Errorf("inventory %+v, %v", inv, ok)
+		}
+		second <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // It waits now.
+	close(records.free)
+	if err := errors.Join(<-first, <-second); err != nil {
+		t.Fatal(err)
+	}
+	if n := passes.Load(); n != 1 {
+		t.Errorf("%d passes", n)
+	}
 }

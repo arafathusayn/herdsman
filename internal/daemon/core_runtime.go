@@ -265,16 +265,20 @@ func (c *coreRuntime) newReconciler(endpoint string) *core.Reconciler {
 }
 
 // watch runs the reconciler of an endpoint until ctx ends, once. One that froze
-// stays the endpoint's, so nothing starts there until a person settles it.
+// stays the endpoint's, so nothing starts there until a person settles it. When ctx
+// has ended there is nothing to follow, and none is kept.
 func (c *coreRuntime) watch(ctx context.Context, endpoint string) *core.Reconciler {
 	c.mu.Lock()
 	r, known := c.reconcilers[endpoint]
+	over := !known && ctx.Err() != nil
 	if !known {
 		r = c.newReconciler(endpoint)
+	}
+	if !over {
 		c.reconcilers[endpoint] = r
 	}
 	c.mu.Unlock()
-	if known || c.cfg.NoReconcile {
+	if known || over || c.cfg.NoReconcile {
 		return r
 	}
 	c.d.bg.Add(1)
@@ -303,8 +307,8 @@ func (c *coreRuntime) watch(ctx context.Context, endpoint string) *core.Reconcil
 }
 
 // restricted reports whether a route's repository runs the restricted profile.
-func (c *coreRuntime) restricted(repo, _ string) bool {
-	governing, _, err := repoPolicy(repo)
+func (c *coreRuntime) restricted(ctx context.Context, repo, _ string) bool {
+	governing, _, err := repoPolicy(ctx, repo)
 	if err != nil {
 		return true // an unreadable policy fails closed: the stricter rule
 	}
@@ -398,16 +402,11 @@ func (c *coreRuntime) routeInventory(ctx context.Context, repo, name string) (co
 		r = c.newReconciler(endpoint)
 		r.Records, r.Emit, r.Settle = unwritten{c.records}, nil, -1
 	}
-	if inv, ok := r.RouteInventory(repo, name); ok {
-		return inv, nil
+	inv, ok, err := r.InventoryNow(ctx, repo, name)
+	if err == nil && !ok {
+		err = fmt.Errorf("no inventory of route %s on %s", name, endpoint)
 	}
-	if err := r.Pass(ctx); err != nil {
-		return core.Inventory{}, err
-	}
-	if inv, ok := r.RouteInventory(repo, name); ok {
-		return inv, nil
-	}
-	return core.Inventory{}, fmt.Errorf("no inventory of route %s on %s", name, endpoint)
+	return inv, err
 }
 
 // routeOnCore reports whether a route's recorded executions are on core.

@@ -76,7 +76,7 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 
 // policyNow is the policy that governs a repository at this moment.
 func policyNow(repo string) (policy.Policy, error) {
-	governing, _, err := repoPolicy(repo)
+	governing, _, err := repoPolicy(context.Background(), repo)
 	return governing, err
 }
 
@@ -574,7 +574,7 @@ func (s *routeService) request(req *daemonv1.UpRequest) (route.UpRequest, error)
 	if socket == "" {
 		socket = s.d.cfg.HerdrSocket
 	}
-	governing, protected, err := repoPolicy(req.GetRepo())
+	governing, protected, err := repoPolicy(context.Background(), req.GetRepo())
 	if err != nil {
 		return route.UpRequest{}, rpc.Errorf(rpc.FailedPrecondition, "the repository's configuration: %v", err)
 	}
