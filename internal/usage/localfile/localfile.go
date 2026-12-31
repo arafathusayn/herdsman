@@ -155,8 +155,8 @@ func alone(db sqlitefile.Conn) error {
 	return err
 }
 
-// fsync is a variable for the tests.
-var fsync = (*os.File).Sync
+// They are variables for the tests.
+var fsync, readDir = (*os.File).Sync, os.ReadDir
 
 // syncPath is for a file or a folder. Here a folder that cannot be synced is an error: whoever
 // needs a deletion cannot count on it.
@@ -363,20 +363,26 @@ func decode(raw []byte, v any) error {
 	return nil
 }
 
-// Remove deletes the snapshots of all runs in a folder, all that SQLite keeps beside them, and the
-// folders of a Write or an Aside that did not end. After an error one can still be there, also
-// after a power cut.
-func Remove(dir string) error {
-	all, err := os.ReadDir(dir)
+// Remove deletes the snapshots of all runs but the one of now, and the folders of a Write or an
+// Aside that did not end. The run before can still be at its Write, so its file goes by its name
+// and after the folders. After an error one can still be there, also after a power cut.
+func Remove(dir, before, now string) error {
+	all, err := readDir(dir)
 	for _, one := range all {
 		switch path := filepath.Join(dir, one.Name()); {
 		case one.IsDir() && own(one.Name()):
 			err = errors.Join(err, os.RemoveAll(path))
-		case snapshots.MatchString(one.Name()):
+		case snapshots.MatchString(one.Name()) && !strings.HasPrefix(path, Path(dir, now)):
 			err = errors.Join(err, removeFiles([]string{path}))
 		}
 	}
-	return errors.Join(err, syncPath(dir))
+	return errors.Join(err, Clear(dir, before))
+}
+
+// Clear deletes the snapshot of one run, and says so only when that outlives a power cut.
+func Clear(dir, run string) error {
+	path := Path(dir, run)
+	return errors.Join(removeFiles(append(beside(path), path)), syncPath(dir))
 }
 
 // own says whether a folder has a name that os.MkdirTemp made for this package.

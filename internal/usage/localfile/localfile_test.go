@@ -148,7 +148,7 @@ func (r *rig) stop() {
 	r.must(Write(r.path(), "test", Snapshot{Run: "one", Orgs: map[string]Org{org: {SignIn: r.of, Part: part}}}, func() bool { return true }))
 	s, err := Read(r.path(), "test")
 	r.must(err)
-	r.must(Remove(r.dir))
+	r.must(Remove(r.dir, "", ""))
 	r.left, r.clean = s.Orgs[org].Part, true
 }
 

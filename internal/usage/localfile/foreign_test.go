@@ -145,7 +145,7 @@ func TestAFileIsReadAside(t *testing.T) {
 	if s, err := Read(aside, "test"); err != nil || s.Run != "the run" {
 		t.Errorf("%+v, %v", s, err)
 	}
-	if err := Remove(filepath.Dir(path)); err != nil {
+	if err := Remove(filepath.Dir(path), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if left, err := os.ReadDir(filepath.Dir(path)); err != nil || len(left) != 0 {

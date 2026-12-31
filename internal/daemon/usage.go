@@ -79,11 +79,11 @@ type usageReceiver struct {
 	held   map[string]bool
 	answer *time.Timer // ends the wait for their checks
 	// stale says why the sessions of the last daemon can still count at the next start. Then
-	// this one reports nothing, or that would be reported twice. run is the name of this
-	// daemon in daemon.json, once it has one. Nothing of one that is nameless goes on.
-	stale    error
-	run      string
-	nameless bool
+	// this one reports nothing, or that would be reported twice, and leaves nothing. run is the
+	// name of this daemon. unused says that it counted nothing yet, and that its snapshot says so.
+	stale  error
+	run    string
+	unused bool
 	// applied are the settings that all of this fits, or nil. read is the number of
 	// the read that they came from.
 	applied  *configv1.Usage
@@ -257,7 +257,10 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		return "the reports that wait cannot be checked: " + err.Error()
 	}
 	if len(people) > 0 {
-		d.nameRun()
+		if err := d.useRun(); err != nil {
+			u.close()
+			return "nothing can be counted, because a loss could not be noticed: " + err.Error()
+		}
 	}
 	for name, who := range people {
 		if u.group.Open(name) {

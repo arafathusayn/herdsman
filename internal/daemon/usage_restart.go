@@ -25,9 +25,6 @@ import (
 // its organisations. A variable for the tests.
 var usageAnswer = 30 * time.Second
 
-// usageSnapshot is where the daemon of a run leaves its usage sessions to the next one.
-func (d *Daemon) usageSnapshot(run string) string { return localfile.Path(d.runDir(), run) }
-
 // usageDB is the account database, or nil when it is closed already.
 func (d *Daemon) usageDB() store.Conn {
 	d.mu.Lock()
@@ -86,6 +83,7 @@ func (d *Daemon) newTracker(db store.Conn, org string, memory usage.Memory, rule
 // only while daemon.json has the run that wrote it: one that was written by a daemon before
 // the last would count again what was reported since. So it is gone from the disk before any of
 // it is used, and those of all other runs with it. A daemon that stops already leaves it as it is.
+// Only here a run gets its name. What hangs after its end writes no file of the next one.
 func (d *Daemon) takeUsage() {
 	u := &d.usage
 	if d.cfg.Usage == nil || !u.gate.enter() {
@@ -94,31 +92,26 @@ func (d *Daemon) takeUsage() {
 	defer u.gate.leave()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	before := d.info
+	before, run, dir := d.info, runtime.NewExecutionID(), d.runDir()
 	d.crash("usage.taking")
-	left, err := localfile.Read(localfile.Aside(d.usageSnapshot(before.UsageRun)), d.cfg.Version)
-	d.crash("usage.read")
-	none := errors.Is(err, os.ErrNotExist)
-	if none && before.UsageRun == "" && !localfile.Any(d.runDir()) {
-		return // Nobody reported anything.
+	var left localfile.Snapshot
+	var why error
+	if before.UsageRun != "" {
+		left, why = localfile.Read(localfile.Aside(localfile.Path(dir, before.UsageRun)), d.cfg.Version)
 	}
-	why := err
-	switch {
-	case before.UsageRun == "" || err == nil && left.Run != before.UsageRun:
-		why = errors.New("another daemon ran after the one that wrote it")
-	case none:
+	if errors.Is(why, os.ErrNotExist) {
 		why = errors.New("it did not end properly")
+	} else if why == nil && (left.Run != before.UsageRun || before.UsageRun == "" && localfile.Any(dir)) {
+		left, why = localfile.Snapshot{}, errors.New("another daemon ran after the one that wrote it")
 	}
-	if why != nil {
-		left = localfile.Snapshot{}
-	}
+	d.crash("usage.read")
 	db := d.usageDB()
 	whole := keepPeople(db, left.Orgs) && why == nil
-	gone := localfile.Remove(d.runDir())
-	d.crash("usage.removed")
-	run := ""
-	if len(left.Orgs) > 0 {
-		run = runtime.NewExecutionID()
+	if u.unused = len(left.Orgs) == 0; u.unused {
+		// Until this run counts something, the next one finds that nothing is left of it.
+		if err := localfile.Write(localfile.Path(dir, run), d.cfg.Version, localfile.Snapshot{Run: run}, func() bool { return true }); err != nil {
+			d.logf("usage: the next start can say that counts are missing although none are: %v", err)
+		}
 	}
 	since := before.UsageLostSince
 	if !whole && since == 0 {
@@ -126,12 +119,14 @@ func (d *Daemon) takeUsage() {
 	}
 	written := d.writeInfo(func(i *DaemonInfo) { i.UsageRun, i.UsageLostSince = run, since })
 	d.crash("usage.void")
+	gone := localfile.Remove(dir, before.UsageRun, run)
+	d.crash("usage.removed")
 	if u.run = run; written != nil {
-		u.run, u.nameless, d.info.UsageLostSince = "", true, since
-		d.logf("usage: the sessions of this daemon will not go on after it, because it cannot write its name: %v", written)
+		d.logf("usage: the sessions of this daemon will probably not go on after it, because it cannot write its name: %v", written)
+		d.info.UsageLostSince = since
 	}
 	if gone != nil && written != nil {
-		u.stale = fmt.Errorf("the sessions of the last daemon cannot be put away: %w", gone)
+		u.run, u.stale = "", fmt.Errorf("the sessions of the last daemon cannot be put away: %w", gone)
 		d.info.UsageLostSince = cmp.Or(since, d.lastContact().Unix())
 		return
 	}
@@ -238,19 +233,16 @@ func (d *Daemon) goesOn(db store.Conn, execution string, one counted) (e runtime
 	return e, goes, err
 }
 
-// nameRun gives this run its name, by which the next start knows that what it leaves is of the
-// last daemon. It has to be on the disk before anything is counted: without it nobody would
-// see after a crash that counts are missing. The caller holds u.mu.
-func (d *Daemon) nameRun() {
+// useRun says on the disk that this run counts, before it does. Without it nobody would see after
+// a crash that counts are missing. The caller holds u.mu.
+func (d *Daemon) useRun() error {
 	u := &d.usage
-	if u.run != "" || u.nameless {
-		return
+	if !u.unused {
+		return nil
 	}
-	u.run = runtime.NewExecutionID()
-	if err := d.writeInfo(func(i *DaemonInfo) { i.UsageRun = u.run }); err != nil {
-		u.run, u.nameless = "", true
-		d.logf("usage: the sessions of this daemon will not go on after it, because it cannot write its name: %v", err)
-	}
+	err := localfile.Clear(d.runDir(), u.run)
+	u.unused = err != nil
+	return err
 }
 
 // leaveUsage gives up the sessions, and leaves them to the next daemon if everything else has
@@ -321,7 +313,7 @@ func (d *Daemon) writeUsage(u *usageReceiver) error {
 		}
 	}
 	d.crash("usage.leaving")
-	err = localfile.Write(d.usageSnapshot(u.run), d.cfg.Version, s, func() bool {
+	err = localfile.Write(localfile.Path(d.runDir(), u.run), d.cfg.Version, s, func() bool {
 		if late() {
 			return false
 		}

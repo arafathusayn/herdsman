@@ -119,10 +119,24 @@ func (l *lasting) lostSince() int64 {
 	return res.GetCountsMissingSince()
 }
 
-func (l *lasting) snapshot() bool { return localfile.Any(l.d.runDir()) }
+// snapshots are the files of all runs.
+func (l *lasting) snapshots() (names []string) {
+	l.t.Helper()
+	all, err := filepath.Glob(filepath.Join(l.d.runDir(), "usage-*"))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return all
+}
+
+// snapshot says whether there is one that is not only of a daemon that counted nothing yet.
+func (l *lasting) snapshot() bool {
+	unused := l.d.usage.unused
+	return slices.ContainsFunc(l.snapshots(), func(name string) bool { return !unused || name != l.file() })
+}
 
 // file is what the daemon that daemon.json names left, or will leave.
-func (l *lasting) file() string { return l.d.usageSnapshot(l.d.readInfo().UsageRun) }
+func (l *lasting) file() string { return localfile.Path(l.d.runDir(), l.d.readInfo().UsageRun) }
 
 func (l *lasting) refuse() (allow func()) {
 	return (&usageHarness{harness: l.inner}).refuse("INSERT")
@@ -301,9 +315,10 @@ func TestADaemonThatNeverServesKeepsTheSnapshot(t *testing.T) {
 // next start, so this daemon reports nothing.
 func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 	// The first is that it cannot even be moved out of its place. Then it cannot be read there either.
-	for name, c := range map[string]struct{ place, file, name, reports bool }{
-		"the file stays": {false, true, false, true}, "the name stays": {false, false, true, true}, "both stay": {false, true, true, false},
-		"it stays in its place": {true, true, false, true}, "it stays in its place, and the name too": {true, true, true, false},
+	for name, c := range map[string]struct{ place, file, name, reports, late bool }{
+		"the file stays": {false, true, false, true, false}, "the name stays": {false, false, true, true, false}, "both stay": {false, true, true, false, false},
+		"the name seems to stay": {false, false, true, true, true},
+		"it stays in its place":  {true, true, false, true, false}, "it stays in its place, and the name too": {true, true, true, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newLasting(t)
@@ -334,7 +349,7 @@ func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 						t.Error("it is not where it should be")
 					}
 					mode(0o500)
-				case "usage.void":
+				case "usage.removed":
 					mode(0o700)
 				}
 			}
@@ -346,14 +361,21 @@ func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 			if l.known() {
 				l.uses(2)
 			}
-			before := l.snapshot()
-			if l.inner.stop(); c.name && l.snapshot() != before {
-				t.Error("a daemon that could not write its name leaves a snapshot")
+			before := l.snapshots()
+			l.inner.stop()
+			if after := l.snapshots(); !c.reports && !slices.Equal(after, before) {
+				t.Errorf("a daemon that reports nothing leaves %q, and there was %q", after, before)
+			}
+			if c.late {
+				l.d.info = l.d.readInfo()
+				if err := l.d.writeInfo(func(i *DaemonInfo) { i.UsageRun = l.d.usage.run }); err != nil {
+					t.Fatal(err)
+				}
 			}
 			l.start()
-			// A daemon without a name leaves nothing, and the next one says so. When nothing was
-			// done to the snapshot at all, that one has it.
-			goesOn := c.name == c.place
+			// What a daemon leaves without its name on the disk is of nobody, and the next one says
+			// so. When nothing was done to the snapshot at all, that one has it.
+			goesOn := c.name == c.place || c.late
 			if l.known() != goesOn || (l.lostSince() == 0) != goesOn || l.snapshot() {
 				t.Errorf("the next one: known %v, lost since %d, snapshot %v", l.known(), l.lostSince(), l.snapshot())
 			}
@@ -436,15 +458,58 @@ func TestAnOrganisationWaitsForItsCheck(t *testing.T) {
 
 // Nobody who never reported anything gets a note.
 func TestNoNoteWithoutUsage(t *testing.T) {
-	u := newUsageHarness(t)
+	s, _ := newAuthHarness(t)
+	l := &lasting{authHarness: s}
 	for range 2 {
-		u.restart()
+		l.restart()
 	}
-	if info := u.d.readInfo(); info.UsageRun != "" || info.UsageLostSince != 0 {
-		t.Errorf("%+v", info)
+	killed := l.disk()
+	l.inner.stop()
+	l.inner.cfg.PrivateHome, l.inner.ph = killed, killed
+	if l.start(); l.lostSince() != 0 || len(l.snapshots()) != 1 {
+		t.Errorf("lost since %d, %q", l.lostSince(), l.snapshots())
 	}
-	if localfile.Any(u.d.runDir()) {
-		t.Error("there is a snapshot")
+}
+
+// What one daemon does while it serves can hang until the next one runs. So nothing of it is in
+// daemon.json, where that one has its name.
+func TestTheFirstCountTouchesOnlyItsOwnFile(t *testing.T) {
+	s, p := newAuthHarness(t)
+	l := &lasting{authHarness: s}
+	info := func() string {
+		raw, err := os.ReadFile(filepath.Join(l.d.daemonDir(), "daemon.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	before := info()
+	if len(l.snapshots()) != 1 {
+		t.Errorf("before the first count: %q", l.snapshots())
+	}
+	s.mustLogIn(p, "acme")
+	if !l.open() || len(l.snapshots()) != 0 {
+		t.Errorf("open %v, and a killed daemon would leave %q", l.open(), l.snapshots())
+	}
+	if l.inner.stop(); info() != before || !slices.Equal(l.snapshots(), []string{l.file()}) {
+		t.Errorf("%q\n%s%s", l.snapshots(), before, info())
+	}
+}
+
+// Nothing is counted while nobody would notice that it is lost.
+func TestNothingCountsBeforeTheDiskSaysSo(t *testing.T) {
+	s, p := newAuthHarness(t)
+	l := &lasting{authHarness: s}
+	if err := os.Chmod(l.d.runDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	s.mustLogIn(p, "acme")
+	closed := !l.open()
+	if err := os.Chmod(l.d.runDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if l.d.checkUsage(); !closed || !l.open() {
+		t.Errorf("closed %v before, and open %v after", closed, l.open())
 	}
 }
 

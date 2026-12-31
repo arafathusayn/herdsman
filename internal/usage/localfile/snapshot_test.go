@@ -202,7 +202,8 @@ func TestASnapshotThatNobodyWantsAnyMore(t *testing.T) {
 func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 	dir := filepath.Join(filepath.Dir(place(t)), "[a]*")
 	one, other := filepath.Base(Path(dir, "00000000-0000-4000-8000-000000000000")), filepath.Base(Path(dir, "ffffffff-ffff-4fff-bfff-ffffffffffff"))
-	theirs := []string{".usage-notes", ".usage-old/x", ".usage-", "another", "usage-.db", "usage-notes.db", one + ".bak", "x" + one}
+	now := "22222222-2222-4222-8222-222222222222"
+	theirs := []string{filepath.Base(Path(dir, now)), ".usage-notes", ".usage-old/x", ".usage-", "another", "usage-.db", "usage-notes.db", one + ".bak", "x" + one}
 	for _, name := range append([]string{one, one + "-wal", one + "-shm", one + "-journal", other, ".usage-1/" + one}, theirs...) {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700), os.WriteFile(filepath.Join(dir, name), nil, 0o600)); err != nil {
 			t.Fatal(err)
@@ -212,17 +213,17 @@ func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 		t.Error("it does not find them")
 	}
 	for range 2 { // Also when there is nothing.
-		if err := Remove(dir); err != nil {
+		if err := Remove(dir, "00000000-0000-4000-8000-000000000000", now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if files, err := os.ReadDir(dir); err != nil || len(files) != len(theirs) || Any(dir) {
+	if files, err := os.ReadDir(dir); err != nil || len(files) != len(theirs) {
 		t.Errorf("%v, %v", files, err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, one, "of somebody"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := Remove(dir); err == nil {
+	if err := Remove(dir, "00000000-0000-4000-8000-000000000000", now); err == nil {
 		t.Error("it says that a folder in the place is gone")
 	}
 	if err := errors.Join(os.Remove(filepath.Join(dir, one, "of somebody")), os.Remove(filepath.Join(dir, one))); err != nil {
@@ -230,8 +231,28 @@ func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 	}
 	defer func(before func(*os.File) error) { fsync = before }(fsync)
 	fsync = func(*os.File) error { return errors.New("the disk does not answer") }
-	if Remove(dir) == nil {
+	if Remove(dir, "00000000-0000-4000-8000-000000000000", now) == nil {
 		t.Error("nobody knows whether it is gone, and it says so to nobody")
+	}
+}
+
+// The run before can still be at its Write. Its file is not in the list then, and goes all the same.
+func TestASnapshotThatComesDuringTheRemoval(t *testing.T) {
+	path := place(t)
+	dir, made := filepath.Dir(path), filepath.Join(filepath.Dir(path), ".usage-1", filepath.Base(path))
+	if err := errors.Join(os.Mkdir(filepath.Dir(made), 0o700), os.WriteFile(made, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	defer func(before func(string) ([]os.DirEntry, error)) { readDir = before }(readDir)
+	readDir = func(name string) ([]os.DirEntry, error) {
+		all, err := os.ReadDir(name)
+		return all, errors.Join(err, os.Rename(made, path))
+	}
+	if err := Remove(dir, "11111111-1111-4111-8111-111111111111", "another"); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("%v, %v", left, err)
 	}
 }
 
