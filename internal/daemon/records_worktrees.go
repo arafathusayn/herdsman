@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/project"
 )
@@ -19,7 +20,8 @@ type recordWorktree struct {
 }
 
 // recordWorktrees reads git's list and nothing else: unlike the worktree service
-// it opens no state, so it is safe on a daemon that may not write.
+// it opens no state, so it is safe on a daemon that may not write. A worktree
+// whose place the list does not tell is an error, since a delete relies on it.
 func recordWorktrees(dir string) ([]recordWorktree, error) {
 	result, err := (&gitrun.Runner{}).Run(context.Background(), dir, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -30,6 +32,7 @@ func recordWorktrees(dir string) ([]recordWorktree, error) {
 		return nil, err
 	}
 	var out []recordWorktree
+	common := ""
 	blocks := strings.Split(strings.TrimSpace(string(result.Stdout)), "\n\n")
 	for _, block := range blocks[1:] { // The first is the repository itself.
 		var tree recordWorktree
@@ -39,6 +42,18 @@ func recordWorktrees(dir string) ([]recordWorktree, error) {
 			}
 			if branch, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
 				tree.branch = branch
+			}
+		}
+		if !filepath.IsAbs(tree.path) {
+			if common == "" {
+				found, err := (&gitrun.Runner{}).Run(context.Background(), dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+				if err != nil {
+					return nil, err
+				}
+				common = strings.TrimSpace(string(found.Stdout))
+			}
+			if tree.path, err = gitrefs.ListedPath(common, tree.path); err != nil {
+				return nil, err
 			}
 		}
 		out = append(out, tree)

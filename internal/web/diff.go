@@ -5,15 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/gitdiff"
+	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/route"
 )
@@ -97,12 +101,65 @@ func within(dir, root string) bool {
 	return dir == root || strings.HasPrefix(dir, root+string(filepath.Separator))
 }
 
+// errUnlisted is the reason that a worktree has no diff.
+var errUnlisted = errors.New("git's list of worktrees does not say where this one is; the log of herdsman web has the reason")
+
+// commonGitDir is the git directory that the checkout around dir shares with its
+// linked worktrees, or "" when there is no checkout.
+func commonGitDir(dir string) string {
+	for {
+		if gitDir, ok := gitrefs.FindGitDir(dir); ok {
+			if filepath.Base(filepath.Dir(gitDir)) == "worktrees" {
+				gitDir = filepath.Dir(filepath.Dir(gitDir))
+			}
+			return realPath(gitDir)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// linkedTreeBetween is the linked worktree that holds dir, is inside root and is
+// of the same repository, or "" when there is none.
+func linkedTreeBetween(dir, root string) string {
+	for ; dir != root && within(dir, root); dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		gitDir, ok := gitrefs.FindGitDir(dir)
+		if ok && filepath.Base(filepath.Dir(gitDir)) == "worktrees" && commonGitDir(dir) == commonGitDir(root) {
+			return dir
+		}
+	}
+	return ""
+}
+
+// unresolvedLogged has, for each project, the reasons that were logged last: the
+// page asks every few seconds.
+var unresolvedLogged sync.Map
+
+// logUnresolved writes down why worktrees are missing from a project's diffs,
+// again only when that changed.
+func logUnresolved(project string, reasons []error) {
+	text := ""
+	if len(reasons) > 0 {
+		text = errors.Join(reasons...).Error()
+	}
+	if before, _ := unresolvedLogged.Swap(project, text); text != "" && before != text {
+		log.Printf("herdsman web: worktrees of %s without a diff: %s", project, text)
+	}
+}
+
 // routeDiffs reads, for each task with a worktree or a branch, what it
 // changed against the base branch; then each other worktree of the project
 // that an agent works in; then the project checkout itself.
 func routeDiffs(ctx context.Context, r *route.Route, ws []worker) []DiffSource {
-	project := filepath.Dir(filepath.Dir(r.Dir)) // <project>/.herdsman/<route>
-	trees, _ := gitdiff.Worktrees(ctx, project)  // none when the project is not a repository
+	project := filepath.Dir(filepath.Dir(r.Dir))            // <project>/.herdsman/<route>
+	trees, unresolved, _ := gitdiff.Worktrees(ctx, project) // none when the project is not a repository
+	logUnresolved(project, unresolved)
 	roots := []string{realPath(project)}
 	for _, t := range trees {
 		if !t.Prunable {
@@ -112,11 +169,20 @@ func routeDiffs(ctx context.Context, r *route.Route, ws []worker) []DiffSource {
 	// Each agent belongs to the deepest work tree holding its folder, so one
 	// in a worktree nested inside the checkout is not counted for both.
 	agentsIn := map[string][]string{}
+	var unlisted []string // worktrees with an agent that the list does not place
 	for _, w := range ws {
 		dir, best := realPath(w.dir), ""
 		for _, root := range roots {
 			if within(dir, root) && len(root) > len(best) {
 				best = root
+			}
+		}
+		if best != "" && len(unresolved) > 0 {
+			if tree := linkedTreeBetween(dir, best); tree != "" {
+				best = tree
+				if !slices.Contains(unlisted, tree) {
+					unlisted = append(unlisted, tree)
+				}
 			}
 		}
 		if best != "" && !slices.Contains(agentsIn[best], w.name) {
@@ -170,6 +236,11 @@ func routeDiffs(ctx context.Context, r *route.Route, ws []worker) []DiffSource {
 		src := DiffSource{ID: "worktree:" + t.Path, Kind: "worktree", Label: label, Branch: t.Branch, Dir: t.Path, Agents: agentsIn[key]}
 		d, err := gitdiff.Worktree(ctx, t.Path, "")
 		add(src, d, err)
+	}
+	for _, tree := range unlisted {
+		if !seen[tree] {
+			add(DiffSource{ID: "worktree:" + tree, Kind: "worktree", Label: filepath.Base(tree), Dir: tree, Agents: agentsIn[tree]}, nil, errUnlisted)
+		}
 	}
 	if !seen[main] {
 		src := DiffSource{ID: "project", Kind: "checkout", Label: "Project checkout", Dir: project, Agents: agentsIn[main]}

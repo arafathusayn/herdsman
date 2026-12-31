@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/gitrefs/oldgittest"
 )
 
 // repo makes a repository on main with one commit, and a feature branch
@@ -219,7 +221,7 @@ func TestWorktrees(t *testing.T) {
 	if err := os.RemoveAll(gone); err != nil {
 		t.Fatal(err)
 	}
-	list, err := Worktrees(context.Background(), wt) // from any work tree of the repo
+	list, _, err := Worktrees(context.Background(), wt) // from any work tree of the repo
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,5 +250,83 @@ func TestPatchPrefixesIgnoreConfig(t *testing.T) {
 		if !strings.Contains(d.Patch, "diff --git a/keep.txt b/keep.txt\n") || !strings.Contains(d.Patch, "+++ b/keep.txt\n") {
 			t.Errorf("%s: patch headers:\n%s", key, d.Patch)
 		}
+	}
+}
+
+// An older git prints the relative path of a worktree as it is written.
+func TestWorktreesOfAnOlderGit(t *testing.T) {
+	main, wt := repo(t)
+	want, _, err := Worktrees(context.Background(), main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldgittest.List(t, main, map[string]string{wt: ""})
+	inside := filepath.Join(wt, "sub")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{main, wt, inside} {
+		if got, unresolved, err := Worktrees(context.Background(), dir); err != nil || len(unresolved) != 0 || !slices.Equal(got, want) {
+			t.Errorf("from %s: %+v %v %v, want %+v", dir, got, unresolved, err, want)
+		}
+	}
+}
+
+// A worktree whose place cannot be told is left out with the reason, and spoils
+// no other. One whose folder is gone needs no place.
+func TestAnUnresolvedWorktreeSpoilsOnlyItself(t *testing.T) {
+	main, wt := repo(t)
+	add := func(name string) string {
+		tree := filepath.Join(t.TempDir(), name)
+		run(t, main, "worktree", "add", "-q", "--detach", tree)
+		return tree
+	}
+	one, two, vanishing, gone := add("one"), add("two"), add("vanishing"), add("gone")
+	want, _, err := Worktrees(context.Background(), wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]string{}
+	for _, tree := range []string{one, two, vanishing, gone} {
+		entries[tree] = strings.TrimSpace(run(t, tree, "rev-parse", "--absolute-git-dir"))
+	}
+	oldgittest.List(t, main, map[string]string{wt: "", one: "tree", two: "tree", vanishing: "", gone: "nowhere"})
+	for _, tree := range []string{one, two} {
+		write(t, filepath.Join(entries[tree], "tree"), ".git", "") // for git, a worktree stands there
+	}
+	// The entry disappears after the list was printed.
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	write(t, folder, "git", "#!/bin/sh\ncase \" $* \" in *' --git-common-dir '*) mv '"+entries[vanishing]+"' '"+folder+"/taken' ;; esac\nexec '"+git+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(folder, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", folder+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	got, unresolved, err := Worktrees(context.Background(), main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var healthy, prunable []WorktreeInfo
+	for _, tree := range got {
+		if tree.Prunable {
+			prunable = append(prunable, tree)
+		} else {
+			healthy = append(healthy, tree)
+		}
+	}
+	wanted := slices.DeleteFunc(slices.Clone(want), func(tree WorktreeInfo) bool { return !tree.Main && tree.Branch != "feat" })
+	if len(wanted) != 2 || !slices.Equal(healthy, wanted) {
+		t.Errorf("worktrees %+v, want %+v", healthy, wanted)
+	}
+	if len(prunable) != 1 || prunable[0].Path != "nowhere" {
+		t.Errorf("without a folder: %+v", prunable)
+	}
+	text := errors.Join(unresolved...).Error()
+	if len(unresolved) != 3 || strings.Count(text, `"tree"`) != 2 || !strings.Contains(text, "vanishing") {
+		t.Errorf("reasons: %v", unresolved)
 	}
 }

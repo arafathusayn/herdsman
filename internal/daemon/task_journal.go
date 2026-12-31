@@ -144,7 +144,14 @@ func probeTree(ctx context.Context, r *repository, spec treeSpec, _ string) (ops
 		return ops.Unknown, "", err
 	}
 	for block := range strings.SplitSeq(string(out.Stdout), "\n\n") {
-		if !strings.Contains(block+"\n", "worktree "+spec.Path+"\n") {
+		path, _, _ := strings.Cut(strings.TrimPrefix(block, "worktree "), "\n")
+		if path == "" {
+			continue // After the last one.
+		}
+		if path, err = gitrefs.ListedPath(r.common, path); err != nil {
+			return ops.Unknown, "", err
+		}
+		if path != spec.Path {
 			continue
 		}
 		if strings.Contains(block+"\n", "branch refs/heads/"+spec.Branch+"\n") {

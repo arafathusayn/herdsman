@@ -12,3 +12,6 @@ var OutlastForTest = outlast
 
 // EngineConnForTest shares an engine's connection with a second engine.
 func EngineConnForTest(e *Engine) store.Conn { return e.db }
+
+// FinishOneForTest drops the mark of one undo.
+var FinishOneForTest = finishOne

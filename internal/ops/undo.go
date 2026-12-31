@@ -189,10 +189,22 @@ func (r *Recovery) Unfinished(snapshotID string) (*UndoResult, error) {
 func (r *Recovery) Finish(snapshotID string) error {
 	undos, err := r.unfinished(snapshotID)
 	for _, undo := range undos {
-		mark, _ := unfinishedMark(undo)
-		err = errors.Join(err, os.Remove(mark))
+		err = errors.Join(err, finishOne(undo))
 	}
 	return err
+}
+
+// finishOne drops the mark of one undo, when it is still there and still that
+// undo's. Somebody else can do the same at this moment.
+func finishOne(undo *UndoResult) error {
+	mark, waits := unfinishedMark(undo)
+	if !waits {
+		return nil
+	}
+	if err := os.Remove(mark); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // unfinished lists the undos of a snapshot whose trees have the mark, the newest
@@ -1072,8 +1084,20 @@ func branchTaken(ctx context.Context, repo string, m *snapshot.Manifest, target 
 	}
 	for entry := range strings.SplitSeq(list, "\n\n") {
 		lines := strings.Split(entry, "\n")
+		if !slices.Contains(lines, "branch "+m.Branch) {
+			continue
+		}
 		path := strings.TrimPrefix(lines[0], "worktree ")
-		if slices.Contains(lines, "branch "+m.Branch) && !slices.ContainsFunc(gone, func(tree goneTree) bool { return tree.Path == path }) {
+		if !filepath.IsAbs(path) {
+			common, err := runGit(ctx, repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+			if err != nil {
+				return false, err
+			}
+			if path, err = gitrefs.ListedPath(common, path); err != nil {
+				return false, err
+			}
+		}
+		if !slices.ContainsFunc(gone, func(tree goneTree) bool { return tree.Path == path }) {
 			return true, nil
 		}
 	}

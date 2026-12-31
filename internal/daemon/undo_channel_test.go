@@ -298,16 +298,15 @@ func TestAnOrdinaryUndoLeavesNothingToFinish(t *testing.T) {
 	}
 }
 
-// Two repeats at once: the later one finds nothing left to do, also when
-// somebody has removed the channel between them.
-func TestALateRepeatOfAnUndoDoesNotRegisterARemovedChannel(t *testing.T) {
-	h, snapshot, _ := deletedCoreRoute(t)
-	_, _ = notRegistered(t, h, snapshot)
-	ctx := context.Background()
+// lateRepeat is a repeated undo that has seen the mark of an unfinished one and
+// waits for the registry. Before it goes on, other does what somebody else did
+// meanwhile, and the mark is gone.
+func lateRepeat(t *testing.T, h *harness, snapshot string, other func()) error {
+	t.Helper()
 	h.d.regMu.Lock()
 	late := make(chan error, 1)
 	go func() {
-		_, err := h.d.finishUndo(ctx, ops.UndoRequest{Snapshot: snapshot})
+		_, err := h.d.finishUndo(context.Background(), ops.UndoRequest{Snapshot: snapshot})
 		late <- err
 	}()
 	time.Sleep(200 * time.Millisecond) // it has looked, and waits for the registry
@@ -315,15 +314,98 @@ func TestALateRepeatOfAnUndoDoesNotRegisterARemovedChannel(t *testing.T) {
 	if err != nil || undo == nil {
 		t.Fatalf("%v %v", undo, err)
 	}
+	other()
 	if err := h.d.recovery.Finish(snapshot); err != nil { // as the other repeat does
 		t.Fatal(err)
 	}
 	h.d.regMu.Unlock()
-	if err := <-late; err != nil {
-		t.Fatal(err)
+	return <-late
+}
+
+// wantUnconfirmed checks what is said when the mark is gone and this account has
+// no such channel. Another undo would not help, so the text promises none.
+func wantUnconfirmed(t *testing.T, text string) {
+	t.Helper()
+	for _, part := range []string{"harbor", "the files are back", "could not be confirmed"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("%q does not say %q", text, part)
+		}
 	}
+	if strings.Contains(text, "herdsman undo") {
+		t.Errorf("%q promises something of another undo", text)
+	}
+}
+
+// Two repeats at once: the later one finds nothing left to do. When somebody has
+// removed the channel between them, it says that there is none, and does not
+// make it again.
+func TestALateRepeatOfAnUndoDoesNotRegisterARemovedChannel(t *testing.T) {
+	h, snapshot, _ := deletedCoreRoute(t)
+	_, _ = notRegistered(t, h, snapshot)
+	err := lateRepeat(t, h, snapshot, func() {})
+	if err == nil {
+		t.Fatal("the undo says that it worked, and there is no channel")
+	}
+	wantUnconfirmed(t, err.Error())
 	if e, ok := h.d.routeEntry("harbor"); ok {
 		t.Fatalf("the removed channel is registered again: %+v", e)
+	}
+}
+
+// The other repeat has registered the channel, or another route took its name.
+func TestALateRepeatOfAnUndoLooksForItsOwnChannel(t *testing.T) {
+	for name, own := range map[string]bool{"registered": true, "another inbox": false} {
+		t.Run(name, func(t *testing.T) {
+			h, snapshot, _ := deletedCoreRoute(t)
+			inbox, _ := notRegistered(t, h, snapshot)
+			entry := RouteEntry{Inbox: inbox + "/", Repo: "repo"}
+			if !own {
+				entry.Inbox = inbox + "-other"
+			}
+			err := lateRepeat(t, h, snapshot, func() {
+				rf, err := ReadRoutes(h.ph)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rf.Routes["harbor"] = entry
+				if err := h.d.writeRoutes(rf); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if own {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), entry.Inbox) {
+				t.Fatalf("%v does not name the other inbox", err)
+			}
+			wantUnconfirmed(t, err.Error())
+		})
+	}
+}
+
+// A second account that shares the repository can take the mark of a first undo
+// before this one has registered its channel.
+func TestAFirstUndoWhoseMarkIsGoneSaysSo(t *testing.T) {
+	h, snapshot, _ := deletedCoreRoute(t)
+	h.stop()
+	h.cfg.Crash = func(p string) {
+		if p == "undo.restored" {
+			if err := h.d.recovery.Finish(snapshot); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	h.start()
+	res, err := dialOps(t, h.ph).Undo(context.Background(), &daemonv1.UndoRequest{Snapshot: snapshot})
+	if err != nil || len(res.GetNotes()) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	wantUnconfirmed(t, res.GetNotes()[0])
+	if e, ok := h.d.routeEntry("harbor"); ok {
+		t.Fatalf("the channel is registered: %+v", e)
 	}
 }
 

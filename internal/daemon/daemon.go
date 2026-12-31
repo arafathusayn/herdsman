@@ -148,7 +148,10 @@ type Daemon struct {
 	opsCancel  context.CancelFunc
 	coreCancel context.CancelFunc
 	opsCtx     context.Context
-	bg         sync.WaitGroup
+	// later has the operations that a goroutine of driveLater drives or waits
+	// for, and whether it was asked again since. mu guards it.
+	later map[string]bool
+	bg    sync.WaitGroup
 
 	turns   turnWatch       // agents seen working, for the route's trace
 	callers *route.Callers  // who asked for each route start
