@@ -36,7 +36,7 @@ func asManagerError(err error) error {
 // runItYourself adds the way without a service manager. It is only for a command that wants a
 // daemon to run, and only where nothing says that a service or another daemon is there.
 func (s *Supervisor) runItYourself(err error) error {
-	return fmt.Errorf("%w. When no other daemon runs or starts, you can run it yourself in the foreground: %s. If an earlier herdsman ran here, first make an export with that one, because a start can convert its data for good", err, s.command("run"))
+	return fmt.Errorf("%w. %s", err, way{before: s.exportFirst(), lead: "When no other daemon runs or starts, you can run it yourself in the foreground", command: s.command("run")})
 }
 
 // answers asks for the hello once, and shortly.

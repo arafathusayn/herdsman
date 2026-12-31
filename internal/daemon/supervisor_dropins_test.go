@@ -241,7 +241,7 @@ func TestEnsureJudgesTheDropIns(t *testing.T) {
 						}
 						return
 					}
-					next := "To install and start it: herdsman daemon install"
+					next := exportFirst + ". To install and start it: herdsman daemon install"
 					if installed || late {
 						next = "To start it with the service file that is there: herdsman daemon start"
 					}

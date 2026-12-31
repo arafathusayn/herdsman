@@ -45,7 +45,7 @@ func (c CollectorCheck) Look(ctx context.Context) []doctor.Finding {
 		case f.State != doctor.OK:
 			return f
 		case unknown != nil:
-			return skipped(unknown[0].Next, "it answers, but only the daemon knows whether it takes your reports, and there is no answer from the daemon about these settings")
+			return skipped(unknown[0].Next, "it answers, but whether it takes your reports is not known: %s", unknown[0].Detail)
 		}
 		return c.taken(s, a, d)
 	})

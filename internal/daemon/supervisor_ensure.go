@@ -360,7 +360,7 @@ func (s *Supervisor) notOurs(u loadedUnit) error {
 	case !s.fileDecides(u):
 		next += ". " + s.lookHere()
 	default:
-		next += ". " + s.serviceAdvice("start")
+		next += ". " + s.serviceAdvice("start").String()
 	}
 	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes, so it was left alone; %s", systemdUnit, u.state, u.file, u.dropIns, u.stale, next)
 }
@@ -374,10 +374,10 @@ func (s *Supervisor) fileDecides(u loadedUnit) bool {
 
 // loadedAdvice is serviceAdvice for somebody who wants the service to run, after a look at what
 // systemd would run.
-func (s *Supervisor) loadedAdvice() string {
+func (s *Supervisor) loadedAdvice() way {
 	if s.goos() != "darwin" {
 		if u, err := s.loadedUnit(); err != nil || !s.fileDecides(u) {
-			return "It is not sure that systemd runs what the service file says, so look at it before you change anything: systemctl --user cat " + systemdUnit + ". " + s.lookHere()
+			return way{why: "It is not sure that systemd runs what the service file says, so look at it before you change anything: systemctl --user cat " + systemdUnit, lead: "Look at the daemon with", command: s.command("status")}
 		}
 	}
 	return s.serviceAdvice("start")
@@ -477,7 +477,7 @@ func (s *Supervisor) checkAccount() error {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrSchemaOlder):
-		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. %s", path, s.loadedAdvice())
+		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. %s", path, s.loadedAdvice().warned())
 	case errors.Is(err, store.ErrSchemaNewer):
 		return fmt.Errorf("the data is from a newer herdsman: %w", err)
 	}

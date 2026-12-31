@@ -186,7 +186,7 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"a wrong address":  {func(m *machine) { m.answers = map[string]int{collector: 404} }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "usage.orgs.acme.endpoints"},
 		"a redirect":       {func(m *machine) { m.answers = map[string]int{collector: 302} }, "collector", doctor.Failed, `"${EDITOR:-vi}" ` + home, "status 302"},
 		"busy":             {func(m *machine) { m.answers = map[string]int{collector: 503} }, "collector", doctor.Failed, "herdsman usage doctor", "few minutes"},
-		"without a daemon": {func(m *machine) { m.gone = checks.ErrDown }, "collector", doctor.Skipped, "herdsman daemon start", "only the daemon knows whether it takes your reports"},
+		"without a daemon": {func(m *machine) { m.gone = checks.ErrDown }, "collector", doctor.Skipped, "herdsman daemon start", "whether it takes your reports is not known: only the daemon knows this, and it gave no answer. It replaces the file"},
 		"not asked, off":   {func(m *machine) { m.settings.Enabled = false }, "collector", doctor.Skipped, "herdsman config set usage.enabled true -c " + home, "off"},
 
 		"no service":     {func(m *machine) { m.settings.Orgs[0].Services = nil }, "tools", doctor.Skipped, `"${EDITOR:-vi}" ` + home, "no service"},

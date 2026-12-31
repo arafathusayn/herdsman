@@ -1,13 +1,13 @@
 package daemon
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/arafathusayn/herdsman/internal/statedir"
-	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // Advice is what a command says about a daemon that it only asked. About one that runs, or whose
@@ -17,7 +17,6 @@ import (
 type Advice struct {
 	s   *Supervisor
 	dir statedir.Dir
-	env func(string) string
 }
 
 // Advice is for the daemon of the folder that option, or else the environment, names.
@@ -27,7 +26,7 @@ func (a *AdminEnv) Advice(option string) Advice {
 	if err != nil || homeErr != nil {
 		return Advice{}
 	}
-	return Advice{a.supervisor(home, dir.Root), dir, a.env}
+	return Advice{a.supervisor(home, dir.Root), dir}
 }
 
 // Usual reports whether this is the usual folder, the only one whose daemon a sign-in starts.
@@ -52,12 +51,17 @@ func (a Advice) Look(what string) string {
 }
 
 // Missing is what, and the way to a daemon, for one that is not there. The command that asked
-// for it can have looked at another socket than the one of this folder.
-func (a Advice) Missing(what, socket string) string {
+// for it can have looked at another socket than the one of this folder. warned is for a what that
+// already says to make an export first.
+func (a Advice) Missing(what, socket string, warned bool) string {
 	if a.s == nil || socket != SocketPath(a.dir.Root) {
 		return what
 	}
-	return what + ". " + a.start().String()
+	p := a.start()
+	if warned {
+		p = p.warned()
+	}
+	return what + ". " + p.String()
 }
 
 // Commands are status, the command for a daemon that is not there, and what to know before that.
@@ -65,29 +69,27 @@ func (a Advice) Commands() (status, start, note string) {
 	if a.s == nil {
 		return "", "", ""
 	}
-	p := a.start()
-	note = p.why
-	if p.warning != "" {
-		note += ". " + p.warning
-	}
-	return a.s.command("status"), p.command, note
+	p, status := a.start(), a.s.command("status")
+	// The note stands before the command, so "It" has nothing to stand for yet.
+	return status, cmp.Or(p.command, status), sentences(p.why, p.before, strings.Replace(p.warning, "It ", "The command ", 1))
 }
 
 func (a Advice) start() way {
-	other := OtherHome(func(name string) string {
-		if name == "HERDSMAN_PRIVATE_HOME" {
-			return a.dir.Root
+	// The lock of the account says nothing about the daemon of a state folder.
+	if !a.dir.Overridden {
+		folder, err := otherDaemon(a.s.Home, a.dir.Root)
+		switch {
+		case err != nil:
+			return way{why: "But " + err.Error()}
+		case folder != "":
+			return way{why: "But the running daemon uses " + folder, lead: "Look at it with", command: a.s.commandFor(folder, "status")}
 		}
-		return a.env(name)
-	})
-	if other != "" {
-		return way{why: "But " + other, lead: "Look at the daemon with", command: a.s.command("status")}
 	}
 	// The one service of an account is not for these folders unless it is there already.
 	if _, err := os.Lstat(a.s.UnitPath()); a.dir.Overridden || !a.Usual() && errors.Is(err, os.ErrNotExist) {
-		return way{why: "No service runs the daemon of this folder, so it needs a terminal of its own, with the same environment", lead: "To start it there", command: a.s.command("run")}
+		return way{why: "No service runs the daemon of this folder, so it needs a terminal of its own, with the same environment", before: a.s.exportFirst(), lead: "To start it there", command: a.s.command("run")}
 	}
-	return a.s.serviceWay("start")
+	return a.s.serviceAdvice("start")
 }
 
 // Explain is the text of err for a person. Nothing else about err is different.
@@ -98,15 +100,10 @@ func (a Advice) Explain(err error) string {
 		}
 		return e.Message
 	}
-	silent, isDown := errors.AsType[*DownError](err)
-	cause := err
-	if isDown {
-		cause = silent.Err
+	if down, missing := notRunning(err); missing {
+		return a.Missing("the daemon is not running (socket "+down.Socket+")", down.Socket, false)
 	}
-	if down, missing := errors.AsType[*rpc.NotRunningError](cause); missing {
-		return a.Missing("the daemon is not running (socket "+down.Socket+")", down.Socket)
-	}
-	if isDown {
+	if IsDown(err) {
 		return a.Look(err.Error())
 	}
 	return err.Error()

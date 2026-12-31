@@ -199,7 +199,7 @@ func TestTheAdviceForAnUnclearServiceFile(t *testing.T) {
 		} {
 			writeUnit(t, s, text)
 			t.Log(goos, name)
-			says(t, s.serviceAdvice("start"), "look at it before you change anything", "herdsman daemon status", "not", "install", "daemon start")
+			says(t, s.serviceAdvice("start").String(), "look at it before you change anything", "herdsman daemon status", "not", "install", "daemon start")
 			says(t, s.backToTheService(true), "herdsman daemon status", "not", "install", "daemon start")
 			if u := s.installedUnit(); u.program != "" && u.folder != "" {
 				t.Errorf("it is not clear, and reads %q", u)
@@ -224,7 +224,7 @@ func (c *ensureCase) ensureSays() string {
 }
 
 // oldAccount is an account database that a start would convert.
-func oldAccount(t *testing.T, ph string) {
+func oldAccount(t testing.TB, ph string) {
 	t.Helper()
 	path := filepath.Join(ph, "daemon", "account.db")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

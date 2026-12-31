@@ -66,6 +66,10 @@ func TestAnExportWithoutADaemonWarnsOfTheConversion(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	inUsualFolder(t)
 	socket := filepath.Join(os.Getenv("HOME"), ".herdsman-private", "run", "daemon.sock")
+	// With data in the folder, the advice has a word about an export of its own.
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".herdsman-private", "daemon"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, k := range map[string]struct {
 		err   error
 		warns bool
@@ -80,7 +84,7 @@ func TestAnExportWithoutADaemonWarnsOfTheConversion(t *testing.T) {
 			t.Errorf("%s: %d, %q", name, code, errs.String())
 		}
 		// Whoever does the first thing that it says must not lose the way back.
-		if before, _, found := strings.Cut(errs.String(), " daemon install"); found != k.warns || found && !strings.Contains(before, "export with it") {
+		if before, _, found := strings.Cut(errs.String(), " daemon install"); found != k.warns || found && (!strings.Contains(before, "export with it") || strings.Count(before, "To be able to go back")+strings.Count(before, "make an export") != 1) {
 			t.Errorf("%s: it says to start the daemon first: %q", name, errs.String())
 		}
 	}

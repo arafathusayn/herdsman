@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -155,29 +156,47 @@ func (s *Supervisor) replaces() string {
 	return fmt.Sprintf("It replaces the service file %s, also your own changes in it", s.UnitPath())
 }
 
-// way is one command for a person: why it is this one, the words before it, and what it takes.
-type way struct{ why, lead, command, warning string }
+// exportFirst goes before each command that can put this herdsman in the place of an earlier one
+// that does not run. Another path does not say which of the two is older.
+const exportFirst = "If an earlier herdsman ran here last, first start that one again and make an export with it, because this one can convert its data for good"
 
-func (p way) String() string {
-	text := p.lead + ": " + p.command
-	if p.why != "" {
-		text = p.why + ". " + text
+// exportFirst is that sentence, or "" when no daemon has left anything in this folder.
+func (s *Supervisor) exportFirst() string {
+	if _, err := os.Lstat(filepath.Join(s.PrivateHome, "daemon")); errors.Is(err, os.ErrNotExist) {
+		return ""
 	}
-	if p.warning != "" {
-		text += ". " + p.warning
-	}
-	return text
+	return exportFirst
 }
 
-func (s *Supervisor) serviceAdvice(verb string) string { return s.serviceWay(verb).String() }
+// way is one command for a person: why it is this one, what to do before it, the words that
+// lead to it, and what it takes. Without a command it is only the reason.
+type way struct{ why, before, lead, command, warning string }
 
-// serviceWay is what a person can do about a service that this herdsman did not start, by the
+func (p way) String() string {
+	if p.command != "" {
+		p.command = p.lead + ": " + p.command
+	}
+	return sentences(p.why, p.before, p.command, p.warning)
+}
+
+// warned is p for a text that already has what to do before it.
+func (p way) warned() way {
+	p.before = ""
+	return p
+}
+
+// sentences joins those that are there.
+func sentences(texts ...string) string {
+	return strings.Join(slices.DeleteFunc(texts, func(text string) bool { return text == "" }), ". ")
+}
+
+// serviceAdvice is what a person can do about a service that this herdsman did not start, by the
 // service file that is there. verb is for a file that is surely for this program and folder: it
 // keeps what a person changed in it. An install puts the service into this folder and writes the
 // file anew, so it is named only when there is none, or when it is surely another program's here.
-func (s *Supervisor) serviceWay(verb string) way {
+func (s *Supervisor) serviceAdvice(verb string) way {
 	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) {
-		return way{lead: "To install and start it", command: s.command("install")}
+		return way{before: s.exportFirst(), lead: "To install and start it", command: s.command("install")}
 	}
 	u := s.installedUnit()
 	this, another := u.runs(s.Binary, s.PrivateHome)
@@ -185,7 +204,7 @@ func (s *Supervisor) serviceWay(verb string) way {
 	case this:
 		return way{lead: "To " + verb + " it with the service file that is there", command: s.command(verb)}
 	case another:
-		return way{"The service file is for another program, " + u.program, "To have a service for this one", s.command("install"), s.replaces() + ", and restarts the daemon"}
+		return way{"The service file is for another program, " + u.program, exportFirst, "To have a service for this one", s.command("install"), s.replaces() + ", and restarts the daemon"}
 	case u.folder != "" && !sameFolder(u.folder, s.PrivateHome):
 		return way{why: fmt.Sprintf("The service file %s is for the private home %s", s.UnitPath(), u.folder), lead: "Look at that daemon with", command: s.commandFor(u.folder, "status")}
 	}
@@ -203,8 +222,9 @@ func (s *Supervisor) otherFolder(verb string) error {
 	if this, _ := u.runs(s.Binary, u.folder); !this {
 		verb = "status"
 	}
-	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. To have a service for this folder in its place: %s. %s, and ends what that service does now",
-		s.UnitPath(), u.folder, s.PrivateHome, s.commandFor(u.folder, verb), s.command("install"), s.replaces())
+	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. %s",
+		s.UnitPath(), u.folder, s.PrivateHome, s.commandFor(u.folder, verb),
+		way{before: s.exportFirst(), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})
 }
 
 // beforeChange goes before each command that puts this herdsman in the place of an older one.
@@ -283,5 +303,5 @@ func (s *Supervisor) olderDaemon(e *APIError, overridden bool) string {
 // notInstalled is what start says when there is no service to start. The manager's own error,
 // such as "Input/output error", says nothing about it.
 func (s *Supervisor) notInstalled() error {
-	return errors.New("the daemon is not installed; install and start it with: " + s.command("install"))
+	return errors.New(sentences("the daemon is not installed", s.serviceAdvice("start").String()))
 }

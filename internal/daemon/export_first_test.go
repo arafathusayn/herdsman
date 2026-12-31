@@ -1,0 +1,117 @@
+package daemon
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/arafathusayn/herdsman/sdk/rpc"
+)
+
+// Only an earlier herdsman can make the export that leads back to it, so the word about that
+// comes before each command that can put this one in its place, and it comes once.
+func TestTheExportComesBeforeTheCommand(t *testing.T) {
+	missing := func(c *ensureCase) error {
+		return &DownError{Err: &rpc.NotRunningError{Socket: SocketPath(c.ph), Err: os.ErrNotExist}}
+	}
+	another := func(c *ensureCase) {
+		now := c.s.Binary
+		c.s.Binary = "/opt/old/herdsman"
+		c.stopped()
+		c.s.Binary = now
+	}
+	nothing := func(*ensureCase) {}
+	for name, k := range map[string]struct {
+		before  func(*ensureCase)
+		command string
+		says    func(*ensureCase) string
+	}{
+		"a daemon command, another program": {another, "daemon install", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("ops", "list")
+			return errs
+		}},
+		"its JSON": {another, "daemon install", func(c *ensureCase) string {
+			out, _, _ := c.daemon("--json", "ops", "list")
+			return out
+		}},
+		"a daemon command, no service": {nothing, "daemon run", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("ops", "list")
+			return errs
+		}},
+		"the usage doctor": {another, "daemon install", func(c *ensureCase) string {
+			status, start, note := c.advice().Commands()
+			if status != "herdsman daemon status" || !strings.Contains(note, ". The command replaces the service file "+c.s.UnitPath()) {
+				c.t.Errorf("status %s, note %s", status, note)
+			}
+			return note + " next: " + start // The order in which a person reads them.
+		}},
+		"an export that warned": {another, "daemon install", func(c *ensureCase) string {
+			return c.advice().Missing("first make an export with it", SocketPath(c.ph), true)
+		}},
+		"a state folder": {nothing, "daemon run", func(c *ensureCase) string {
+			a := c.advice()
+			a.dir.Overridden = true
+			return a.Explain(missing(c))
+		}},
+		"a sign-in, another program": {another, "daemon install", func(c *ensureCase) string { return fmt.Sprint(c.ensure()) }},
+		"a sign-in, older data": {func(c *ensureCase) { another(c); oldAccount(c.t, c.ph) }, "daemon install", func(c *ensureCase) string {
+			return fmt.Sprint(c.s.checkAccount())
+		}},
+		"a start without a service": {nothing, "daemon install", func(c *ensureCase) string { return c.s.notInstalled().Error() }},
+		"a start in another folder": {func(c *ensureCase) {
+			ours := c.s.PrivateHome
+			c.s.PrivateHome = "/srv/another"
+			text, err := c.s.UnitText()
+			if c.s.PrivateHome = ours; err != nil {
+				c.t.Fatal(err)
+			}
+			writeUnit(c.t, c.s, text)
+		}, "daemon install", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("start")
+			return errs
+		}},
+		"no service manager": {nothing, "daemon run", func(c *ensureCase) string {
+			return c.s.runItYourself(errors.New("there is none")).Error()
+		}},
+		"status, another program": {func(c *ensureCase) {
+			c.cfg.Version, c.s.Version = older, older
+			now := c.s.Binary
+			c.s.Binary = "/opt/old/herdsman"
+			if _, err := c.s.Install(); err != nil {
+				c.t.Fatal(err)
+			}
+			c.s.Binary, c.s.Version = now, testVersion
+		}, "daemon install", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("status")
+			return errs
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				k.before(c)
+				said := k.says(c)
+				export, command := strings.Index(said, "make an export"), strings.Index(said, k.command)
+				if export < 0 || command < export || strings.Count(said, "make an export") != 1 {
+					t.Errorf("the export is at %d and the command at %d: %s", export, command, said)
+				}
+			})
+		})
+	}
+}
+
+// Where no daemon has left anything there is nothing to save.
+func TestNoExportFromAnEmptyFolder(t *testing.T) {
+	c := newEnsureCase(t, "linux")
+	c.s.PrivateHome = filepath.Join(c.home, "new")
+	for name, said := range map[string]string{
+		"no service":         c.s.serviceAdvice("start").String(),
+		"no service manager": c.s.runItYourself(errors.New("there is none")).Error(),
+	} {
+		if strings.Contains(said, "export") || strings.Contains(said, "..") || strings.Contains(said, ". . ") {
+			t.Errorf("%s: %s", name, said)
+		}
+	}
+}

@@ -48,7 +48,7 @@ func init() {
 
 // exportWithoutADaemon stands in for the plain advice to start the daemon. A start would
 // convert the very data that somebody wants to save before an upgrade.
-const exportWithoutADaemon = "the daemon is not running (socket %s), and only a running daemon can export. Do not start it yet if you replaced the program since it last ran: a start can convert the data of an earlier herdsman for good. To be able to go back, put the earlier version back, start its daemon and export with it. If you did not replace it, you can start it"
+const exportWithoutADaemon = "the daemon is not running (socket %s), and only a running daemon can export. Do not start it yet if an earlier herdsman ran here last: this one can convert the data of an earlier herdsman for good. To be able to go back, start the daemon of that version, after you put it back if you replaced it, and export with it. If this version ran here last, you can start it"
 
 func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := verbFlags("export", stderr)
@@ -73,7 +73,7 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	defer closeService()
 	result, err := service.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest, LeaveOut: without})
 	if down, missing := errors.AsType[*rpc.NotRunningError](err); missing {
-		return fail(stderr, errors.New(daemonAdvice().Missing(fmt.Sprintf(exportWithoutADaemon, down.Socket), down.Socket)))
+		return fail(stderr, errors.New(daemonAdvice().Missing(fmt.Sprintf(exportWithoutADaemon, down.Socket), down.Socket, true)))
 	}
 	if err != nil {
 		return fail(stderr, err)

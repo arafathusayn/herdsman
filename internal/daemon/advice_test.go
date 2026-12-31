@@ -36,7 +36,7 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 		check := func(name string, a Advice, folder string, texts ...string) {
 			t.Helper()
 			t.Log(goos, name)
-			says(t, a.Missing(what, SocketPath(folder)), texts...)
+			says(t, a.Missing(what, SocketPath(folder), false), texts...)
 		}
 		check("the usual folder", advise(usual, nil), usual, what+". To install and start it: herdsman daemon", " install", "not", "daemon run")
 		check("the usual folder, by name", advise("", private(usual+"/")), usual, "herdsman daemon install")
@@ -72,11 +72,18 @@ func TestTheAdviceWhileAnotherFolderHasTheDaemon(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		c.start()
 		c.s.PrivateHome, c.s.Plain = "/srv/own", "/srv/own"
-		a := &AdminEnv{Getenv: func(name string) string {
-			return map[string]string{"HOME": c.s.Home, "HERDSMAN_PRIVATE_HOME": "/srv/own"}[name]
-		}, Supervisor: c.s}
-		said := a.Advice("").Missing("the daemon is not running", SocketPath("/srv/own"))
-		says(t, said, "the running daemon uses "+c.ph, "herdsman daemon status", "not", "install", "daemon start", "daemon run")
+		said := func(folder, option string) string {
+			a := &AdminEnv{Getenv: func(name string) string {
+				return map[string]string{"HOME": c.s.Home, "HERDSMAN_PRIVATE_HOME": folder}[name]
+			}, Supervisor: c.s}
+			return a.Advice(option).Missing("the daemon is not running", SocketPath("/srv/own"), false)
+		}
+		uses := "But the running daemon uses " + c.ph + ". Look at it with: herdsman daemon "
+		says(t, said("/srv/own", ""), uses+"--private-home "+shellWord(c.ph)+" status", "not", "install", "daemon start", "daemon run")
+		says(t, said(c.ph, "/srv/own"), uses+"status", "not", "/srv/own", "install")
+		c.stop()
+		holdLock(t, AccountLockPath(c.home), "half a record")
+		says(t, said("/srv/own", ""), "its record is refused", "inspect "+AccountLockPath(c.home), "not", "herdsman daemon ", ": .")
 		if len(c.f.calls) != 0 {
 			t.Errorf("the service manager was asked: %q", c.f.calls)
 		}
@@ -172,11 +179,14 @@ func TestTheMessageCommandsExplainAnotherVersion(t *testing.T) {
 // A refused connection is a daemon that is not there; one without an answer can be there.
 func TestTheMessageCommandsExplainADaemonThatDoesNotAnswer(t *testing.T) {
 	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".herdsman-private", "daemon"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, k := range map[string]struct {
 		err  error
 		says []string
 	}{
-		"not there": {&DownError{Err: &rpc.NotRunningError{Socket: SocketPath(filepath.Join(home, ".herdsman-private")), Err: os.ErrNotExist}}, []string{"/opt/herdsman daemon install", "not", "daemon start"}},
+		"not there": {&DownError{Err: &rpc.NotRunningError{Socket: SocketPath(filepath.Join(home, ".herdsman-private")), Err: os.ErrNotExist}}, []string{"make an export with it, because this one can convert its data for good. To install and start it: /opt/herdsman daemon install", "not", "daemon start"}},
 		"no answer": {&DownError{Err: context.DeadlineExceeded}, []string{"does not answer", "/opt/herdsman daemon status", "not", "install", "start"}},
 	} {
 		var errs bytes.Buffer

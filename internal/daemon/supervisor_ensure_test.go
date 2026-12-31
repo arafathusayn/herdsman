@@ -280,7 +280,7 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 				advice := "To start it with the service file that is there: herdsman daemon start"
 				switch name {
 				case "another program":
-					advice = "for another program, /opt/old/herdsman. To have a service for this one: herdsman daemon install. It replaces the service file"
+					advice = "for another program, /opt/old/herdsman. " + exportFirst + ". To have a service for this one: herdsman daemon install. It replaces the service file"
 				case "a relative program":
 					advice = "Look at the daemon with: herdsman daemon status"
 				case "another folder":

@@ -176,24 +176,33 @@ func OtherHome(getenv func(string) string) string {
 		// the account's regular daemon is never "the other one" for it.
 		return ""
 	}
-	held, err := accountLockState(home)
-	if err != nil {
+	folder, err := otherDaemon(home, ph)
+	switch {
+	case err != nil:
 		return err.Error()
-	}
-	if !held {
+	case folder == "":
 		return ""
+	}
+	return "the running daemon uses " + folder + "; set HERDSMAN_PRIVATE_HOME"
+}
+
+// otherDaemon is the private home of the account's live daemon when that is not ph.
+func otherDaemon(home, ph string) (folder string, err error) {
+	held, err := accountLockState(home)
+	if err != nil || !held {
+		return "", err
 	}
 	l, err := readAccountLock(home)
 	if err == nil && l.PrivateHome == "" {
 		err = errors.New("no private_home")
 	}
 	if err != nil {
-		return fmt.Sprintf("the account lock is held but its record is refused (%v); inspect %s", err, AccountLockPath(home))
+		return "", fmt.Errorf("the account lock is held but its record is refused (%v); inspect %s", err, AccountLockPath(home))
 	}
 	if l.PrivateHome == ph {
-		return ""
+		return "", nil
 	}
-	return "the running daemon uses " + l.PrivateHome + "; set HERDSMAN_PRIVATE_HOME"
+	return l.PrivateHome, nil
 }
 
 func (e *MessageEnv) usage(msg string) int {

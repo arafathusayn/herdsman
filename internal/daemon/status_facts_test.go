@@ -123,7 +123,7 @@ func TestAServiceFileWithAVersionedFolder(t *testing.T) {
 		if err := c.s.Stop(); err != nil {
 			t.Fatal(err)
 		}
-		says(t, c.advice().Missing("the daemon is not running", SocketPath(c.ph)), append([]string{"The service file is for another program, /opt/homebrew/Caskroom/herdsman@preview/0.7.0-rc.8/herdsman"}, install...)...)
+		says(t, c.advice().Missing("the daemon is not running", SocketPath(c.ph), false), append([]string{"The service file is for another program, /opt/homebrew/Caskroom/herdsman@preview/0.7.0-rc.8/herdsman"}, install...)...)
 		c.cfg.Version = testVersion
 		if _, err := c.s.Install(); err != nil {
 			t.Fatal(err)
