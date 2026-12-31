@@ -101,6 +101,12 @@ func (r room) settle(t *testing.T, names ...string) {
 	}
 }
 
+// Backup is that of the folder, for tests that do not ask about the last date.
+func (r room) Backup(ctx context.Context, key Key, o sqlite.Options, out string) error {
+	_, err := r.Folder.Backup(ctx, key, o, out)
+	return err
+}
+
 // restore is Restore for ada.
 func (r room) restore(t *testing.T, to Folder, from string) (Restored, error) {
 	t.Helper()
@@ -187,6 +193,29 @@ func TestABackupComesBackInANewFolder(t *testing.T) {
 	}
 }
 
+// clockAt stands still.
+type clockAt time.Time
+
+func (c clockAt) Now() time.Time { return time.Time(c) }
+
+func TestABackupSaysWhenItsLastDateHasNotCome(t *testing.T) {
+	r := newRoom(t)
+	last, err := r.Folder.Backup(t.Context(), r.backups, options, filepath.Join(r.dir, "sound"))
+	if err != nil || !last.IsZero() {
+		t.Errorf("a sound one: %v %v", last, err)
+	}
+	early := options
+	early.Clock = clockAt(time.Now().AddDate(-1, 0, 0))
+	out := filepath.Join(r.dir, "ahead")
+	last, err = r.Folder.Backup(t.Context(), r.backups, early, out)
+	if err != nil || time.Since(last) > time.Minute || time.Since(last) < 0 {
+		t.Errorf("a date that has not come: %v %v", last, err)
+	}
+	if got, err := r.restore(t, Folder(filepath.Join(r.dir, "again")), out); err != nil || !got.LastChange.Equal(last) {
+		t.Errorf("the backup says %v, and the restore %v (%v)", last, got.LastChange, err)
+	}
+}
+
 func TestABackupWritesOverNothingAndLeavesNoText(t *testing.T) {
 	r := newRoom(t)
 	taken := write(t, filepath.Join(r.dir, "taken"), "mine", 0o600)
@@ -226,7 +255,7 @@ func TestABackupWritesOverNothingAndLeavesNoText(t *testing.T) {
 	if text, err := os.ReadFile(taken); string(text) != "mine" {
 		t.Errorf("%q %v", text, err)
 	}
-	if err := Folder(filepath.Join(r.dir, "nothing")).Backup(t.Context(), r.backups, options, out); !errors.Is(err, ErrNotMade) {
+	if _, err := Folder(filepath.Join(r.dir, "nothing")).Backup(t.Context(), r.backups, options, out); !errors.Is(err, ErrNotMade) {
 		t.Errorf("no installation: %v", err)
 	}
 	// The disk of the new file is full in the middle of it.
@@ -626,7 +655,8 @@ func TestABackupThatNobodyCouldRestoreIsRefused(t *testing.T) {
 
 	f, key := fresh(t)
 	make1(t, f, key)
-	none("right after init", f.Backup(t.Context(), r.backups, options, out), sqlite.ErrNoAdminYet)
+	_, err := f.Backup(t.Context(), r.backups, options, out)
+	none("right after init", err, sqlite.ErrNoAdminYet)
 	r.Folder, r.receipts = f, key
 	for _, who := range []string{"eve", "bob"} { // One who never was an admin, and one who was removed.
 		r.settle(t, who)

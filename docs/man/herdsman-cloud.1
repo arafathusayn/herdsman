@@ -327,6 +327,9 @@ the backups of two installations, or a backup and a restore, at the same time.
 There has to be an admin of the whole Cloud, or nobody could put the backup
 back. So the first admin has to sign in once before the first backup.
 
+When the backup has a date that has not come yet, the command warns and says
+what a restore will need. The clock of the server was ahead then, or is wrong.
+
 A backup is tried only by a restore. Keep the last good one until
 herdsman cloud restore has worked with the new one.
 
@@ -671,7 +674,8 @@ Everybody has to sign in again: nothing that was given to people before counts
 any more. The installation is as it was when the backup was made. Whoever was
 removed or purged later IS BACK, and roles are as they were. herdsman cannot
 tell whether there was such a change, so you have to know, and repeat it. The
-command prints from when on.
+command prints from when on. If the clock of the server was wrong when the
+backup was made, this date is wrong too, and so it is with --time: see there.
 
 So the new installation is CLOSED: only the admin that you name can sign in.
 They repeat what is missing, and then herdsman cloud open lets everybody in.
@@ -697,6 +701,17 @@ take reports and orders, and nothing joins them again.
       admin of the whole Cloud when the backup was made, and still may be one
   --backup-key-file <path>
       private file (chmod 600) with the key that the backup was made with
+  --time <time>
+      only when the restore asks for it: the time now, with its zone, such as
+      2026-12-31T10:05:00Z. A restore asks when the clock of the Cloud was once
+      ahead, so that the backup has a date that has not come yet. Read the time
+      from another clock, and do not let this computer fill it in: it is there
+      to notice a wrong clock here. It may be 5 minutes behind the clock of this
+      computer, and 1 minute ahead of it. With --time, do not go by the
+      dates that the restore prints. Use a record from another clock of
+      when this backup job started, or an earlier time that you know, and repeat
+      what was changed since then. The file may have arrived elsewhere later: if
+      you know only that time, compare the lists with what you know
   --receipt-key-file <path>
       private file (chmod 600) with the receipt key. It has to lie outside the
       folder of the installation. openssl rand -base64 32 makes a key

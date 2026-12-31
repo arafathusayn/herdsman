@@ -97,7 +97,7 @@ func TestABackupOfAnOlderDatabaseIsRefusedAndLeavesNothing(t *testing.T) {
 	temporary := t.TempDir()
 	t.Setenv("TMPDIR", temporary)
 	before := filesIn(t, c.dir)
-	if err := c.Backup(t.Context(), c.backups, sqlite.Newer(t, wholeOptions()), filepath.Join(c.dir, "backup")); !errors.Is(err, sqlitefile.ErrSchemaOlder) {
+	if _, err := c.Backup(t.Context(), c.backups, sqlite.Newer(t, wholeOptions()), filepath.Join(c.dir, "backup")); !errors.Is(err, sqlitefile.ErrSchemaOlder) {
 		t.Fatal(err)
 	}
 	if after := filesIn(t, c.dir); !maps.Equal(after, before) {
@@ -106,7 +106,7 @@ func TestABackupOfAnOlderDatabaseIsRefusedAndLeavesNothing(t *testing.T) {
 	if left, err := os.ReadDir(temporary); err != nil || len(left) > 0 {
 		t.Errorf("in plain text there stays %v %v", left, err)
 	}
-	if err := c.Backup(t.Context(), c.backups, wholeOptions(), filepath.Join(c.dir, "backup")); err != nil {
+	if _, err := c.Backup(t.Context(), c.backups, wholeOptions(), filepath.Join(c.dir, "backup")); err != nil {
 		t.Errorf("the program that made it: %v", err)
 	}
 }
@@ -129,7 +129,7 @@ func TestRestoreChild(t *testing.T) {
 
 func TestWhatAKilledRestoreOfAnOlderBackupLeaves(t *testing.T) {
 	c := newOlderCloud(t)
-	if err := c.Backup(t.Context(), c.backups, wholeOptions(), filepath.Join(c.dir, "backup")); err != nil {
+	if _, err := c.Backup(t.Context(), c.backups, wholeOptions(), filepath.Join(c.dir, "backup")); err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithTimeout(t.Context(), time.Minute) // It never outlives the test.

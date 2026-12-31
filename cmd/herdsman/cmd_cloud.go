@@ -219,6 +219,9 @@ the backups of two installations, or a backup and a restore, at the same time.
 There has to be an admin of the whole Cloud, or nobody could put the backup
 back. So the first admin has to sign in once before the first backup.
 
+When the backup has a date that has not come yet, the command warns and says
+what a restore will need. The clock of the server was ahead then, or is wrong.
+
 A backup is tried only by a restore. Keep the last good one until
 herdsman cloud restore has worked with the new one.
 
@@ -250,7 +253,8 @@ Everybody has to sign in again: nothing that was given to people before counts
 any more. The installation is as it was when the backup was made. Whoever was
 removed or purged later IS BACK, and roles are as they were. herdsman cannot
 tell whether there was such a change, so you have to know, and repeat it. The
-command prints from when on.
+command prints from when on. If the clock of the server was wrong when the
+backup was made, this date is wrong too, and so it is with --time: see there.
 
 So the new installation is CLOSED: only the admin that you name can sign in.
 They repeat what is missing, and then herdsman cloud open lets everybody in.
@@ -276,6 +280,17 @@ take reports and orders, and nothing joins them again.
       admin of the whole Cloud when the backup was made, and still may be one
   --backup-key-file <path>
       private file (chmod 600) with the key that the backup was made with
+  --time <time>
+      only when the restore asks for it: the time now, with its zone, such as
+      2026-12-31T10:05:00Z. A restore asks when the clock of the Cloud was once
+      ahead, so that the backup has a date that has not come yet. Read the time
+      from another clock, and do not let this computer fill it in: it is there
+      to notice a wrong clock here. It may be 5 minutes behind the clock of this
+      computer, and 1 minute ahead of it. With --time, do not go by the
+      dates that the restore prints. Use a record from another clock of
+      when this backup job started, or an earlier time that you know, and repeat
+      what was changed since then. The file may have arrived elsewhere later: if
+      you know only that time, compare the lists with what you know
 ` + cloudKeyHelp + `
 exit codes:
   0  the installation is there, and nothing runs yet
@@ -425,7 +440,7 @@ func cloudExport(args []string, _ io.Reader, stdout, _ io.Writer) error {
 	return err
 }
 
-func cloudBackup(args []string, _ io.Reader, stdout, _ io.Writer) error {
+func cloudBackup(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	fs := cloudFlagSet("backup")
 	folder := fs.String("folder", "", "")
 	var key installation.Key
@@ -446,8 +461,15 @@ func cloudBackup(args []string, _ io.Reader, stdout, _ io.Writer) error {
 	}
 	ctx, stop := signalContext()
 	defer stop()
-	if err := installation.Folder(*folder).Backup(ctx, key, cloudStore(clock), *out); err != nil {
+	ahead, err := installation.Folder(*folder).Backup(ctx, key, cloudStore(clock), *out)
+	if err != nil {
 		return err
+	}
+	if !ahead.IsZero() {
+		fmt.Fprintf(stderr, `WARNING: the last date in this backup is %[1]s, and the clock of this computer is behind it.
+Look at another clock. If the clock of this computer is wrong now, set it right and start the server again.
+If it is right, it was once ahead. The backup is good. While that date is more than a minute ahead, herdsman cloud restore needs --time with the time of another clock. Before that date, the Cloud takes no work in projects.
+`, cloudDate(ahead))
 	}
 	_, err = fmt.Fprintf(stdout, `The backup is in %s, encrypted.
 It is of use only with the backup key and the receipt key. Keep both elsewhere, and not beside the backup.
@@ -461,8 +483,15 @@ func cloudRestore(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	var key installation.Key
 	fs.StringVar(&key.File, "backup-key-file", "", "")
 	from, admin := fs.String("from", "", ""), fs.String("admin", "", "")
+	now := fs.String("time", "", "")
 	if err := parseCloud(fs, args, folder, receipts); err != nil {
 		return err
+	}
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "time" })
+	written, err := time.Parse(time.RFC3339, *now)
+	if given && err != nil {
+		return badArgument("--time has to look like 2026-12-31T10:05:00Z, or 2026-12-31T11:05:00+01:00")
 	}
 	if key.File == "" {
 		return badArgument("--backup-key-file is needed")
@@ -477,22 +506,29 @@ func cloudRestore(args []string, _ io.Reader, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	options := cloudStore(clock)
+	if given {
+		// First of all: what follows can take longer than such a time is good for.
+		if options.Written, err = sqlite.CheckWritten(clock, written); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signalContext()
 	defer stop()
 	nameRestores := cloudRestores(installation.Folder(*folder), stderr)
 	nameRestores()
-	r, err := installation.Folder(*folder).Restore(ctx, *receipts, key, cloudStore(clock), *from, *admin)
+	r, err := installation.Folder(*folder).Restore(ctx, *receipts, key, options, *from, *admin)
 	nameRestores() // Another one can have ended meanwhile.
 	if err != nil {
 		return err
 	}
+	is, missing := restoredText(r, given)
 	_, err = fmt.Fprintf(stdout, `The installation is in %[1]s. Nothing runs yet.
-It is as it was on %[2]s, when the backup was made. The last change in it is from %[3]s; its last receipt has the number %[4]d.
-
+%[2]s
 IT IS CLOSED: only the admin that you named can sign in. Start it with herdsman cloud serve --folder %[1]s, which says that it is closed. If it does not, it runs on another folder.
 GIVE THE NEW FOLDER TO THE JOB THAT MAKES BACKUPS TOO. With the old one it goes on without an error, and saves nothing that is new.
 
-herdsman cannot tell what was changed after %[2]s. Write this date down: a backup that you make while it is closed has a later one, and misses the same.
+%[3]s
 So this admin has to repeat what you know of:
   - WHOEVER WAS REMOVED LATER IS BACK, and can sign in as soon as it is open: herdsman cloud people remove
   - Whoever was purged later is back with their email and usage: remove them, then herdsman cloud people purge
@@ -503,9 +539,37 @@ Then stop the server, run herdsman cloud open, and start it again. Only then eve
 Whatever was added later is lost, and so is the usage that only the old server had.
 Everybody has to sign in again. Never start a server on the old folder again.
 Then make a backup of the new folder and try it with herdsman cloud restore, before you delete an older one.
-`, *folder, r.Made.Format(time.DateTime+" UTC"), r.LastChange.Format(time.DateTime+" UTC"), r.LastReceipt)
+`, *folder, is, missing)
 	return err
 }
+
+// restoredText says of when the restored state is, and how the admin finds what is missing in
+// it. The dates come from the clock of the server. Whoever gives the time does not trust that
+// clock, and repeating changes from a wrong date on would leave some out. That stays so when
+// the last date has come meanwhile, so it does not depend on the pause.
+func restoredText(r installation.Restored, timeGiven bool) (is, missing string) {
+	made, last := cloudDate(r.Made), cloudDate(r.LastChange)
+	is = fmt.Sprintf("It is as it was on %s, when the backup was made. The last change in it is from %s; its last receipt has the number %d.\n", made, last, r.LastReceipt)
+	missing = fmt.Sprintf(`herdsman cannot tell what was changed after %s. Write this date down: a backup that you make while it is closed has a later one, and misses the same.
+If the clock of the server was wrong when the backup was made, this date is wrong too. Then use a record from another clock of when this backup job started, or an earlier time that you know. The file may have arrived elsewhere later.`, made)
+	if timeGiven {
+		is = fmt.Sprintf("The clock of the server showed %s when the backup was made, and %s at the last change in it. BOTH DATES CAN BE WRONG. The last receipt has the number %d.\n", made, last, r.LastReceipt)
+		missing = `herdsman cannot tell what was changed after the backup, and the dates above may not say when it was really made. Use a record from another clock of when this backup job started, or an earlier time that you know, and repeat what was changed since then. The name of the file and a log on the server can have the wrong time too.
+The file may have arrived elsewhere later. If you know only when it arrived, or nothing, compare the people, the roles, the projects with their repositories and the AI tools with what you know, before you open the Cloud. A backup that you make while it is closed misses the same.`
+	}
+	if !r.PausedUntil.IsZero() {
+		is += fmt.Sprintf(`
+This Cloud has dates up to %s, because the clock of the server was once ahead:
+  - Before that date it takes no work in projects, as on the old server. The computers keep it for a while, and not all of it will count.
+  - While that date is more than a minute ahead, a backup of the new folder needs --time for a restore too.
+  - Whoever was signed out everywhere while the clock was ahead cannot sign in. An admin removes them and takes them back. If it is the admin that you named, nobody can sign in while the Cloud is closed: make the restore again with another admin.
+Sign-ins of everybody else and changes of rights work. No command repairs these dates.
+`, cloudDate(r.PausedUntil))
+	}
+	return is, missing
+}
+
+func cloudDate(at time.Time) string { return at.UTC().Format(time.DateTime + " UTC") }
 
 // cloudRestores gives a function that names what other restores have left beside the folder,
 // each one once.

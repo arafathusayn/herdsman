@@ -65,6 +65,8 @@ type Options struct {
 	ReceiptKey []byte
 	// Clock gives the time. What the store writes has dates of its own: see Tx.At.
 	Clock Clock
+	// Written is the time that a person gave for a restore, or nil. Nothing else reads it.
+	Written *WrittenTime
 	// Program is the version of this program.
 	Program string
 	// Limit is how large the file may get, in bytes. Reserve is the part of it that only

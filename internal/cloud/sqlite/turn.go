@@ -65,7 +65,7 @@ func (t turn) release() { <-t }
 //
 // Behind an error and behind the last of mostTries it is not emptied once more. A last reader
 // that ended in that moment is missed then, and the text waits for the next call to the store.
-// In the server that is at the latest the check of its health, which reads every 10 seconds.
+// The server normally tries again through its health check every 10 seconds.
 func (s *Store) endWrite() {
 	for try := 1; ; try++ {
 		quiet := s.quiet.Load()

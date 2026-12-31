@@ -371,6 +371,8 @@ func TestCloudRefusesABadCall(t *testing.T) {
 		"nothing to put":   {append([]string{"restore", "--backup-key-file", key}, whole...), "--from is needed"},
 		"no key to open":   {append([]string{"restore", "--from", "x"}, whole...), "--backup-key-file is needed"},
 		"nobody to repeat": {append([]string{"restore", "--from", "x", "--backup-key-file", key}, whole...), "--admin is needed"},
+		"no zone":          {append([]string{"restore", "--from", "x", "--backup-key-file", key, "--admin", "a", "--time", "2026-12-31T10:05:00"}, whole...), "--time has to look like"},
+		"no time":          {append([]string{"restore", "--from", "x", "--backup-key-file", key, "--admin", "a", "--time", ""}, whole...), "--time has to look like"},
 		"open with what":   {[]string{"open", "--folder", folder}, "one of --receipt-key-file"},
 		"no receipt key":   {[]string{"restore", "--folder", folder, "--from", "x", "--backup-key-file", key}, "one of --receipt-key-file"},
 		"the wrong key":    {append([]string{"backup", "--out", "x", "--backup-key", "hunter2"}, whole...), "unknown or incomplete options"},

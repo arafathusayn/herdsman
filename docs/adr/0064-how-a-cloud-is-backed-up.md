@@ -26,7 +26,15 @@ A tool that follows the live file is no way out. Such a tool makes tables of its
 
 **A backup is always encrypted,** with a key of its own. The file begins with a random salt. From salt and key comes a key for this file alone. Then follow chunks of 64 KiB under AES-256-GCM. The nonce of a chunk is its number and whether it is the last, so a chunk that is changed, moved, left out or cut off is noticed. All parts are of Go's standard library, and joining them this way is a known construction for streams. The key is symmetric: whoever takes the server can read the backups that they find. A public key would prevent that, and needs a larger format of our own or another dependency.
 
-**A restore makes a new folder,** and refuses a name that is there. It works in a private folder beside it, which gets the name in one step that never replaces anything. A disk that has no such step is refused. After an error, only that private folder goes. The restore checks the database, that every receipt is there, and that all of them are one chain under the receipt key. It begins a new epoch, so no sign-in, token or proof from before counts. It ends the run of the old clock, so no work is dated behind the copy.
+**A restore makes a new folder,** and refuses a name that is there. It works in a private folder beside it, which gets the name in one step that never replaces anything. A disk that has no such step is refused. After an error, only that private folder goes. The restore checks the database, that every receipt is there, and that all of them are one chain under the receipt key. It begins a new epoch, so no sign-in, token or proof from before counts. It ends the run of the old clock, so no work is dated behind the copy. The new name of the epoch also ends the marks between the pages of lists.
+
+**A date that has not come yet needs a person.** When the clock of a Cloud was once far ahead, its last date is in the future, and the copy has it too. A restore cannot tell this from a clock that is behind now. With a clock that is behind, a token for usage from before the restore could count after it. So the restore refuses, unless `--time` gives the time that another clock shows. It may be 5 minutes behind the clock of the computer, because typing takes time, and 1 minute ahead of it. The restore compares them before all other work, also for a copy that does not need it, and goes on from there by the elapsed time. If somebody sets the clock meanwhile by more than a minute, it refuses. A plain yes was the other way. It would stay in a script, and says nothing about the clock.
+
+Then the two dates of the installation are different. The epoch begins at the written time or at the time of the clock, whichever is later, so people can sign in. The last date goes on after the one in the copy. If it went back, a membership that began under the wrong clock could not be ended, because an end is never before its start. The wrong dates stay: they are in the receipts, and decide who sees what. An end of access that was dated ahead keeps somebody out until an admin removes them and takes them back. If that is the only admin, nobody can do it before that date.
+
+The backup can also have been made while the clock was ahead. Then the time in its first line is wrong too, and changes from after the backup can have earlier dates. So a restore with `--time` never names a date from which to repeat them. It asks for a record from another clock of when the backup job started. The time when the file arrived elsewhere is too late for that. This does not depend on whether the last date has come: waiting makes no date right. A restore without `--time` names the date, and says when it is wrong.
+
+`herdsman cloud backup` warns when the copy has such a date. The backup is good, so the exit code is 0.
 
 **It does not claim to know what is missing.** The receipts of the copy end where the copy ends. Without a receipt archive outside the server, nothing shows whether a removal came after that. So the command prints the time of the backup and of its last change, says that whoever was removed later is back, and names the commands that repeat it. It starts nothing.
 
@@ -43,6 +51,8 @@ The Cloud still depends on what people know. An operator who opens it before a r
 While it is closed, nobody can work with the Cloud. A computer drops its oldest reports when more than 10,000 wait.
 
 A backup keeps people who are purged later. Nothing deletes old backups.
+
+After a restore with `--time`, no work in projects is taken until the last date has come, as before it ([ADR 0050](0050-what-counts-as-usage-in-the-cloud.md)). A written time cannot repair that: a membership that ended under the wrong clock would take new work.
 
 The restored installation has the same receipt key and the same ids. When the old server still runs, there are two, and nothing notices.
 

@@ -71,16 +71,16 @@ func Copy(ctx context.Context, path, to string, o Options) (installation string,
 var ErrNoAdminYet = errors.New("nobody is an admin of the whole Cloud yet, so nobody could put this backup back; the first admin has to sign in once, and then make the backup again")
 
 // CanComeBack sees that this program could restore the copy at path and serve it: it knows
-// each change in it, and there is an admin for whom it can be closed.
-func CanComeBack(ctx context.Context, path string, o Options) error {
-	o, err := o.withoutKey()
-	if err != nil {
-		return err
+// each change in it, and there is an admin for whom it can be closed. It returns the last date
+// in the copy.
+func CanComeBack(ctx context.Context, path string, o Options) (last time.Time, err error) {
+	if o, err = o.withoutKey(); err != nil {
+		return last, err
 	}
 	o.schema.Existing = true
 	c, err := sqlitefile.Open(path, sqlitefile.Reader, *o.schema)
 	if err != nil {
-		return err
+		return last, err
 	}
 	err = checkActions(c, o.actions)
 	if err == nil {
@@ -89,8 +89,28 @@ func CanComeBack(ctx context.Context, path string, o Options) error {
 			err = ErrNoAdminYet
 		}
 	}
-	return errors.Join(err, c.Close(), context.Cause(ctx))
+	if err == nil {
+		last, err = lastDate(c)
+	}
+	return last, errors.Join(err, c.Close(), context.Cause(ctx))
 }
+
+// noDate is after every date that a clock can have given. Dates go on by a millisecond each, and
+// a number near the end of its range would begin again below zero.
+var noDate = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// lastDate reads the last date of a copy, for a backup and for a restore.
+func lastDate(c sqlitefile.Conn) (last time.Time, err error) {
+	err = c.Query(qLatest, nil, func(r sqlitefile.Row) error { last = time.UnixMilli(r.Int64(0)).UTC(); return nil })
+	if err == nil && !last.Before(noDate) {
+		err = fmt.Errorf("%w: no clock shows its last date", ErrDamaged)
+	}
+	return last, err
+}
+
+// Ahead says whether a last date is too far after the clock for a restore without a written
+// time.
+func Ahead(last, clock time.Time) bool { return last.UnixMilli() > clock.Add(time.Minute).UnixMilli() }
 
 // unstripped is the file beside a copy that still has everything in it.
 func unstripped(to string) string { return filepath.Join(filepath.Dir(to), "all.db") }
@@ -249,7 +269,10 @@ type Restored struct {
 	Installation string
 	// LastChange is the latest date in it, and LastReceipt the number of its last receipt.
 	// What came later is unknown here, and nothing in the copy can say whether there was any.
-	LastChange  time.Time
+	LastChange time.Time
+	// PausedUntil is the last date in the new installation when it has not come yet, and else
+	// zero. Until then no work in projects is taken: see usage.ErrClock.
+	PausedUntil time.Time
 	LastReceipt int64
 }
 
@@ -297,17 +320,30 @@ func beginEpoch(c sqlitefile.Conn, o Options, installation string) (r Restored, 
 	if err != nil {
 		return r, err
 	}
-	var latest int64
-	if err := c.Query("SELECT latest_at FROM installation", nil, func(r sqlitefile.Row) error { latest = r.Int64(0); return nil }); err != nil {
+	last, err := lastDate(c)
+	if err != nil {
 		return r, err
 	}
-	// Whatever was issued up to the epoch is refused. With a clock that is behind, that would
-	// not be all that was issued before the restore.
-	now := o.Clock.Now()
-	if latest > now.Add(time.Minute).UnixMilli() {
-		return r, ErrClockBehind
+	clock := o.Clock.Now()
+	now, err := o.Written.now(clock)
+	if err != nil {
+		return r, err
 	}
-	r = Restored{Installation: installation, LastChange: time.UnixMilli(latest).UTC(), LastReceipt: end.Number}
+	r = Restored{Installation: installation, LastChange: last, LastReceipt: end.Number}
+	at := max(last.UnixMilli()+1, clock.UnixMilli())
+	epochAt := at
+	if Ahead(last, clock) {
+		// Whatever was issued up to the epoch is refused. With a clock that is behind, that would
+		// not be all that was issued before the restore. So a person has to say what time it is.
+		if o.Written == nil {
+			return Restored{}, fmt.Errorf("%w. That date is %s. If the clock is right, the clock of the Cloud was once ahead: then give the time that another clock shows now with --time", ErrClockBehind, last.Format(time.DateTime+" UTC"))
+		}
+		// The epoch begins now, or nobody could sign in until that date. The dates go on after
+		// it, or what began there could never be ended.
+		epochAt = now.UnixMilli()
+		at = max(at, epochAt)
+		r.PausedUntil = time.UnixMilli(at).UTC()
+	}
 	return r, whole(c, func(tx sqlitefile.Conn) error {
 		// What the Cloud decided between the copy and now is not known here. So a sample of
 		// the clock from before dates no work behind the end of the copy.
@@ -316,8 +352,7 @@ func beginEpoch(c sqlitefile.Conn, o Options, installation string) (r Restored, 
 				return err
 			}
 		}
-		at := max(latest+1, now.UnixMilli())
-		_, err := tx.Exec("UPDATE installation SET epoch = ?, epoch_at = ?, latest_at = ?", id.New("epoch"), at, at)
+		_, err := tx.Exec("UPDATE installation SET epoch = ?, epoch_at = ?, latest_at = ?", id.New("epoch"), epochAt, at)
 		return err
 	})
 }
