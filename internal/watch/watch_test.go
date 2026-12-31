@@ -18,10 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/status"
 )
+
+func TestMain(m *testing.M) { os.Exit(agenttest.Main(m)) }
 
 // The W, R, E and Z1 cases of the old shell suite. Each run is one
 // pass: the sleep stub ends the loop, as the shell suite's `sleep` stub did.

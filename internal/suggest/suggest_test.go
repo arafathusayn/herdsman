@@ -15,7 +15,11 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 )
+
+func TestMain(m *testing.M) { os.Exit(agenttest.Main(m)) }
 
 const validEntry = `---
 # a comment
