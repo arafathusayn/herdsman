@@ -421,6 +421,43 @@ func TestShortReadsBesideAReaderElsewhereDoNotKeepTheWriter(t *testing.T) {
 	})
 }
 
+// The last try can miss the last reader: another process kept the log until then, and a read
+// here ends when nobody tries any more. The text waits, and one question about the status is
+// enough. The server asks it every 10 seconds.
+func TestWhatTheLastTryMissesGoesWithTheNextCall(t *testing.T) {
+	inBubble(t, func(t *testing.T, s *Store) {
+		other, err := sqlitefile.Open(s.folder.db(), sqlitefile.Reader, s.schema)
+		must(t, err)
+		defer func() { must(t, other.Close()) }()
+		in, goOn, left := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			left <- other.Tx(func(c sqlitefile.Conn) error {
+				err := c.Query("SELECT count(*) FROM audit", nil, func(sqlitefile.Row) error { return nil })
+				close(in)
+				<-goOn
+				return err
+			})
+		}()
+		<-in
+		var end func()
+		tries := watchLog(t, s, func(try int) {
+			if try == mostTries {
+				close(goOn)
+				must(t, <-left)
+			}
+			end = stay(t, s, readR)
+		}, func(int) { end() })
+		purgeAda(t, s)
+		if *tries != mostTries || s.readers.Load() != 0 || !s.oldLog.Load() || !logHolds(t, string(s.folder)) {
+			t.Errorf("%d tries, %d readers, text waits: %v", *tries, s.readers.Load(), s.oldLog.Load())
+		}
+		s.w = s.w.(atLog).Conn
+		_, err = s.Status(t.Context())
+		must(t, err)
+		noText(t, s)
+	})
+}
+
 // A reader of another process keeps the log too, and this one does not see it end. The
 // writer tries once.
 func TestAReaderElsewhereDoesNotKeepTheWriter(t *testing.T) {

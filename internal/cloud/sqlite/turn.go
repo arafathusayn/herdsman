@@ -62,7 +62,10 @@ func (t turn) release() { <-t }
 // The last reader does not wait for the turn. It counts itself in quiet and then tries to take
 // it. So either it gets the turn, or its number is seen here and the log is emptied once more.
 // While somebody reads that would be in vain, and the end of that reader comes by here too.
-// It would also be in vain behind an error.
+//
+// Behind an error and behind the last of mostTries it is not emptied once more. A last reader
+// that ended in that moment is missed then, and the text waits for the next call to the store.
+// In the server that is at the latest the check of its health, which reads every 10 seconds.
 func (s *Store) endWrite() {
 	for try := 1; ; try++ {
 		quiet := s.quiet.Load()
