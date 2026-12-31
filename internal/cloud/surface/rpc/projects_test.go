@@ -542,6 +542,27 @@ func TestTheListsOfProjectsHavePages(t *testing.T) {
 	}
 }
 
+// Somebody in no project gets an empty list, and the audit has the question.
+func TestWhoHasNoProjectIsInTheAudit(t *testing.T) {
+	s := full(t)
+	s.enter("newcomer")
+	before := len(s.audit())
+	res, err := s.projectsOf("newcomer").ListMyRepositories(t.Context(), &cloudv1beta1.ListMyRepositoriesRequest{})
+	noError(t, err)
+	if len(res.GetRepositories()) != 0 || res.GetNextPageToken() != "" {
+		t.Errorf("the list has %v", res)
+	}
+	got := s.audit()
+	if len(got) != before+1 {
+		t.Fatalf("%d new entries, want 1", len(got)-before)
+	}
+	if e := got[0]; e.Actor != s.ids["newcomer"] || e.Action != "repository.read" || e.Object != "list" || e.Rule != "refused:no-row-can-be-read" {
+		t.Errorf("the audit has %+v", e)
+	}
+	_, err = s.projectsOf("newcomer").ListMyRepositories(t.Context(), &cloudv1beta1.ListMyRepositoriesRequest{PageToken: "x"})
+	wantCode(t, "a mark without a project", err, cloud.ListChanged)
+}
+
 // The guard lets somebody through, and then their access ends before the use case begins.
 func TestTheProjectsAskForTheSignInAgain(t *testing.T) {
 	s, repositories := farm(t)
