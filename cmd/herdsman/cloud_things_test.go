@@ -104,7 +104,7 @@ func TestAnOrderSaysThatTheDaemonIsOlder(t *testing.T) {
 	}}
 	var out, errs bytes.Buffer
 	code := cloudThings["projects"].run(t.Context(), door, []string{"create", "New"}, &out, &errs)
-	if code != 1 || !strings.Contains(errs.String(), "herdsman daemon restart") || strings.Contains(errs.String(), "no such procedure") {
+	if code != 1 || !strings.Contains(errs.String(), " daemon status") || strings.Contains(errs.String(), "no such procedure") {
 		t.Errorf("%d, %s%s", code, &out, &errs)
 	}
 }

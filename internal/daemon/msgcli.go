@@ -25,14 +25,18 @@ import (
 // MessageEnv is one run of a `herdsman message` command on the daemon
 // path (6.2): its environment, output and clock.
 type MessageEnv struct {
-	Getenv  func(string) string
-	Stdout  io.Writer
-	Stderr  io.Writer
-	Version string
-	JSON    bool
-	Route   string // --route; "" takes HERDSMAN_ROUTE
-	Now     func() time.Time
-	Sleep   func(time.Duration)
+	Getenv func(string) string
+	// LookupEnv is that of AdminEnv.
+	LookupEnv func(string) (string, bool)
+	Stdout    io.Writer
+	Stderr    io.Writer
+	Version   string
+	// Executable is this herdsman, for the commands that a text names.
+	Executable string
+	JSON       bool
+	Route      string // --route; "" takes HERDSMAN_ROUTE
+	Now        func() time.Time
+	Sleep      func(time.Duration)
 	// Ctx bounds the command; nil means background.
 	Ctx context.Context
 	// Keychain reads keychain credentials (nil: the system's).
@@ -82,6 +86,10 @@ exit codes:
   75  try again: busy, or the daemon or herdr does not answer
 `
 
+func (e *MessageEnv) advice() Advice {
+	return (&AdminEnv{Getenv: e.env, LookupEnv: e.LookupEnv, Executable: e.Executable, Version: e.Version}).Advice("")
+}
+
 func (e *MessageEnv) env(k string) string {
 	if e.Getenv == nil {
 		return os.Getenv(k)
@@ -129,6 +137,7 @@ func (e *MessageEnv) pause(d time.Duration) bool {
 // fail prints a refusal in the command's form and returns its exit code.
 func (e *MessageEnv) fail(action string, err error) int {
 	if a, ok := AsAPIError(err); ok {
+		a = e.advice().explained(a)
 		if e.JSON {
 			b, _ := encode(errorBody{Error: a})
 			fmt.Fprintln(e.Stdout, string(b))
@@ -141,7 +150,7 @@ func (e *MessageEnv) fail(action string, err error) int {
 			fmt.Fprintf(e.Stderr, "herdsman message %s: %s\n", action, other)
 			return 75
 		}
-		fmt.Fprintf(e.Stderr, "herdsman message %s: %v\n", action, err)
+		fmt.Fprintf(e.Stderr, "herdsman message %s: %s\n", action, e.advice().Explain(err))
 		return 75
 	}
 	fmt.Fprintf(e.Stderr, "herdsman message %s: %v\n", action, err)
@@ -169,24 +178,33 @@ func OtherHome(getenv func(string) string) string {
 		// the account's regular daemon is never "the other one" for it.
 		return ""
 	}
-	held, err := accountLockState(home)
-	if err != nil {
+	folder, err := otherDaemon(home, ph)
+	switch {
+	case err != nil:
 		return err.Error()
-	}
-	if !held {
+	case folder == "":
 		return ""
+	}
+	return "the running daemon uses " + folder + "; set HERDSMAN_PRIVATE_HOME"
+}
+
+// otherDaemon is the private home of the account's live daemon when that is not ph.
+func otherDaemon(home, ph string) (folder string, err error) {
+	held, err := accountLockState(home)
+	if err != nil || !held {
+		return "", err
 	}
 	l, err := readAccountLock(home)
 	if err == nil && l.PrivateHome == "" {
 		err = errors.New("no private_home")
 	}
 	if err != nil {
-		return fmt.Sprintf("the account lock is held but its record is refused (%v); inspect %s", err, AccountLockPath(home))
+		return "", fmt.Errorf("the account lock is held but its record is refused (%v); inspect %s", err, AccountLockPath(home))
 	}
 	if l.PrivateHome == ph {
-		return ""
+		return "", nil
 	}
-	return "the running daemon uses " + l.PrivateHome + "; set HERDSMAN_PRIVATE_HOME"
+	return l.PrivateHome, nil
 }
 
 func (e *MessageEnv) usage(msg string) int {
@@ -809,6 +827,7 @@ func (w *waiter) run(deadline time.Duration) int {
 			}
 			if a, ok := AsAPIError(err); ok {
 				if strings.HasPrefix(a.Code, "version_") {
+					a = w.e.advice().explained(a)
 					return w.health("HEALTH version-mismatch: "+a.Message, obj("type", "health", "flags", []string{"version-mismatch"}, "reason", a.Message))
 				}
 				if !a.Retryable {

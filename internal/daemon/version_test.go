@@ -78,7 +78,7 @@ func TestCheckVersionRows(t *testing.T) {
 		{"repeated", hdr(HeaderVersion, dv, HeaderVersion, dv), "version_malformed", "client", "invalid herdsman version", 400},
 		{"client older", hdr(HeaderVersion, "1.1.9"), "version_mismatch", "client", "herdsman 1.1.9 is older than the daemon (1.2.0). Update this client: install herdsman 1.2.0 on PATH, then run the command again.", 426},
 		{"client older same protocol devel", hdr(HeaderVersion, "devel+abcdef0"), "version_mismatch", "client", "herdsman devel+abcdef0 is older than the daemon", 426},
-		{"daemon older", hdr(HeaderVersion, "1.3.0"), "version_mismatch", "daemon", "The herdsman daemon (1.2.0) is older than this client (1.3.0). Restart it to load the installed binary: herdsman daemon restart.", 426},
+		{"daemon older", hdr(HeaderVersion, "1.3.0"), "version_mismatch", "daemon", "The herdsman daemon (1.2.0) is older than this client (1.3.0).", 426},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -23,9 +23,9 @@ func TestResolveOrder(t *testing.T) {
 		overridden   bool
 	}{
 		{"default", "", nil, filepath.Join(home, ".herdsman-private"), false},
-		{"private home variable", "", map[string]string{envPrivateHome: "/p"}, "/p", false},
-		{"option beats private home", "/o", map[string]string{envPrivateHome: "/p"}, "/o", false},
-		{"state dir beats private home", "", map[string]string{Env: "/s", envPrivateHome: "/p"}, "/s", true},
+		{"private home variable", "", map[string]string{PrivateHomeEnv: "/p"}, "/p", false},
+		{"option beats private home", "/o", map[string]string{PrivateHomeEnv: "/p"}, "/o", false},
+		{"state dir beats private home", "", map[string]string{Env: "/s", PrivateHomeEnv: "/p"}, "/s", true},
 		{"agreeing option", "/s/", map[string]string{Env: "/s"}, "/s", true},
 	}
 	for _, c := range cases {

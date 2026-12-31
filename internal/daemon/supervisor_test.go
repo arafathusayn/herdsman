@@ -103,7 +103,13 @@ func (f *fakeSupervisor) index(sub string) int {
 }
 
 func newSup(t *testing.T, goos string) (*harness, *fakeSupervisor, *Supervisor) {
-	h := newHarness(t)
+	// The folder is the usual one of its home, so that the advice does not name it.
+	h := newAccountHarnessWith(t, func(dir string, cfg *Config) {
+		cfg.Home, cfg.PrivateHome = dir, filepath.Join(dir, ".herdsman-private")
+	})
+	h.home, h.ph = h.cfg.Home, h.cfg.PrivateHome
+	t.Setenv("HOME", h.home)
+	h.setDefaultBackend("herdr-tui")
 	f := &fakeSupervisor{h: h}
 	home := filepath.Join(h.dir, "uhome")
 	_ = os.MkdirAll(home, 0o700)
@@ -225,7 +231,7 @@ func TestRestartWaitsForHello(t *testing.T) {
 	s.Version = "9.9.9"
 	if _, err := s.Restart(); err == nil || !strings.Contains(err.Error(), "not this client's 9.9.9") {
 		t.Fatalf("unequal versions: %v", err)
-	} else if strings.Contains(err.Error(), "herdsman daemon install") {
+	} else if strings.Contains(err.Error(), " install") {
 		t.Fatalf("the unit already starts this herdsman: %v", err)
 	}
 }
@@ -246,7 +252,7 @@ func TestRestartStaleUnit(t *testing.T) {
 			stale := func(when string) {
 				t.Helper()
 				_, err := s.Restart()
-				if err == nil || !strings.Contains(err.Error(), s.UnitPath()) || !strings.Contains(err.Error(), "/opt/next/herdsman daemon install") {
+				if err == nil || !strings.Contains(err.Error(), s.UnitPath()) || !strings.Contains(err.Error(), "/opt/next/herdsman daemon --private-home "+h.ph+" install") {
 					t.Fatalf("%s: %v", when, err)
 				}
 			}
@@ -258,11 +264,11 @@ func TestRestartStaleUnit(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(h.dir, "gone", "herdsman"), nil, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Restart(); err == nil || strings.Contains(err.Error(), "daemon install") || !strings.Contains(err.Error(), "/opt/next/herdsman daemon status") {
+			if _, err := s.Restart(); err == nil || strings.Contains(err.Error(), " install") || !strings.Contains(err.Error(), "/opt/next/herdsman daemon status") {
 				t.Fatalf("the program is there: %v", err)
 			}
 			f.fail, s.Version = nil, "0.1.0"
-			if _, err := s.Restart(); err == nil || strings.Contains(err.Error(), "daemon install") || !strings.Contains(err.Error(), "the newer herdsman "+testVersion) {
+			if _, err := s.Restart(); err == nil || strings.Contains(err.Error(), h.ph+" install") || !strings.Contains(err.Error(), "the newer herdsman "+testVersion) {
 				t.Fatalf("the daemon is newer: %v", err)
 			}
 			s.Version = testVersion
@@ -747,7 +753,7 @@ func TestStartWithoutAnInstalledService(t *testing.T) {
 				return nil
 			}
 			f.calls = nil
-			if err := s.Start(); err == nil || !strings.Contains(err.Error(), "not installed") || !strings.Contains(err.Error(), "herdsman daemon install") {
+			if err := s.Start(); err == nil || !strings.Contains(err.Error(), "not installed") || !strings.Contains(err.Error(), "herdsman daemon --private-home ") || !strings.Contains(err.Error(), " install") {
 				t.Fatalf("start: %v", err)
 			}
 			if goos == "darwin" && (f.index("enable") >= 0 || f.index("bootstrap") >= 0) {
@@ -775,10 +781,10 @@ func TestLifecycleWithoutASystemdSession(t *testing.T) {
 	if lockHeld(h.home) {
 		t.Fatal("the daemon still runs")
 	}
-	if err := s.Start(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") {
+	if err := s.Start(); err == nil || !strings.Contains(err.Error(), ".herdsman-private run") {
 		t.Fatalf("start: %v", err)
 	}
-	if _, err := s.Install(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") || s.Installed() {
+	if _, err := s.Install(); err == nil || !strings.Contains(err.Error(), ".herdsman-private run") || s.Installed() {
 		t.Fatalf("install: %v, unit written: %v", err, s.Installed())
 	}
 
@@ -803,22 +809,17 @@ func TestStatusNamesInstallForAUnitOfAnotherHerdsman(t *testing.T) {
 			}
 			status := func() string {
 				var out, errb bytes.Buffer
-				a := &AdminEnv{Getenv: func(k string) string {
-					if k == "HERDSMAN_PRIVATE_HOME" {
-						return h.ph
-					}
-					return ""
-				}, Stdout: &out, Stderr: &errb, Version: "1.0.1", Supervisor: s}
+				a := &AdminEnv{Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errb, Version: "1.0.1", Supervisor: s}
 				if code := RunDaemon(a, []string{"status"}); code == 0 {
 					t.Fatalf("status of an older daemon: %q", out.String())
 				}
 				return errb.String()
 			}
-			if got := status(); !strings.Contains(got, "herdsman daemon restart") {
+			if got := status(); !strings.Contains(got, "herdsman daemon --private-home "+h.ph+" restart") {
 				t.Errorf("the unit names this herdsman: %s", got)
 			}
 			s.Binary = "/usr/local/bin/herdsman-1.0.1"
-			if got := status(); !strings.Contains(got, "/usr/local/bin/herdsman-1.0.1 daemon install") || !strings.Contains(got, "make an export") || strings.Contains(got, "daemon restart") {
+			if got := status(); !strings.Contains(got, "/usr/local/bin/herdsman-1.0.1 daemon --private-home "+h.ph+" install") || !strings.Contains(got, "make an export") || strings.Contains(got, h.ph+" restart") {
 				t.Errorf("the unit names another herdsman: %s", got)
 			}
 		})

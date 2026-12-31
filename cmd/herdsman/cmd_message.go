@@ -143,8 +143,8 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			}
 			defer wd.Finish()
 		}
-		return daemon.RunMessage(&daemon.MessageEnv{Getenv: os.Getenv, Stdout: stdout, Stderr: stderr,
-			Version: daemonVersion(), JSON: asJSON, Route: route, Ctx: ctx}, rest)
+		return daemon.RunMessage(&daemon.MessageEnv{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdout: stdout, Stderr: stderr,
+			Version: daemonVersion(), Executable: calledPath(os.Args[0]), JSON: asJSON, Route: route, Ctx: ctx}, rest)
 	}
 	e := &message.Env{Getenv: os.Getenv, Stdout: stdout, Stderr: stderr, Client: herdrClient(), Executable: executable()}
 	var wd *watchRun

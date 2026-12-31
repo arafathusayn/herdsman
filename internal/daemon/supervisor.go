@@ -91,9 +91,14 @@ type Supervisor struct {
 	Binary      string
 	Version     string
 	GOOS        string
-	// Plain is the private home of a command without --private-home, for the
-	// advice ("": not known, so each command that is advised names its folder).
+	// Plain is the usual private home, for the advice, when neither a variable
+	// nor --private-home named a folder ("": each command that is advised
+	// names its folder, as install, run and restart always do).
 	Plain string
+	// State is the folder of HERDSMAN_STATE_DIR, for the advice, and StateSet
+	// that the variable is there, also when it is empty.
+	State    string
+	StateSet bool
 	// OnPath is the herdsman that a shell finds first, for the advice ("": none,
 	// so each command that is advised names the program by its path).
 	OnPath string
@@ -853,10 +858,16 @@ func (s *Supervisor) staleUnit(err error) error {
 		return err
 	}
 	u := s.installedUnit()
-	if _, another := u.runs(s.Binary, s.PrivateHome); another && !exists(u.program) {
+	if _, another := u.runs(s.Binary, s.PrivateHome); another && gone(u.program) {
 		return fmt.Errorf("%w; the program %s of the service file is not there. This herdsman can convert the data for good, so first make an export with that version when you still have it. To have a service for this one: %s. %s", err, u.program, s.command("install"), s.replaces())
 	}
 	return fmt.Errorf("%w; %s was not written for this herdsman (%s). %s", err, s.UnitPath(), s.Binary, s.lookHere())
+}
+
+// gone reports whether nothing is at path for sure. A link to nothing is gone too.
+func gone(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // Restart restarts the daemon, also when the running daemon's version

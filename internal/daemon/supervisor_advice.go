@@ -6,22 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/statedir"
 )
 
 // The rule for advice: a command names the program and the folder that it acts on, and is advised
 // only when it surely acts on those that are meant. Otherwise the advice is to look.
-
-// daemonCommand is `herdsman daemon <verb>` for the private home folder, as a person types it.
-// program is from programWord. plain is the folder of a command without --private-home in the
-// same environment, or "" when that is not known. A command must not move to another folder
-// because the option is missing.
-func daemonCommand(program, folder, plain, verb string) string {
-	if plain != "" && filepath.Clean(folder) == filepath.Clean(plain) {
-		return program + " daemon " + verb
-	}
-	return program + " daemon --private-home " + shellWord(folder) + " " + verb
-}
 
 // programWord is the word that starts executable in a shell: herdsman only when that is the file
 // onPath, which a shell finds first, because another one can be of another version.
@@ -48,8 +40,33 @@ func firstOnPath(path string) string {
 	return ""
 }
 
+// commandFor is `herdsman daemon <verb>` for the private home folder, as a person types it. A
+// copy of it must reach that folder in the shell of this process, which can have other values
+// than an assignment before this one command, and in a shell without the variables. So it names
+// the folder, and clears what wins over that. Without variables and options the usual folder is
+// not named, except by install, run and restart: those three can write or convert something in a
+// folder that nobody meant, and a variable that was taken away from this process alone is not seen.
 func (s *Supervisor) commandFor(folder, verb string) string {
-	return daemonCommand(programWord(s.Binary, s.OnPath), folder, s.Plain, verb)
+	program := programWord(s.Binary, s.OnPath) + " daemon "
+	switch at := filepath.Clean(folder); {
+	case s.State != "" && at == filepath.Clean(s.State):
+		return statedir.Env + "=" + shellWord(folder) + " " + program + verb
+	case s.Plain != "" && at == filepath.Clean(s.Plain) && !slices.Contains([]string{"install", "run", "restart"}, verb):
+		return program + verb
+	}
+	if whole, err := filepath.Abs(folder); err == nil && !filepath.IsAbs(folder) {
+		folder = whole
+	}
+	return s.noState() + program + "--private-home " + shellWord(folder) + " " + verb
+}
+
+// noState goes before a command for a folder that is no state folder. A state folder would win
+// over it, or, when it is the same, change the place of the lock.
+func (s *Supervisor) noState() string {
+	if s.StateSet {
+		return statedir.Env + "= "
+	}
+	return ""
 }
 
 func (s *Supervisor) command(verb string) string { return s.commandFor(s.PrivateHome, verb) }
@@ -155,25 +172,64 @@ func (s *Supervisor) replaces() string {
 	return fmt.Sprintf("It replaces the service file %s, also your own changes in it", s.UnitPath())
 }
 
+// exportFirst goes before each command that can put this herdsman in the place of an earlier one
+// that does not run. Another path does not say which of the two is older.
+const exportFirst = "If an earlier herdsman ran here last, first start that one again and make an export with it, because this one can convert its data for good"
+
+// exportFrom is that sentence, or "" when no daemon has left anything in folder.
+func exportFrom(folder string) string {
+	if _, err := os.Lstat(filepath.Join(folder, "daemon")); errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return exportFirst
+}
+
+// way is one command for a person: why it is this one, what to do before it, the words that
+// lead to it, and what it takes. Without a command it is only the reason.
+type way struct{ why, before, lead, command, warning string }
+
+func (p way) String() string {
+	if p.command != "" {
+		p.command = p.lead + ": " + p.command
+	}
+	return sentences(p.why, p.before, p.command, p.warning)
+}
+
+// byHand is the way to run the daemon of folder without a service.
+func (s *Supervisor) byHand(folder, why, lead string) way {
+	return way{why: why, before: exportFrom(folder), lead: lead, command: s.commandFor(folder, "run")}
+}
+
+// warned is p for a text that already has what to do before it.
+func (p way) warned() way {
+	p.before = ""
+	return p
+}
+
+// sentences joins those that are there.
+func sentences(texts ...string) string {
+	return strings.Join(slices.DeleteFunc(texts, func(text string) bool { return text == "" }), ". ")
+}
+
 // serviceAdvice is what a person can do about a service that this herdsman did not start, by the
 // service file that is there. verb is for a file that is surely for this program and folder: it
 // keeps what a person changed in it. An install puts the service into this folder and writes the
 // file anew, so it is named only when there is none, or when it is surely another program's here.
-func (s *Supervisor) serviceAdvice(verb string) string {
+func (s *Supervisor) serviceAdvice(verb string) way {
 	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) {
-		return "To install and start it: " + s.command("install")
+		return way{before: exportFrom(s.PrivateHome), lead: "To install and start it", command: s.command("install")}
 	}
 	u := s.installedUnit()
 	this, another := u.runs(s.Binary, s.PrivateHome)
 	switch {
 	case this:
-		return "To " + verb + " it with the service file that is there: " + s.command(verb)
+		return way{lead: "To " + verb + " it with the service file that is there", command: s.command(verb)}
 	case another:
-		return fmt.Sprintf("The service file is for another program, %s. To have a service for this one: %s. %s, and restarts the daemon", u.program, s.command("install"), s.replaces())
+		return way{"The service file is for another program, " + u.program, exportFrom(s.PrivateHome), "To have a service for this one", s.command("install"), s.replaces() + ", and restarts the daemon"}
 	case u.folder != "" && !sameFolder(u.folder, s.PrivateHome):
-		return fmt.Sprintf("The service file %s is for the private home %s. Look at that daemon with: %s", s.UnitPath(), u.folder, s.commandFor(u.folder, "status"))
+		return way{why: fmt.Sprintf("The service file %s is for the private home %s", s.UnitPath(), u.folder), lead: "Look at that daemon with", command: s.commandFor(u.folder, "status")}
 	}
-	return fmt.Sprintf("It is not known what the service file %s is for, so look at it before you change anything. %s", s.UnitPath(), s.lookHere())
+	return way{why: fmt.Sprintf("It is not known what the service file %s is for, so look at it before you change anything", s.UnitPath()), lead: "Look at the daemon with", command: s.command("status")}
 }
 
 // otherFolder is an error when the installed unit surely runs the daemon in another private home
@@ -187,8 +243,9 @@ func (s *Supervisor) otherFolder(verb string) error {
 	if this, _ := u.runs(s.Binary, u.folder); !this {
 		verb = "status"
 	}
-	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. To have a service for this folder in its place: %s. %s, and ends what that service does now",
-		s.UnitPath(), u.folder, s.PrivateHome, s.commandFor(u.folder, verb), s.command("install"), s.replaces())
+	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. %s",
+		s.UnitPath(), u.folder, s.PrivateHome, s.commandFor(u.folder, verb),
+		way{before: exportFrom(s.PrivateHome), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})
 }
 
 // beforeChange goes before each command that puts this herdsman in the place of an older one.
@@ -223,15 +280,26 @@ func (s *Supervisor) backToTheService(ok bool) string {
 	return s.lookHere()
 }
 
-// olderDaemon says in status what helps when the daemon is too old for this client. e is that
-// refusal. overridden is a folder of HERDSMAN_STATE_DIR, which has no service.
-func (s *Supervisor) olderDaemon(e *APIError, l AccountLock, overridden bool) string {
-	what := fmt.Sprintf("The herdsman daemon (%s) is older than this client (%s)", l.Version, s.Version)
-	if e.Code == "version_malformed" {
-		what = "The herdsman daemon sent an invalid version"
+// answering is what is known about the daemon that answered in this folder with version. Its
+// process is in the lock inside the folder, which it holds while it runs. The record of the
+// account can be about another daemon, or about one that has ended.
+func (s *Supervisor) answering(version string) AccountLock {
+	l, path, err := s.holdsFolder(0)
+	if err != nil || path == "" || l.Version != version || !sameFolder(l.PrivateHome, s.PrivateHome) {
+		l = AccountLock{}
 	}
+	l.Version, l.PrivateHome, l.Socket = version, s.PrivateHome, SocketPath(s.PrivateHome)
+	return l
+}
+
+// olderDaemon says in status what helps when the daemon is too old for this client. e is that
+// refusal, with what the daemon answered. overridden is a folder of HERDSMAN_STATE_DIR, which
+// has no service.
+func (s *Supervisor) olderDaemon(e *APIError, overridden bool) string {
+	const byHand = ". Let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then end the daemon where it was started, and start it there again with this herdsman"
+	what := strings.TrimSuffix(e.Message, ".")
 	if overridden {
-		return what + ". Let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then end the daemon where it was started, and start it there again with this herdsman: " + s.command("run")
+		return what + byHand + ": " + s.command("run")
 	}
 	s.begin()
 	found, err := s.look()
@@ -247,11 +315,14 @@ func (s *Supervisor) olderDaemon(e *APIError, l AccountLock, overridden bool) st
 	if next := s.changeOver(found); next != "" {
 		return what + "." + beforeChange + next
 	}
-	return fmt.Sprintf("%s. Its service file %s does not surely run this herdsman (%s) in the folder %s, so look at the file before you change anything", what, s.UnitPath(), s.Binary, s.PrivateHome)
+	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) && !found.loaded {
+		return what + byHand // Such as one with HERDSMAN_STATE_DIR: no restart ends it.
+	}
+	return fmt.Sprintf("%s. The service file %s does not surely run this herdsman (%s) in the folder %s, so look at the file before you change anything", what, s.UnitPath(), s.Binary, s.PrivateHome)
 }
 
 // notInstalled is what start says when there is no service to start. The manager's own error,
 // such as "Input/output error", says nothing about it.
 func (s *Supervisor) notInstalled() error {
-	return errors.New("the daemon is not installed; install and start it with: " + s.command("install"))
+	return errors.New(sentences("the daemon is not installed", s.serviceAdvice("start").String()))
 }

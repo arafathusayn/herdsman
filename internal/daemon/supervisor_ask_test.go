@@ -431,18 +431,13 @@ func TestStatusOfAnOlderDaemonOnlyReads(t *testing.T) {
 	status := func() string {
 		t.Helper()
 		var out, errb strings.Builder
-		a := &AdminEnv{Getenv: func(k string) string {
-			if k == "HERDSMAN_PRIVATE_HOME" {
-				return h.ph
-			}
-			return ""
-		}, Stdout: &out, Stderr: &errb, Version: "9.9.9", Supervisor: s}
+		a := &AdminEnv{Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errb, Version: "9.9.9", Supervisor: s}
 		if code := RunDaemon(a, []string{"status"}); code == 0 {
 			t.Fatalf("status of another version: %d %s", code, out.String())
 		}
 		return errb.String()
 	}
-	if got := status(); !strings.Contains(got, "herdsman daemon restart") || strings.Contains(got, "cannot replace it") || strings.Contains(got, "kill") {
+	if got := status(); !strings.Contains(got, "herdsman daemon --private-home "+h.ph+" restart") || strings.Contains(got, "cannot replace it") || strings.Contains(got, "kill") {
 		t.Fatalf("status: %s", got)
 	}
 	time.Sleep(300 * time.Millisecond)

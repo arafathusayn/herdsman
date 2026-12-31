@@ -24,7 +24,8 @@ type ensureCase struct {
 	s         *Supervisor
 	announced []Ensured
 	did       *EnsureOutcome
-	said      string // the outcome in words
+	limit     time.Duration // of status
+	said      string        // the outcome in words
 }
 
 // didNothing is what a command says that ends without a trace.
@@ -279,7 +280,7 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 				advice := "To start it with the service file that is there: herdsman daemon start"
 				switch name {
 				case "another program":
-					advice = "for another program, /opt/old/herdsman. To have a service for this one: herdsman daemon install. It replaces the service file"
+					advice = "for another program, /opt/old/herdsman. " + exportFirst + ". To have a service for this one: herdsman daemon --private-home " + c.ph + " install. It replaces the service file"
 				case "a relative program":
 					advice = "Look at the daemon with: herdsman daemon status"
 				case "another folder":
@@ -290,7 +291,7 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 					advice = ""
 				}
 				if err == nil || !strings.Contains(err.Error(), c.s.UnitPath()) || !strings.Contains(err.Error(), advice) ||
-					!strings.Contains(advice, "install") && strings.Contains(err.Error(), "herdsman daemon install.") {
+					!strings.Contains(advice, "install") && strings.Contains(err.Error(), " install. It replaces") {
 					t.Errorf("got %v", err)
 				}
 				after, _ := os.Lstat(c.s.UnitPath())
@@ -703,7 +704,7 @@ func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
 		for _, installed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, installed %v", name, installed), func(t *testing.T) {
 				onBoth(t, func(t *testing.T, c *ensureCase) {
-					explicit := "herdsman daemon install"
+					explicit := "herdsman daemon --private-home " + c.ph + " install"
 					if installed {
 						c.stopped()
 						explicit = "herdsman daemon start"
@@ -935,7 +936,7 @@ func TestEnsureChecksWhatSystemdHasLoaded(t *testing.T) {
 				}
 				err := c.ensure()
 				next := "To start it with the service file that is there: herdsman daemon start"
-				if strings.HasPrefix(k.value, "/etc/") { // Another file, or a drop-in that cannot be read.
+				if strings.HasPrefix(k.value, "/etc/") || k.value == "yes" { // Another file, a drop-in that cannot be read, or not all is loaded.
 					next = "Look at the daemon with: herdsman daemon status"
 				}
 				if err == nil || k.value != "" && !strings.Contains(err.Error(), "systemctl --user cat herdsman-daemon.service. "+next) {
@@ -1022,7 +1023,7 @@ func TestEnsureWithoutASystemdSession(t *testing.T) {
 	c.s.Query = func(string, ...string) (string, error) {
 		return "", errors.New("systemctl --user: exit status 1: Failed to connect to bus: No medium found")
 	}
-	if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") || exists(c.s.UnitPath()) {
+	if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "herdsman daemon --private-home "+c.ph+" run") || exists(c.s.UnitPath()) {
 		t.Errorf("got %v", err)
 	}
 	c.wantAnnounced()
@@ -1050,8 +1051,20 @@ func TestEnsureRunningOnlyForTheUsualFolder(t *testing.T) {
 		{"HERDSMAN_STATE_DIR": "relative"}, {"HERDSMAN_PRIVATE_HOME": "relative"},
 	} {
 		said, err := c.ensureRunning(env)
-		if err == nil || said != "" || env["HERDSMAN_STATE_DIR"] != "relative" && !strings.Contains(err.Error(), "herdsman daemon run") {
+		if err == nil || said != "" || env["HERDSMAN_STATE_DIR"] != "relative" && !strings.HasSuffix(err.Error(), " run") {
 			t.Errorf("%v: %q, %v", env, said, err)
+		}
+	}
+	// Only the data of the folder that was asked decides about the export.
+	old := filepath.Join(c.dir, "old")
+	oldAccount(t, old)
+	for _, name := range []string{"HERDSMAN_PRIVATE_HOME", "HERDSMAN_STATE_DIR"} {
+		_, err := c.ensureRunning(map[string]string{name: old})
+		if before, _, found := strings.Cut(err.Error(), "with the same environment: "); !found || strings.Count(before, exportFirst) != 1 {
+			t.Errorf("%s: no export before the command: %v", name, err)
+		}
+		if _, err = c.ensureRunning(map[string]string{name: "/srv/x"}); strings.Contains(err.Error(), "export") {
+			t.Errorf("%s: an export from an empty folder: %v", name, err)
 		}
 	}
 	if len(c.f.calls) != 0 || exists(c.s.UnitPath()) || exists(user) {
@@ -1063,8 +1076,10 @@ func TestEnsureRunningOnlyForTheUsualFolder(t *testing.T) {
 func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
 	user := shortDir(t) // A socket's path has to be short.
 	t.Setenv("HOME", user)
-	h := newAccountHarnessWith(t, func(_ string, cfg *Config) { cfg.PrivateHome = filepath.Join(user, ".herdsman-private") })
-	h.ph = h.cfg.PrivateHome
+	h := newAccountHarnessWith(t, func(_ string, cfg *Config) {
+		cfg.Home, cfg.PrivateHome = user, filepath.Join(user, ".herdsman-private")
+	})
+	h.home, h.ph = h.cfg.Home, h.cfg.PrivateHome
 	h.setDefaultBackend("herdr-tui")
 	f := &fakeSupervisor{h: h}
 	c := &ensureCase{harness: h, f: f, s: &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", OnPath: "/usr/local/bin/herdsman", Version: testVersion, GOOS: "linux", Run: f.run, Query: f.query, Wait: 3 * time.Second}}
@@ -1093,5 +1108,5 @@ func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	newVersion(t, h)
-	says(map[string]string{"HERDSMAN_PRIVATE_HOME": h.ph + "/"}, "if this command starts it, stop it again with: herdsman daemon stop", true)
+	says(map[string]string{"HERDSMAN_PRIVATE_HOME": h.ph + "/"}, "if this command starts it, stop it again with: herdsman daemon --private-home "+h.ph+" stop", true)
 }

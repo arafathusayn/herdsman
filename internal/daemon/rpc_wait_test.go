@@ -150,14 +150,14 @@ func TestReaderStopsOnAFailedPoll(t *testing.T) {
 }
 
 // TestHelloFromAnOlderDaemon: a daemon that answers but has no RPC is told apart
-// from one that is down, with the same advice as any older daemon.
+// from one that is down, and does not say its version.
 func TestHelloFromAnOlderDaemon(t *testing.T) {
 	ph := fakeDaemonWithout(t)
 	c := NewClient(SocketPath(ph), testVersion)
 	defer c.Close()
 	err := c.Check(context.Background())
 	a, ok := AsAPIError(err)
-	if !ok || a.Code != "version_mismatch" || a.Update != "daemon" || !strings.Contains(a.Message, "herdsman daemon restart") {
+	if !ok || a.Code != "version_mismatch" || a.Update != "daemon" || !strings.Contains(a.Message, "its version is not known") {
 		t.Fatalf("error %v", err)
 	}
 }

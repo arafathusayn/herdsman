@@ -10,12 +10,10 @@ import (
 	"maps"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
-	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
@@ -277,24 +275,6 @@ func (c cloudLinkCLI) reach(ctx context.Context, stderr io.Writer) error {
 	return hintOlderDaemon(err)
 }
 
-// daemonPlace says which daemon the environment names. The one of HERDSMAN_STATE_DIR is ownRun:
-// the service commands refuse it. Only that of the usual folder is started by a sign-in, see
-// daemon.AdminEnv.EnsureRunning.
-func daemonPlace() (ownRun, usual bool) {
-	if os.Getenv(statedir.Env) != "" {
-		return true, false
-	}
-	dir, err := statedir.Resolve("", os.Getenv)
-	if err != nil {
-		return false, false
-	}
-	home, err := statedir.Resolve("", func(string) string { return "" })
-	return false, err == nil && filepath.Clean(dir.Root) == home.Root
-}
-
-// runItYourself is the way to a daemon that no service runs.
-const runItYourself = "in another terminal, with the same environment: herdsman daemon run"
-
 // hintOlderDaemon says what to do about a daemon that does not take a call. Its age is the
 // likely cause and not a proven one.
 func hintOlderDaemon(err error) error {
@@ -302,32 +282,23 @@ func hintOlderDaemon(err error) error {
 	if !ok || failure.Code != rpc.Unimplemented {
 		return err
 	}
-	restart := "restart it with herdsman daemon restart, or with herdsman daemon install when its service is of an older herdsman"
-	if ownRun, _ := daemonPlace(); ownRun {
-		restart = "stop it where it runs, and start it again " + runItYourself
-	}
-	return errors.New("the daemon does not support this request. It may be older than this command. It was left alone, because it can have work under way. If it is older, " + restart)
+	return errors.New(daemonAdvice().Look("the daemon does not support this request. It may be older than this command. It was left alone, because it can have work under way"))
 }
 
-// hintDaemon is for a command that starts no daemon. It cannot tell a stopped one from one
-// that is not installed, so it names the way out of both. With signIn it also names the
-// sign-in, for somebody who wants one.
+// hintDaemon is for a command that starts no daemon. With signIn it also names the sign-in, for
+// somebody who wants one.
 func hintDaemon(err error, signIn bool) error {
-	down, missing := errors.AsType[*rpc.NotRunningError](err)
-	if !missing {
+	if _, missing := errors.AsType[*rpc.NotRunningError](err); !missing {
 		return hintOlderDaemon(err)
 	}
-	ownRun, usual := daemonPlace()
-	text := down.Error() + ". If it is not installed: herdsman daemon install"
-	if ownRun {
-		text = "the daemon is not running (socket " + down.Socket + "). Start it " + runItYourself
-	}
-	switch {
+	advice := daemonAdvice()
+	text := advice.Explain(err)
+	switch login := advice.SignIn(); {
 	case !signIn:
-	case usual:
-		text += ". If you want to sign in: herdsman cloud login --url <url>, which starts it, or installs it first"
+	case advice.Usual():
+		text += ". If you want to sign in: " + login + ", which starts it, or installs it first"
 	default:
-		text += ". If you want to sign in, do that first, and then: herdsman cloud login --url <url>"
+		text += ". If you want to sign in, do that first, and then: " + login
 	}
 	return errors.New(text)
 }

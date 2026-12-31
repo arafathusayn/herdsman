@@ -1,0 +1,130 @@
+package daemon
+
+import (
+	"cmp"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/statedir"
+)
+
+// Advice is what a command says about a daemon that it only asked. About one that runs, or whose
+// state is not sure, it names status alone, which judges the daemon and the service. Only for one
+// that is not there does the service file decide. The zero Advice names no command: it is for a
+// folder that is not known.
+type Advice struct {
+	s   *Supervisor
+	dir statedir.Dir
+}
+
+// Advice is for the daemon of the folder that option, or else the environment, names.
+func (a *AdminEnv) Advice(option string) Advice {
+	dir, err := statedir.Resolve(option, a.env)
+	home, homeErr := os.UserHomeDir()
+	if err != nil || homeErr != nil {
+		return Advice{}
+	}
+	return Advice{a.supervisor(home, dir.Root, option), dir}
+}
+
+// Usual reports whether this is the usual folder, the only one whose daemon a sign-in starts.
+func (a Advice) Usual() bool {
+	return a.s != nil && !a.dir.Overridden && filepath.Clean(a.dir.Root) == filepath.Join(a.s.Home, ".herdsman-private")
+}
+
+// Program is the word that starts this herdsman in a shell.
+func (a Advice) Program() string {
+	if a.s == nil {
+		return "herdsman"
+	}
+	return programWord(a.s.Binary, a.s.OnPath)
+}
+
+// SignIn is the sign-in for this folder, as a person types it. It can start a daemon, so a copy of
+// it must not reach another folder. It has no --private-home, so a variable names the folder.
+func (a Advice) SignIn() string {
+	command := a.Program() + " cloud login --url <url>"
+	switch {
+	case a.s == nil || a.s.Plain != "" && a.Usual():
+		return command
+	case a.dir.Overridden:
+		return statedir.Env + "=" + shellWord(a.dir.Root) + " " + command
+	}
+	return a.s.noState() + statedir.PrivateHomeEnv + "=" + shellWord(a.dir.Root) + " " + command
+}
+
+// Look is what, and how to look at the daemon.
+func (a Advice) Look(what string) string {
+	if a.s == nil {
+		return what
+	}
+	return strings.TrimSuffix(what, ".") + ". " + a.s.lookHere()
+}
+
+// Missing is what, and the way to a daemon, for one that is not there. The command that asked
+// for it can have looked at another socket than the one of this folder. warned is for a what that
+// already says to make an export first.
+func (a Advice) Missing(what, socket string, warned bool) string {
+	if a.s == nil || socket != SocketPath(a.dir.Root) {
+		return what
+	}
+	p := a.start()
+	if warned {
+		p = p.warned()
+	}
+	return what + ". " + p.String()
+}
+
+// Commands are status, the command for a daemon that is not there, and what to know before that.
+func (a Advice) Commands() (status, start, note string) {
+	if a.s == nil {
+		return "", "", ""
+	}
+	p, status := a.start(), a.s.command("status")
+	// The note stands before the command, so "It" has nothing to stand for yet.
+	return status, cmp.Or(p.command, status), sentences(p.why, p.before, strings.Replace(p.warning, "It ", "The command ", 1))
+}
+
+func (a Advice) start() way {
+	// The lock of the account says nothing about the daemon of a state folder.
+	if !a.dir.Overridden {
+		folder, err := otherDaemon(a.s.Home, a.dir.Root)
+		switch {
+		case err != nil:
+			return way{why: "But " + err.Error()}
+		case folder != "":
+			return way{why: "But the running daemon uses " + folder, lead: "Look at it with", command: a.s.commandFor(folder, "status")}
+		}
+	}
+	// The one service of an account is not for these folders unless it is there already.
+	if _, err := os.Lstat(a.s.UnitPath()); a.dir.Overridden || !a.Usual() && errors.Is(err, os.ErrNotExist) {
+		return a.s.byHand(a.s.PrivateHome, "No service runs the daemon of this folder, so it needs a terminal of its own, with the same environment", "To start it there")
+	}
+	return a.s.serviceAdvice("start")
+}
+
+// Explain is the text of err for a person. Nothing else about err is different.
+func (a Advice) Explain(err error) string {
+	if e, ok := AsAPIError(err); ok {
+		if strings.HasPrefix(e.Code, "version_") && e.Update != "client" {
+			return a.Look(e.Message)
+		}
+		return e.Message
+	}
+	if down, missing := notRunning(err); missing {
+		return a.Missing("the daemon is not running (socket "+down.Socket+")", down.Socket, false)
+	}
+	if IsDown(err) {
+		return a.Look(err.Error())
+	}
+	return err.Error()
+}
+
+// explained is e with the text for a person.
+func (a Advice) explained(e *APIError) *APIError {
+	told := *e
+	told.Message = a.Explain(e)
+	return &told
+}

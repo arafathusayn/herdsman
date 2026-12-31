@@ -63,21 +63,28 @@ func withFakeImport(t *testing.T, fail error) *[2]string {
 // save before an upgrade. So the export says that too, and only then.
 func TestAnExportWithoutADaemonWarnsOfTheConversion(t *testing.T) {
 	const warning = "can convert the data of an earlier herdsman for good"
+	t.Setenv("HOME", t.TempDir())
+	inUsualFolder(t)
+	socket := filepath.Join(os.Getenv("HOME"), ".herdsman-private", "run", "daemon.sock")
+	// With data in the folder, the advice has a word about an export of its own.
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".herdsman-private", "daemon"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, k := range map[string]struct {
 		err   error
 		warns bool
 	}{
-		"no daemon":     {&rpc.NotRunningError{Socket: "/srv/daemon.sock", Err: os.ErrNotExist}, true},
+		"no daemon":     {&rpc.NotRunningError{Socket: socket, Err: os.ErrNotExist}, true},
 		"another error": {errors.New("the disk is full"), false},
 	} {
 		withFakeOps(t, k.err)
 		var out, errs bytes.Buffer
 		code := runExport([]string{"/srv/export"}, nil, &out, &errs)
-		if code != 1 || strings.Contains(errs.String(), k.err.Error()) == k.warns || strings.Contains(errs.String(), warning) != k.warns || strings.Contains(errs.String(), "/srv/daemon.sock") != k.warns {
+		if code != 1 || strings.Contains(errs.String(), k.err.Error()) == k.warns || strings.Contains(errs.String(), warning) != k.warns || strings.Contains(errs.String(), socket) != k.warns {
 			t.Errorf("%s: %d, %q", name, code, errs.String())
 		}
 		// Whoever does the first thing that it says must not lose the way back.
-		if k.warns && strings.Index(errs.String(), "export with it") > strings.Index(errs.String(), "herdsman daemon start") {
+		if before, _, found := strings.Cut(errs.String(), " install"); found != k.warns || found && (!strings.Contains(before, "export with it") || strings.Count(before, "To be able to go back")+strings.Count(before, "make an export") != 1) {
 			t.Errorf("%s: it says to start the daemon first: %q", name, errs.String())
 		}
 	}
@@ -215,7 +222,7 @@ func TestExportOfAnOlderDaemonSaysWhatItCannotTell(t *testing.T) {
 	fake := withFakeOps(t, nil)
 	fake.old = true
 	out, errOut, code := call(t, "export", "/x/backup", "--json")
-	if code != 0 || !strings.Contains(out, `"repositories_checked":false`) || !strings.Contains(errOut, "cannot say which Git repositories") {
+	if code != 0 || !strings.Contains(out, `"repositories_checked":false`) || !strings.Contains(errOut, "cannot say which Git repositories") || !strings.Contains(errOut, "take a new folder") || !strings.HasSuffix(errOut, " daemon status\n") {
 		t.Fatalf("exit %d: %q %q", code, out, errOut)
 	}
 }

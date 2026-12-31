@@ -25,6 +25,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/routename"
 	"github.com/arafathusayn/herdsman/internal/routesfile"
+	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
@@ -358,8 +359,12 @@ func (d *Daemon) takeLockFile(p string, holder func() AccountLock) (*os.File, er
 		_ = f.Close()
 		refused := &ErrRunning{Holder: holder()}
 		if home := refused.Holder.PrivateHome; home != "" {
-			program := programWord(d.cfg.Executable, firstOnPath(os.Getenv("PATH")))
-			refused.words = refused.Holder.runs() + ". Use it, or look at it with: " + daemonCommand(program, home, "", "status")
+			s := &Supervisor{Binary: d.cfg.Executable, OnPath: firstOnPath(os.Getenv("PATH"))}
+			_, s.StateSet = os.LookupEnv(statedir.Env)
+			if filepath.Clean(d.cfg.Home) == filepath.Clean(d.cfg.PrivateHome) { // See statedir.Dir.LockHome.
+				s.State = d.cfg.PrivateHome
+			}
+			refused.words = refused.Holder.runs() + ". Use it, or look at it with: " + s.commandFor(home, "status")
 		}
 		return nil, refused
 	}

@@ -108,6 +108,12 @@ func (u *upgradeCase) call(version, path, name, command string) (string, error) 
 	return string(out), err
 }
 
+// restart is the command that a text of this account names. It has the folder,
+// because a restart can start a daemon there.
+func (u *upgradeCase) restart() string {
+	return "herdsman daemon --private-home " + filepath.Join(filepath.Dir(u.home), "p") + " restart"
+}
+
 // pid is the daemon that holds this account's lock.
 func (u *upgradeCase) pid() int {
 	l, _ := daemon.ReadAccountLock(u.home)
@@ -158,7 +164,7 @@ func TestDaemonRestartAfterUpgrade(t *testing.T) {
 					}
 				}
 				out, err := u.call("1.0.1", u.link, "herdsman", "status")
-				if err == nil || !strings.Contains(out, "herdsman daemon restart") || strings.Contains(out, "kill") {
+				if err == nil || !strings.Contains(out, u.restart()) || strings.Contains(out, "kill") {
 					t.Fatalf("status by the new version: %v\n%s", err, out)
 				}
 				if syscall.Kill(before, 0) != nil {
@@ -202,7 +208,7 @@ func TestDaemonRestartRefusalLeadsOn(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: no error\n%s", command, out)
 		}
-		for _, want := range []string{"inspect mode", fmt.Sprintf("ps -o lstart=,command= -p %d", pid), fmt.Sprintf("kill %d", pid), "herdsman daemon restart"} {
+		for _, want := range []string{"inspect mode", fmt.Sprintf("ps -o lstart=,command= -p %d", pid), fmt.Sprintf("kill %d", pid), u.restart()} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s does not say %q:\n%s", command, want, out)
 			}

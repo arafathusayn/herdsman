@@ -94,8 +94,12 @@ func (d *loginDesk) run(ctx context.Context, args ...string) (int, string) {
 // about the daemon depends on them.
 func inUsualFolder(t *testing.T) {
 	t.Helper()
-	t.Setenv("HERDSMAN_STATE_DIR", "")
-	t.Setenv("HERDSMAN_PRIVATE_HOME", "")
+	for _, name := range []string{"HERDSMAN_STATE_DIR", "HERDSMAN_PRIVATE_HOME"} {
+		t.Setenv(name, "") // It puts the value back after the test.
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // The daemon is started when, and only when, none is there, and the sign-in then goes on once.
@@ -116,8 +120,8 @@ func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
 		"a start that fails":          {loginDesk{hello: errNoDaemon, ensure: errors.New("manager refused")}, login, "hello ensure", 1, "manager refused"},
 		"another error of the socket": {loginDesk{hello: os.ErrPermission}, login, "hello", 1, "permission denied"},
 		"no answer in time":           {loginDesk{hello: context.DeadlineExceeded}, login, "hello", 1, "took too long"},
-		"a daemon without a hello":    {loginDesk{hello: older}, login, "hello", 1, "herdsman daemon restart"},
-		"a daemon without a sign-in":  {loginDesk{begin: older}, login, "hello begin", 1, "herdsman daemon install"},
+		"a daemon without a hello":    {loginDesk{hello: older}, login, "hello", 1, " daemon status"},
+		"a daemon without a sign-in":  {loginDesk{begin: older}, login, "hello begin", 1, " daemon status"},
 		"gone before the sign-in":     {loginDesk{hello: errNoDaemon, begin: errNoDaemon}, login, "hello ensure begin", 1, "not running"},
 		"gone during the sign-in":     {loginDesk{hello: errNoDaemon, finish: errNoDaemon}, login, "hello ensure begin finish cancel", 1, "not running"},
 		"lost during the sign-in":     {loginDesk{finish: lost}, login, "hello begin finish cancel", 1, "unexpected EOF"},
@@ -126,8 +130,8 @@ func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
 		"bad usage":                   {loginDesk{hello: errNoDaemon}, []string{"login"}, "", 2, "--help"},
 		"whoami":                      {loginDesk{hello: errNoDaemon}, []string{"whoami"}, "whoami", 1, "not running"},
 		"logout":                      {loginDesk{hello: errNoDaemon}, []string{"logout"}, "logout", 1, "not running"},
-		"whoami, an older daemon":     {loginDesk{asked: older}, []string{"whoami"}, "whoami", 1, "herdsman daemon restart"},
-		"logout, an older daemon":     {loginDesk{asked: older}, []string{"logout"}, "logout", 1, "herdsman daemon restart"},
+		"whoami, an older daemon":     {loginDesk{asked: older}, []string{"whoami"}, "whoami", 1, " daemon status"},
+		"logout, an older daemon":     {loginDesk{asked: older}, []string{"logout"}, "logout", 1, " daemon status"},
 		"whoami, another refusal":     {loginDesk{asked: rpc.Errorf(rpc.FailedPrecondition, "this daemon only reads")}, []string{"whoami"}, "whoami", 1, "herdsman cloud whoami: this daemon only reads\n"},
 		"an empty client file":        {loginDesk{}, append(slices.Clone(login), "--client-file", ""), "", 2, "--client-file needs a path"},
 		"an empty client file, =":     {loginDesk{}, append(slices.Clone(login), "--client-file="), "", 2, "--client-file needs a path"},
@@ -146,32 +150,59 @@ func TestCloudLoginStartsTheDaemonOnlyWhenNoneIsThere(t *testing.T) {
 	}
 }
 
-// A daemon that is not running can be stopped or not installed, and nothing here knows which.
-// Only whoever wants to sign in is sent to the sign-in. It starts the daemon of the usual
-// folder alone, and the service commands refuse the folder of HERDSMAN_STATE_DIR.
+// The folder and the service file decide what starts a daemon that is not running. Only whoever
+// wants to sign in is sent to the sign-in, which starts the daemon of the usual folder alone.
 func TestTheCloudCommandsSayHowToGetADaemon(t *testing.T) {
-	const (
-		service = "start it with: herdsman daemon start (socket /srv/daemon.sock). If it is not installed: herdsman daemon install"
-		self    = "in another terminal, with the same environment: herdsman daemon run"
-		login   = ". If you want to sign in: herdsman cloud login --url <url>, which starts it, or installs it first\n"
-		after   = ". If you want to sign in, do that first, and then: herdsman cloud login --url <url>\n"
-	)
 	t.Setenv("HOME", t.TempDir())
 	usual := filepath.Join(os.Getenv("HOME"), ".herdsman-private")
-	for name, k := range map[string]struct{ state, private, says, never, whoami string }{
-		"the usual folder":          {"", "", service, self, login},
-		"the usual folder, by name": {"", usual + "/", service, self, login},
-		"another private home":      {"", "/srv/private", service, self, after},
-		"a folder of its own":       {"/srv/state", "", self, "herdsman daemon start", after},
-		"both are named":            {"/srv/state", usual, self, "herdsman daemon start", after},
+	inUsualFolder(t)
+	herdsman := daemonAdvice().Program()
+	const service, self = "To install and start it: ", "To start it there: "
+	login := func(program string) string {
+		return ". If you want to sign in: " + program + " cloud login --url <url>, which starts it, or installs it first\n"
+	}
+	const none = "none" // The variable is not there, which is not the same as empty.
+	after := func(folder string) string {
+		return ". If you want to sign in, do that first, and then: " + folder + " " + herdsman + " cloud login --url <url>\n"
+	}
+	for name, k := range map[string]struct{ state, private, folder, says, whoami string }{
+		"the usual folder":          {none, none, usual, service + herdsman + " daemon --private-home " + usual + " install", login(herdsman)},
+		"the usual folder, by name": {none, usual, usual, service + herdsman + " daemon --private-home " + usual + " install", login("HERDSMAN_PRIVATE_HOME=" + usual + " " + herdsman)},
+		"an empty private home":     {none, "", usual, service + herdsman + " daemon --private-home " + usual + " install", login("HERDSMAN_PRIVATE_HOME=" + usual + " " + herdsman)},
+		"an empty state folder": {"", none, usual, service + "HERDSMAN_STATE_DIR= " + herdsman + " daemon --private-home " + usual + " install",
+			login("HERDSMAN_STATE_DIR= HERDSMAN_PRIVATE_HOME=" + usual + " " + herdsman)},
+		"another private home": {none, "/srv/private", "/srv/private", self + herdsman + " daemon --private-home /srv/private run", after("HERDSMAN_PRIVATE_HOME=/srv/private")},
+		"a folder of its own":  {"/srv/state", none, "/srv/state", self + "HERDSMAN_STATE_DIR=/srv/state " + herdsman + " daemon run", after("HERDSMAN_STATE_DIR=/srv/state")},
+		"both are named":       {"/srv/state", usual, "/srv/state", self + "HERDSMAN_STATE_DIR=/srv/state " + herdsman + " daemon run", after("HERDSMAN_STATE_DIR=/srv/state")},
 	} {
-		t.Setenv("HERDSMAN_STATE_DIR", k.state)
-		t.Setenv("HERDSMAN_PRIVATE_HOME", k.private)
+		inUsualFolder(t)
+		for name, value := range map[string]string{"HERDSMAN_STATE_DIR": k.state, "HERDSMAN_PRIVATE_HOME": k.private} {
+			if value != none {
+				t.Setenv(name, value)
+			}
+		}
+		socket := filepath.Join(k.folder, "run", "daemon.sock")
 		for verb, end := range map[string]string{"whoami": k.whoami, "logout": "\n"} {
-			_, said := (&loginDesk{}).run(t.Context(), verb)
-			if !strings.Contains(said, "the daemon is not running") || !strings.HasSuffix(said, k.says+end) || strings.Contains(said, k.never) || k.state != "" && strings.Contains(said, "herdsman daemon install") {
+			_, said := (&loginDesk{asked: &rpc.NotRunningError{Socket: socket, Err: os.ErrNotExist}}).run(t.Context(), verb)
+			if !strings.Contains(said, "the daemon is not running (socket "+socket+"). ") || !strings.HasSuffix(said, k.says+end) || strings.Contains(said, "daemon start") {
 				t.Errorf("%s, %s:\n%s", name, verb, said)
 			}
+		}
+	}
+}
+
+// herdsman message tells an empty variable from none, too.
+func TestAMessageCommandNamesTheFolder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	inUsualFolder(t)
+	t.Setenv("HERDR_PANE_ID", "p2")
+	for _, named := range []bool{false, true} {
+		if named {
+			t.Setenv("HERDSMAN_STATE_DIR", "")
+		}
+		var out, errs bytes.Buffer
+		if code := runMessage([]string{"--route", "r", "enroll", "me", "orchestrator"}, nil, &out, &errs); code != 75 || strings.Contains(errs.String(), ": HERDSMAN_STATE_DIR= ") != named {
+			t.Errorf("exit %d, %v: %s", code, named, errs.String())
 		}
 	}
 }
@@ -184,10 +215,10 @@ func TestTheHintAboutAnOlderDaemonIsNoVerdict(t *testing.T) {
 		t.Fatal("the 404 names its reason")
 	}
 	for name, err := range map[string]error{"a missing procedure": rpc.Errorf(rpc.Unimplemented, "no such procedure: x"), "a bare 404": bare} {
-		for state, restart := range map[string]string{"": "herdsman daemon restart", "/srv/state": "herdsman daemon run"} {
+		for _, state := range []string{"", "/srv/state"} {
 			t.Setenv("HERDSMAN_STATE_DIR", state)
 			said := hintOlderDaemon(err).Error()
-			if !strings.HasPrefix(said, may) || !strings.Contains(said, "If it is older, ") || !strings.Contains(said, restart) || state != "" && strings.Contains(said, "daemon restart") {
+			if !strings.HasPrefix(said, may) || !strings.HasSuffix(said, " status") || strings.Contains(said, "restart") || strings.Contains(said, "install") {
 				t.Errorf("%s in %q: %s", name, state, said)
 			}
 		}
@@ -300,7 +331,7 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 		unit = filepath.Join(u.home, "Library", "LaunchAgents", "ai.herdsman.daemon.plist")
 	}
 
-	if out := login("HERDSMAN_PRIVATE_HOME=" + filepath.Join(u.home, "other")); !strings.Contains(out, "herdsman daemon run") {
+	if out := login("HERDSMAN_PRIVATE_HOME=" + filepath.Join(u.home, "other")); !strings.Contains(out, "herdsman daemon --private-home "+filepath.Join(u.home, "other")+" run") {
 		t.Errorf("a folder of one's own:\n%s", out)
 	}
 	if _, err := os.Lstat(unit); err == nil || u.pid() != 0 || asked.Load() != 0 {

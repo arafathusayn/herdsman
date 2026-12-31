@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/arafathusayn/herdsman/internal/statedir"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // A bare herdsman is only for the one that a shell finds first.
@@ -91,7 +94,13 @@ func TestEveryAdviceIsFollowed(t *testing.T) {
 			c.answersAs(older)
 			return run("status")
 		},
-		"start, nothing runs": func(_ *testing.T, _ *ensureCase, run func(...string) string) string { return run("start") },
+		"start, nothing runs": func(_ *testing.T, c *ensureCase, run func(...string) string) string {
+			if !c.s.Installed() { // systemd enables no unit that is not there.
+				c.f.fail = map[string]error{"enable": errors.New("no such unit")}
+				defer func() { c.f.fail = nil }()
+			}
+			return run("start")
+		},
 		"start, a daemon by hand": func(_ *testing.T, c *ensureCase, run func(...string) string) string {
 			c.start()
 			return run("start")
@@ -110,6 +119,17 @@ func TestEveryAdviceIsFollowed(t *testing.T) {
 			return c.ensureSays()
 		},
 		"cloud login": func(_ *testing.T, c *ensureCase, _ func(...string) string) string { return c.ensureSays() },
+		"another command, no daemon": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
+			return c.advice().Explain(&DownError{Err: &rpc.NotRunningError{Socket: SocketPath(c.ph)}})
+		},
+		"another command, an older daemon": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
+			asService(c)
+			return c.advice().Explain(ClientCheck(testVersion, Hello{DaemonVersion: older}))
+		},
+		"another command, a daemon by hand that does not answer": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
+			c.start()
+			return c.advice().Explain(&DownError{Err: context.DeadlineExceeded})
+		},
 		"a restart outside the service manager": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
 			return c.s.backToTheService(true)
 		},
@@ -121,6 +141,26 @@ func TestEveryAdviceIsFollowed(t *testing.T) {
 		},
 	}
 	files := []string{"none", "own", "own, changed", "another program", "another folder", "no folder"}
+	// The commands that each place names, in the order of files.
+	verbs := map[string][]string{
+		"start, an older daemon answers":                         {"status", "restart", "restart", "install", "start install", "status"},
+		"status, an older daemon answers":                        {"", "restart", "restart", "install", "", ""},
+		"status, an older daemon by hand":                        {"restart", "restart", "restart", "restart", "", ""},
+		"start, nothing runs":                                    {"install", "", "", "", "start install", ""},
+		"start, a daemon by hand":                                {"stop", "stop", "stop", "stop", "status", "status"},
+		"cloud login, older data":                                {"install", "start", "start", "install", "status", "status"},
+		"cloud login, data that cannot be read":                  {"install", "start", "start", "install", "status", "status"},
+		"cloud login":                                            {"", "", "start", "install", "status", "status"},
+		"another command, no daemon":                             {"run", "start", "start", "install", "status", "status"},
+		"another command, an older daemon":                       {"status", "status", "status", "status", "status", "status"},
+		"another command, a daemon by hand that does not answer": {"status", "status", "status", "status", "status", "status"},
+		"a restart outside the service manager":                  {"status", "stop start", "stop start", "stop install", "status", "status"},
+		"such a restart that failed":                             {"status", "status", "status", "status", "status", "status"},
+		"a restart of the service that failed":                   {"status", "", "status", "status", "status", "status"},
+	}
+	if len(verbs) != len(places) {
+		t.Fatal("a place without its commands")
+	}
 	for place, ask := range places {
 		t.Run(place, func(t *testing.T) {
 			onBoth(t, func(t *testing.T, first *ensureCase) {
@@ -132,7 +172,11 @@ func TestEveryAdviceIsFollowed(t *testing.T) {
 					// Each state is there with both on one of the systems.
 					plain := (i%2 == 0) == (c.s.GOOS == "linux")
 					t.Log(file, plain)
-					followAdvice(t, c, file, plain, ask)
+					want := verbs[place][i]
+					if want == "run" && plain { // Only the usual folder can have the service without a file.
+						want = "install"
+					}
+					followAdvice(t, c, file, plain, want, ask)
 					c.stop()
 				}
 			})
@@ -160,13 +204,26 @@ func TestTheAdviceForAnUnclearServiceFile(t *testing.T) {
 		} {
 			writeUnit(t, s, text)
 			t.Log(goos, name)
-			says(t, s.serviceAdvice("start"), "look at it before you change anything", "herdsman daemon status", "not", "install", "daemon start")
+			says(t, s.serviceAdvice("start").String(), "look at it before you change anything", "herdsman daemon status", "not", "install", "daemon start")
 			says(t, s.backToTheService(true), "herdsman daemon status", "not", "install", "daemon start")
 			if u := s.installedUnit(); u.program != "" && u.folder != "" {
 				t.Errorf("it is not clear, and reads %q", u)
 			}
 		}
 	}
+}
+
+// advice is that of a command which is about the folder of this test.
+func (c *ensureCase) advice() Advice {
+	return (&AdminEnv{Getenv: c.environ, Version: testVersion, Supervisor: c.s}).Advice("")
+}
+
+// environ has the folder of this test, when it is not the usual one, which needs no variable.
+func (c *ensureCase) environ(name string) string {
+	if name == statedir.PrivateHomeEnv && c.ph != filepath.Join(c.home, ".herdsman-private") {
+		return c.ph
+	}
+	return ""
 }
 
 func (c *ensureCase) ensureSays() string {
@@ -177,7 +234,7 @@ func (c *ensureCase) ensureSays() string {
 }
 
 // oldAccount is an account database that a start would convert.
-func oldAccount(t *testing.T, ph string) {
+func oldAccount(t testing.TB, ph string) {
 	t.Helper()
 	path := filepath.Join(ph, "daemon", "account.db")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -188,28 +245,32 @@ func oldAccount(t *testing.T, ph string) {
 	}
 }
 
-func followAdvice(t *testing.T, c *ensureCase, file string, plain bool, ask func(*testing.T, *ensureCase, func(...string) string) string) {
+func followAdvice(t *testing.T, c *ensureCase, file string, plain bool, verbs string, ask func(*testing.T, *ensureCase, func(...string) string) string) {
 	t.Helper()
 	put := func(name string) string {
 		path := filepath.Join(c.dir, name, "herdsman")
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n: > \"$0.ran\"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		return path
 	}
 	own, before := put("new bin"), put("old bin")
 	path := filepath.Dir(own) + ":" + filepath.Dir(before)
+	vars, bare := map[string]string{}, c.ph // The variables of the shell, and the folder of a command that names none.
 	if !plain {
 		path = filepath.Dir(before) + ":" + filepath.Dir(own)
 		folder := filepath.Join(c.dir, "a folder")
 		if err := os.Mkdir(folder, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		c.ph, c.cfg.PrivateHome, c.s.PrivateHome, c.s.Plain = folder, folder, folder, filepath.Join(c.dir, "usual")
+		c.ph, c.cfg.PrivateHome, c.s.PrivateHome, c.s.Plain = folder, folder, folder, ""
+		bare = filepath.Join(c.dir, "usual")
+		vars[statedir.PrivateHomeEnv] = bare
 	}
+	vars["PATH"] = path
 	c.s.Binary, c.s.OnPath, c.s.Wait = own, firstOnPath(path), 500*time.Millisecond
 	text, err := c.s.UnitText()
 	if err != nil {
@@ -240,22 +301,42 @@ func followAdvice(t *testing.T, c *ensureCase, file string, plain bool, ask func
 				sup.Wait = 200 * time.Millisecond // No daemon of this test answers there.
 			}
 		} else {
-			sup.PrivateHome = c.s.Plain
+			sup.PrivateHome = bare
 		}
 		var errs bytes.Buffer
 		a := &AdminEnv{Getenv: func(k string) string {
-			return map[string]string{"PATH": path, "HERDSMAN_PRIVATE_HOME": c.s.Plain}[k]
+			return vars[k]
 		}, Stdout: &bytes.Buffer{}, Stderr: &errs, Version: testVersion, Supervisor: &sup}
 		code := RunDaemon(a, args)
 		return errs.String(), code
 	}
 	said := ask(t, c, func(args ...string) string {
-		said, _ := run(own, append([]string{"--private-home", c.ph}, args...)...)
+		if !plain {
+			args = append([]string{"--private-home", c.ph}, args...)
+		}
+		said, _ := run(own, args...)
 		return said
 	})
 	had, _ := os.ReadFile(c.s.UnitPath())
 	c.s.Wait = 3 * time.Second
 	c.f.calls = nil
+	c.cfg.Version = testVersion
+	// A daemon that restart starts by hand is the one of this test.
+	c.s.Sleep = func(d time.Duration) {
+		if ran := own + ".ran"; exists(ran) {
+			_ = os.Remove(ran)
+			c.stop()
+			c.start()
+		}
+		time.Sleep(min(d, 20*time.Millisecond))
+	}
+	var named []string
+	for _, m := range advised.FindAllStringSubmatch(said, -1) {
+		named = append(named, m[4])
+	}
+	if got := strings.Join(named, " "); got != verbs {
+		t.Errorf("it names %q, want %q: %s", got, verbs, said)
+	}
 	replaces := strings.Contains(said, "It replaces the service file "+c.s.UnitPath()+", also your own changes in it")
 	// The way to another folder is a choice of its own, which says what it takes.
 	said, choice, moves := strings.Cut(said, "To have a service for this folder in its place:")
@@ -271,11 +352,8 @@ func followAdvice(t *testing.T, c *ensureCase, file string, plain bool, ask func
 		if verb == "status" || verb == "run" {
 			continue
 		}
-		if verb == "restart" && !c.f.loaded {
-			c.s.Wait = 700 * time.Millisecond // The program that it starts never answers.
-		}
 		errs, code := run(words[0], words[2:]...)
-		if (verb == "install" || verb == "start") && code != 0 && file != "another folder" {
+		if code != 0 && file != "another folder" {
 			t.Errorf("%s: exit %d, %s", m[0], code, errs)
 		}
 		if verb == "install" {
@@ -318,5 +396,104 @@ func TestAServiceFromElsewhereIsNotMissing(t *testing.T) {
 	}
 	if err := c.s.Start(); err == nil || strings.Contains(err.Error(), "install") || !strings.Contains(err.Error(), "herdsman daemon status") {
 		t.Errorf("there is one: %v", err)
+	}
+}
+
+// What systemd would run decides, also when the file or the data already stops a sign-in. A
+// start runs the program of a drop-in, and an install keeps the drop-in.
+func TestTheAdviceAsksSystemdFirst(t *testing.T) {
+	const override = "[Service]\nExecStart=\nExecStart=/bin/other\n"
+	timeout := "[Service]\nTimeoutStopSec=5\n"
+	for name, why := range map[string]func(*testing.T, *ensureCase){
+		"a file with changes": func(t *testing.T, c *ensureCase) { writeUnit(t, c.s, c.unit()+"\n") },
+		"older data":          func(t *testing.T, c *ensureCase) { oldAccount(t, c.ph) },
+		"unreadable data": func(t *testing.T, c *ensureCase) {
+			oldAccount(t, c.ph)
+			if err := os.WriteFile(filepath.Join(c.ph, "daemon", "account.db"), []byte(strings.Repeat("x", 4096)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file that changes late": func(t *testing.T, c *ensureCase) {
+			run := c.s.Run
+			c.s.Run = func(name string, args ...string) error {
+				if slices.Contains(args, "daemon-reload") {
+					writeUnit(t, c.s, c.unit()+"\n")
+				}
+				return run(name, args...)
+			}
+		},
+	} {
+		for what, k := range map[string]struct {
+			dropIn, old, new string
+			starts           bool
+		}{
+			"nothing more":        {starts: true},
+			"a timeout":           {dropIn: timeout, starts: true},
+			"another program":     {dropIn: override},
+			"another file":        {old: "FragmentPath=", new: "FragmentPath=/etc/systemd/user/" + systemdUnit + "\nWas="},
+			"a reload is missing": {old: "NeedDaemonReload=no", new: "NeedDaemonReload=yes"},
+			"no answer":           {old: "LoadState=", new: "Was="},
+		} {
+			late := name == "a file that changes late"
+			if late && k.dropIn == override {
+				continue // Such a service is refused before the reload.
+			}
+			t.Run(name+", "+what, func(t *testing.T) {
+				c := newEnsureCase(t, "linux")
+				c.stopped()
+				root := t.TempDir()
+				c.s.UnitRoots = []string{root}
+				path := ""
+				if k.dropIn != "" {
+					path = aDropIn(t, root, "service.d", k.dropIn)
+				}
+				c.systemdSays(path, false)
+				had := c.unit()
+				if ask := c.s.Query; k.old != "" {
+					c.s.Query = func(name string, args ...string) (string, error) {
+						out, err := ask(name, args...)
+						if text, _ := os.ReadFile(c.s.UnitPath()); late && string(text) == had {
+							return out, err // Both change together.
+						}
+						return strings.Replace(out, k.old, k.new, 1), err
+					}
+				}
+				why(t, c)
+				said := c.ensureSays()
+				if k.starts {
+					says(t, said, "herdsman daemon start", "not", "install", "daemon status")
+				} else {
+					says(t, said, "systemctl --user cat "+systemdUnit, "herdsman daemon status", "not", "install", "daemon start")
+				}
+			})
+		}
+	}
+}
+
+// Only a clear answer says that a program is not there.
+func TestAProgramIsGoneOnlyForSure(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "herdsman")
+	if err := os.WriteFile(file, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkTo(t, filepath.Join(dir, "missing"), filepath.Join(dir, "to nothing"))
+	linkTo(t, file, filepath.Join(dir, "to it"))
+	for path, want := range map[string]bool{file: false, filepath.Join(dir, "to it"): false,
+		filepath.Join(dir, "missing"): true, filepath.Join(dir, "to nothing"): true, filepath.Join(file, "below a file"): false} {
+		if gone(path) != want {
+			t.Errorf("%s: gone is %v", path, !want)
+		}
+	}
+	if os.Getuid() == 0 {
+		return // root looks into every folder.
+	}
+	shut := filepath.Join(dir, "shut")
+	if err := os.Mkdir(shut, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(shut, 0o700) })
+	if gone(filepath.Join(shut, "herdsman")) {
+		t.Error("nobody can look there, and it is gone")
 	}
 }

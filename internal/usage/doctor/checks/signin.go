@@ -26,15 +26,15 @@ func (c SignInCheck) Look(ctx context.Context) []doctor.Finding {
 	}
 	var out []doctor.Finding
 	for _, o := range d.GetOrgs() {
-		out = append(out, of(signIn(o, s.org(o.GetOrg()).demands()), o.GetOrg()))
+		out = append(out, of(c.signIn(o, s.org(o.GetOrg()).demands()), o.GetOrg()))
 	}
 	if len(out) == 0 {
-		out = append(out, skipped(restart, "the daemon knows no organisation of the settings"))
+		out = append(out, skipped(c.Status, "the daemon knows no organisation of the settings; restart it, so that it reads them"))
 	}
 	return out
 }
 
-func signIn(o *daemonv1.UsageOrgStatus, account string) doctor.Finding {
+func (c SignInCheck) signIn(o *daemonv1.UsageOrgStatus, account string) doctor.Finding {
 	again := logIn(o.GetOrg())
 	switch {
 	case o.GetSignIn() == "not_set_up":
@@ -46,7 +46,7 @@ func signIn(o *daemonv1.UsageOrgStatus, account string) doctor.Finding {
 	case o.GetSignIn() != "signed_in":
 		return costly(failed(again, "the sign-in has ended"), o)
 	case o.GetUnchecked():
-		return failed(restart, "the daemon could not compare the sign-in with the keychain, so nothing is recorded; open the keychain first when it is locked")
+		return failed(c.Status, "the daemon could not compare the sign-in with the keychain, so nothing is recorded; open the keychain when it is locked, and then restart the daemon")
 	}
 	return ok("somebody is signed in with an account of %s", account)
 }

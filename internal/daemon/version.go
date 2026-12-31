@@ -183,7 +183,7 @@ func compare(cv, dv Version) *APIError {
 	if compareVersions(cv, dv) < 0 {
 		return versionErr("version_mismatch", "client", fmt.Sprintf("herdsman %s is older than the daemon (%s). Update this client: install herdsman %s on PATH, then run the command again.", cv.Raw, dv.Raw, dv.Raw))
 	}
-	return versionErr("version_mismatch", "daemon", fmt.Sprintf("The herdsman daemon (%s) is older than this client (%s). Restart it to load the installed binary: herdsman daemon restart.", dv.Raw, cv.Raw))
+	return versionErr("version_mismatch", "daemon", fmt.Sprintf("The herdsman daemon (%s) is older than this client (%s).", dv.Raw, cv.Raw))
 }
 
 // Hello is the daemon's answer to a client's first call.
@@ -204,7 +204,7 @@ type Hello struct {
 func ClientCheck(clientVersion string, h Hello) *APIError {
 	dv, err := ParseVersion(h.DaemonVersion)
 	if err != nil {
-		return versionErr("version_malformed", "daemon", fmt.Sprintf("The herdsman daemon sent an invalid version (%q). Restart it: herdsman daemon restart.", clip(h.DaemonVersion, 40)))
+		return versionErr("version_malformed", "daemon", fmt.Sprintf("The herdsman daemon sent an invalid version (%q).", clip(h.DaemonVersion, 40)))
 	}
 	cv, err := ParseVersion(clientVersion)
 	if err != nil {

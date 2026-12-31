@@ -146,6 +146,19 @@ func TestUsageDoctorReadsTheSettings(t *testing.T) {
 	}
 }
 
+func TestUsageDoctorNamesTheCommandsOfItsFolder(t *testing.T) {
+	t.Setenv("HERDSMAN_STATE_DIR", "/srv/state")
+	for _, check := range systemUsageChecks() {
+		if c, ok := check.(checks.ReceiverCheck); ok {
+			if !strings.HasPrefix(c.Status, "HERDSMAN_STATE_DIR=/srv/state ") || !strings.HasSuffix(c.Status, " daemon status") || !strings.HasPrefix(c.Start, "HERDSMAN_STATE_DIR=/srv/state ") || !strings.HasSuffix(c.Start, " daemon run") || !strings.Contains(c.Note, "with the same environment") {
+				t.Errorf("%q, %q, %q", c.Status, c.Start, c.Note)
+			}
+			return
+		}
+	}
+	t.Error("no receiver")
+}
+
 func TestUsageDoctorKnowsWhyTheDaemonDoesNotAnswer(t *testing.T) {
 	ask := func(d *usageDaemon, installed bool) error {
 		_, err := askUsageStatus(t.Context(), func() (daemonv1.UsageService, func(), error) { return d, func() {}, nil }, func() bool {

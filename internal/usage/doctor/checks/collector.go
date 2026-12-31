@@ -45,15 +45,15 @@ func (c CollectorCheck) Look(ctx context.Context) []doctor.Finding {
 		case f.State != doctor.OK:
 			return f
 		case unknown != nil:
-			return skipped(unknown[0].Next, "it answers, but only the daemon knows whether it takes your reports, and there is no answer from the daemon about these settings")
+			return skipped(unknown[0].Next, "it answers, but whether it takes your reports is not known: %s", unknown[0].Detail)
 		}
-		return taken(s, a, d)
+		return c.taken(s, a, d)
 	})
 }
 
 // taken says what became of the person's own reports at an address that answers. An
 // address answers the empty request alike whether it would take them or not.
-func taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor.Finding {
+func (c CollectorCheck) taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor.Finding {
 	o, at := a.signIn(d), a.status(d)
 	last := time.Unix(at.GetLastSuccess(), 0).Local().Format("2006-01-02 15:04")
 	switch before := at.GetLastSuccess() != 0; {
@@ -64,7 +64,7 @@ func taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor
 	case o.GetSignIn() == "ended":
 		return costly(failed(logIn(a.org), "it answers, but the sign-in has ended, so it gets no reports"), o)
 	case o.GetUnchecked():
-		return skipped(restart, "it answers, but it gets no reports before the daemon has compared the sign-in with the keychain")
+		return skipped(c.Status, "it answers, but it gets no reports before the daemon has compared the sign-in with the keychain; restart the daemon for that")
 	case at.GetFix() == "sign_in": // The sign-in is still good, so the next try can go well.
 		return costly(failed(status(a.org), "it answers, but the last try found no sign-in. "+doctor.TriesAgain+"; look at the command after that. If there still is none then, sign in again"), o)
 	case at.GetFix() == "access":

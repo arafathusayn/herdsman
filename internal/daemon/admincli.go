@@ -29,7 +29,10 @@ import (
 
 // AdminEnv is one run of `herdsman daemon ...`.
 type AdminEnv struct {
-	Getenv     func(string) string
+	Getenv func(string) string
+	// LookupEnv tells an empty variable from one that is not there, for the
+	// advice (nil: by Getenv, to which they are the same).
+	LookupEnv  func(string) (string, bool)
 	Stdin      io.Reader
 	Stdout     io.Writer
 	Stderr     io.Writer
@@ -54,6 +57,10 @@ type AdminEnv struct {
 	// Watch starts the watchdog of `daemon run` (nil: none). stop asks the
 	// daemon to end. A code that is not 0 is a setting that is wrong.
 	Watch func(privateHome string, stderr io.Writer, stop func()) (w Watch, code int)
+	// advice goes with a failure; status has none, because it judges the daemon itself.
+	advice Advice
+	// statusLimit is for all that status asks the daemon; 0 is ten seconds.
+	statusLimit time.Duration
 }
 
 // Watch is a watchdog that runs beside the daemon.
@@ -102,6 +109,14 @@ func (a *AdminEnv) env(k string) string {
 	return a.Getenv(k)
 }
 
+func (a *AdminEnv) hasEnv(k string) bool {
+	if a.LookupEnv == nil {
+		return a.env(k) != ""
+	}
+	_, there := a.LookupEnv(k)
+	return there
+}
+
 func (a *AdminEnv) out(v any, text string) {
 	if a.JSON {
 		b, _ := encode(v)
@@ -113,6 +128,7 @@ func (a *AdminEnv) out(v any, text string) {
 
 func (a *AdminEnv) fail(err error) int {
 	if e, ok := AsAPIError(err); ok {
+		e = a.advice.explained(e)
 		if a.JSON {
 			b, _ := encode(errorBody{Error: e})
 			fmt.Fprintln(a.Stdout, string(b))
@@ -133,11 +149,12 @@ func (a *AdminEnv) fail(err error) int {
 	if IsDown(err) {
 		code, exit = "daemon_down", 75
 	}
+	text := a.advice.Explain(err)
 	if a.JSON {
-		b, _ := encode(errorBody{Error: &APIError{Code: code, Message: err.Error()}})
+		b, _ := encode(errorBody{Error: &APIError{Code: code, Message: text}})
 		fmt.Fprintln(a.Stdout, string(b))
 	}
-	fmt.Fprintf(a.Stderr, "herdsman daemon: %v\n", err)
+	fmt.Fprintf(a.Stderr, "herdsman daemon: %s\n", text)
 	return exit
 }
 
@@ -146,13 +163,15 @@ func (a *AdminEnv) usage(msg string) int {
 	return 2
 }
 
-func (a *AdminEnv) supervisor(home, privateHome string) *Supervisor {
+// supervisor is for the folder privateHome. option is --private-home, or "".
+func (a *AdminEnv) supervisor(home, privateHome, option string) *Supervisor {
 	s := a.Supervisor
 	if s == nil {
 		s = &Supervisor{Home: home, PrivateHome: privateHome, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
 	}
-	if plain, err := statedir.Resolve("", a.env); err == nil {
-		s.Plain = plain.Root
+	s.Plain, s.State, s.StateSet = "", a.env(statedir.Env), a.hasEnv(statedir.Env)
+	if option == "" && !s.StateSet && !a.hasEnv(statedir.PrivateHomeEnv) {
+		s.Plain = filepath.Join(s.Home, ".herdsman-private")
 	}
 	if path := a.env("PATH"); path != "" || a.Supervisor == nil {
 		s.OnPath = firstOnPath(path)
@@ -202,11 +221,14 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	sup := a.supervisor(home, ph)
+	sup := a.supervisor(home, ph, option)
 	c := NewClient(SocketPath(ph), a.Version)
 	defer c.Close()
 	ctx := context.Background()
 	cmd, rest := rest[0], rest[1:]
+	if cmd != "status" {
+		a.advice = a.Advice(option)
+	}
 	switch cmd {
 	case "install", "uninstall", "start", "stop", "restart", "status":
 		// The lifecycle commands take no arguments: an unexpected one is
@@ -220,7 +242,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		// The supervisor's unit is the account's only one; a daemon on an
 		// overridden state directory must never replace it.
 		if dir.Overridden {
-			return a.usage(cmd + " manages the account's supervised daemon; unset " + statedir.Env + " or run this one with `daemon run`")
+			return a.usage(cmd + " manages the account's supervised daemon; unset " + statedir.Env + " for that one. " + sup.byHand(ph, "", "To run the daemon of this folder in the foreground").String())
 		}
 	}
 	lockHome := dir.LockHome(sup.Home)
@@ -300,24 +322,29 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		}
 		return 0
 	case "status":
+		limit := cmp.Or(a.statusLimit, 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		var detail StatusDetail
 		h, err := c.Health(ctx)
+		if err == nil {
+			detail, err = c.DaemonStatus(ctx)
+		}
 		if err != nil {
-			if IsDown(err) {
+			if _, missing := notRunning(err); missing {
 				a.out(map[string]any{"status": "down"}, "daemon down")
 				return 1
 			}
 			if e, ok := AsAPIError(err); ok && e.Update == "daemon" {
-				l, _ := ReadAccountLock(lockHome)
-				e.Message = sup.olderDaemon(e, l, dir.Overridden)
+				e.Message = sup.olderDaemon(e, dir.Overridden)
 				return a.fail(e)
+			}
+			if IsDown(err) && ctx.Err() != nil {
+				err = &DownError{Err: fmt.Errorf("it took longer than %s. It can be busy, so try again later", limit)}
 			}
 			return a.fail(err)
 		}
-		l, _ := ReadAccountLock(lockHome)
-		detail, err := c.DaemonStatus(ctx)
-		if err != nil {
-			return a.fail(err)
-		}
+		l := sup.answering(c.daemonVersion())
 		if a.JSON {
 			a.out(map[string]any{"status": h.Status, "routes": h.Routes, "herdr": h.Herdr, "daemon": l,
 				"state_dir": detail.StateDir, "supervisor_file": sup.UnitPath(), "inspect": detail.Inspect,
@@ -326,7 +353,14 @@ func RunDaemon(a *AdminEnv, args []string) int {
 			if detail.Inspect {
 				fmt.Fprintln(a.Stdout, "inspect mode: reads only, no effects")
 			}
-			fmt.Fprintf(a.Stdout, "daemon %s version %s pid %d socket %s\n", h.Status, l.Version, l.PID, l.Socket)
+			known := "daemon " + h.Status
+			if l.Version != "" {
+				known += " version " + l.Version
+			}
+			if l.PID != 0 {
+				known += fmt.Sprintf(" pid %d", l.PID)
+			}
+			fmt.Fprintln(a.Stdout, known+" socket "+l.Socket)
 			for _, r := range h.Routes {
 				fmt.Fprintf(a.Stdout, "route %s %s %s\n", r.Route, r.Status, strings.Join(r.Flags, ","))
 			}
