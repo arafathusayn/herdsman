@@ -118,18 +118,16 @@ func TestExportLeavesTheSettingsOfARunningTool(t *testing.T) {
 	}
 }
 
-// The sessions that run belong to this computer and to its tools.
+// The sessions that a stop left belong to this computer and to its tools.
 func TestExportLeavesTheUsageSessions(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	run := filepath.Join(r.state, "run")
 	if err := os.MkdirAll(run, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	file, err := localfile.Open(filepath.Join(run, "usage.db"), "test")
-	if err != nil {
+	if err := localfile.Write(filepath.Join(run, "usage.db"), "test", localfile.Snapshot{}, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
 	dest := filepath.Join(t.TempDir(), "export")
 	if _, err := r.rec.Export(context.Background(), dest); err != nil {
 		t.Fatal(err)

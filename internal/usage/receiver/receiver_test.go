@@ -75,6 +75,7 @@ func TestRequests(t *testing.T) {
 		{"malformed", "POST", "/line", "{}", nil, &usage.BadMessageError{Err: errors.New("no")}, 400, "line 2"},
 		{"it ended", "POST", "/line", "{}", nil, usage.ErrUnknown, 404, "line 2"},
 		{"no store", "POST", "/line", "{}", nil, errors.New("disk"), 503, "line 2"},
+		{"not known yet", "POST", "/line", "{}", nil, usage.ErrWaiting, 503, "line 2"},
 		{"a fault", "POST", "/line", "{}", nil, errors.New("panic"), 500, "line 2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

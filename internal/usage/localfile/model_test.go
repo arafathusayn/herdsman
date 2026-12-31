@@ -114,7 +114,7 @@ func (m *model) sync() {
 	m.with = m.tracker
 	for _, s := range m.sessions {
 		s.percent = 0
-		if s.known = false; m.ram {
+		if s.known = false; !m.clean {
 			m.over(s)
 			*s = modelled{service: s.service}
 		}
@@ -437,18 +437,18 @@ func (m *model) done(err error) error {
 }
 
 func (m *model) start() {
-	// What could not be written dies with the daemon, and it says so until then.
-	held := m.ram || m.tracker != nil && m.tracker.Held()
-	if held {
+	// A stop is clean, or nothing is left. The daemon itself says so then.
+	m.killed = m.chance(40)
+	m.stop()
+	if !m.clean {
 		m.forgive()
 		clear(m.labelled)
 		clear(m.unsure)
 	}
-	m.note("a start, held: %v", held)
+	m.note("a start after a clean stop: %v", m.clean)
 	m.failing()
 	m.pass(time.Second)
-	m.openFile()
-	m.hurry(m.file.db)
+	m.rig.start()
 	// A daemon that starts knows only the last settings. What an earlier one could not apply
 	// before them is a known gap.
 	if m.applied < len(m.history) {
@@ -493,9 +493,6 @@ func (m *model) step() {
 		m.start()
 	}
 	steps := []string{"binding", "deliver", "queue", "insert", "save", "clear", "end"}
-	if m.ram {
-		steps = steps[:4]
-	}
 	switch n := m.random.IntN(100); {
 	case n < 42:
 		m.message()
@@ -654,7 +651,7 @@ func lives() (first, seeds uint64) {
 	return first, seeds
 }
 
-// Each seed is one life of a daemon, with the file and without it in turns.
+// Each seed is one life of a daemon, with clean stops and with kills.
 func TestWhateverHappensNothingIsWrongWithoutASign(t *testing.T) {
 	first, seeds := lives()
 	for seed := first; seed < first+seeds; seed++ {
@@ -672,7 +669,7 @@ func TestWhateverHappensNothingIsWrongWithoutASign(t *testing.T) {
 			}
 			_, err := r.account.Exec("DELETE FROM usage_outbox")
 			r.must(err)
-			m.before, m.history, m.applied, r.ram, r.see = r.rules, []usage.Rules{r.rules}, 1, seed%2 == 1, m.came
+			m.before, m.history, m.applied, r.see = r.rules, []usage.Rules{r.rules}, 1, m.came
 			m.hurry(r.account)
 			m.start()
 			defer func() {

@@ -73,7 +73,7 @@ func (r *rig) free() {
 // Two conversations read the same limit, one of them for one address more. What is taken
 // back of it goes at both, and the other one stays.
 func TestADoubtReachesEachAddress(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.must(r.reads("y", 64))
 		r.rules.Endpoints = []string{address, later}
 		r.must(r.apply())
@@ -94,7 +94,7 @@ func TestADoubtReachesEachAddress(t *testing.T) {
 func TestADoubtLeavesAnotherSession(t *testing.T) {
 	for doubt, want := range map[string]string{"the older": "00:00 ", "the newer": "23:00 "} {
 		t.Run(doubt, func(t *testing.T) {
-			everyMemory(t, "claude", func(t *testing.T, r *rig) {
+			everyStart(t, "claude", func(t *testing.T, r *rig) {
 				r.fail["deliver"] = errFull
 				older := r.session
 				at := r.named("x")
@@ -133,7 +133,7 @@ func TestASessionPicksNoHour(t *testing.T) {
 	} {
 		for _, together := range []bool{false, true} {
 			t.Run(fmt.Sprint(name, ", named together: ", together), func(t *testing.T) {
-				everyMemory(t, "claude", func(t *testing.T, r *rig) {
+				everyStart(t, "claude", func(t *testing.T, r *rig) {
 					r.rules.Endpoints = []string{address, later}
 					r.must(r.apply())
 					secret, err := r.tracker.Reserve("claude")
@@ -179,7 +179,7 @@ func TestASessionPicksNoHour(t *testing.T) {
 
 // A number that came before says nothing new, also when another account is in use by now.
 func TestARepeatIsNoDoubt(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.pass(time.Second)
 		first := r.now
 		r.must(r.names("x", "another", first))
@@ -198,7 +198,7 @@ func TestARepeatIsNoDoubt(t *testing.T) {
 
 // A running total that went back is not remembered, so the same one again shows nothing.
 func TestARepeatedTotalThatWentBackIsNoDoubt(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		start := r.now
 		total := func(account string, count int64, end time.Time) error {
 			raw := usagetest.Claude(usagetest.Point{Session: "x", Account: account, Kind: "input", Count: count, Start: start, End: end})
@@ -247,7 +247,7 @@ func cumulative(points ...usagetest.Point) []byte {
 func TestATotalThatGoesBackShowsItsAccount(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		t.Run(fmt.Sprint("late: ", late), func(t *testing.T) {
-			everyMemory(t, "claude", func(t *testing.T, r *rig) {
+			everyStart(t, "claude", func(t *testing.T, r *rig) {
 				r.must(r.box.Withdraw("claude"))
 				total := goneBack(r)
 				r.must(r.reads("x", 64))
@@ -278,7 +278,7 @@ func TestARequestOfTwoAccountsThatComesLate(t *testing.T) {
 	for _, count := range []int64{5, 10} {
 		for _, first := range []string{"another", "the-company"} {
 			t.Run(fmt.Sprint(count, ", first ", first), func(t *testing.T) {
-				everyMemory(t, "claude", func(t *testing.T, r *rig) {
+				everyStart(t, "claude", func(t *testing.T, r *rig) {
 					r.must(r.box.Withdraw("claude"))
 					start := r.now
 					total := func(account, kind string, count int64, seconds int) usagetest.Point {
@@ -310,10 +310,7 @@ func TestARequestOfTwoAccountsThatComesLate(t *testing.T) {
 func TestATotalThatWentBackComesAgain(t *testing.T) {
 	for _, start := range []bool{false, true} {
 		t.Run(fmt.Sprint("a start: ", start), func(t *testing.T) {
-			everyMemory(t, "claude", func(t *testing.T, r *rig) {
-				if start && r.ram {
-					return
-				}
+			everyStart(t, "claude", func(t *testing.T, r *rig) {
 				total := goneBack(r)
 				r.pass(time.Second)
 				back := r.now
@@ -357,7 +354,7 @@ func TestATotalThatGoesBackAfterAPause(t *testing.T) {
 // A number of a clock that is ahead came before the reading. The same one again is no
 // number from after it.
 func TestARepeatNamesNoAccount(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.pass(time.Second)
 		ahead := r.now.Add(3 * time.Second)
 		r.must(r.names("x", "the-company", ahead))
@@ -374,10 +371,7 @@ func TestARepeatNamesNoAccount(t *testing.T) {
 // reaches a limit of the one before it.
 func TestADoubtAfterAnAccountCameBack(t *testing.T) {
 	for _, start := range []bool{false, true} {
-		everyMemory(t, "claude", func(t *testing.T, r *rig) {
-			if start && r.ram {
-				return
-			}
+		everyStart(t, "claude", func(t *testing.T, r *rig) {
 			r.pass(time.Second)
 			r.must(r.names("x", "another", r.now))
 			r.pass(time.Second)
@@ -437,14 +431,11 @@ func TestAReadingThatGaveItsPlaceAway(t *testing.T) {
 			lost    bool
 		}{"the same report": {time.Minute, false}, "another hour": {time.Hour, true}} {
 			t.Run(name+", "+how, func(t *testing.T) {
-				everyMemory(t, "claude", func(t *testing.T, r *rig) {
-					if how == "a start between" && r.ram {
-						return
-					}
+				everyStart(t, "claude", func(t *testing.T, r *rig) {
 					r.fail[step] = errFull
 					r.named("x")
 					r.pass(c.between)
-					if how == "a start between" { // Only the file has the first one then.
+					if how == "a start between" { // Only the memory has the first one then.
 						r.open()
 						r.must(r.tracker.Resume(r.session))
 					}
@@ -466,7 +457,7 @@ func TestAReadingThatGaveItsPlaceAway(t *testing.T) {
 // The memory keeps the first number that named an account, and a session can hand the same
 // report over with a later one.
 func TestAClearOfTheSameReportWithALaterNumber(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		report := func(by int64) usage.Handover {
 			return usage.Handover{Service: "claude", Events: []usage.Event{{ID: "one", Name: usage.EventLimit, Time: r.now, To: []string{address}, Origin: usage.Origin{Session: r.session, Conversation: "x", By: by}}}}
 		}
@@ -481,7 +472,7 @@ func TestAClearOfTheSameReportWithALaterNumber(t *testing.T) {
 
 // A doubt of before the confirmation is over with it: nothing was stored then.
 func TestADoubtBeforeTheConfirmation(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		secret, err := r.tracker.Reserve("claude")
 		r.must(err)
 		r.session = usage.KeyOf(secret)
@@ -501,7 +492,7 @@ func TestADoubtBeforeTheConfirmation(t *testing.T) {
 
 // A start that did not count takes only its own activity back.
 func TestAFailedStartLeavesAnotherOne(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.fail["clear"] = errFull
 		r.begin() // It is reported, and the memory still has it.
 		clear(r.fail)

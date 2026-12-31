@@ -14,6 +14,7 @@ import (
 // knows of no other one, and a new organisation is one more tracker. The zero
 // value is ready to use.
 type Group struct {
+	resumes sync.Mutex // one at a time, or the second would take the first for an end; before work
 	// work is held for reading while a message is on its way, so that every
 	// tracker reads it under the rules of the same moment.
 	work sync.RWMutex
@@ -24,6 +25,9 @@ type Group struct {
 
 	flushing sync.Mutex // one Flush at a time
 	last     string     // the organisation that it looked at last
+	// awaited are the trackers that messages wait for: nobody knows yet whether their
+	// sessions go on.
+	awaited map[*Tracker]bool
 
 	Clock func() time.Time // as that of a Tracker
 }
@@ -32,6 +36,130 @@ type Group struct {
 type joint struct {
 	begun   bool
 	members map[*Tracker]SessionKey // the session of each tracker
+	// waiting are those that an earlier daemon had, and that no Resume was for.
+	waiting map[*Tracker]SessionKey
+}
+
+// Link has the session of each organisation for one of a tool.
+type Link map[string]SessionKey
+
+// Take adds the sessions of an earlier daemon, by the SessionKey of their secret, to trackers
+// that are there. Each waits for its Resume, and its messages with it.
+func (g *Group) Take(links map[SessionKey]Link) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.sessions == nil {
+		g.sessions = map[SessionKey]*joint{}
+	}
+	g.awaited = map[*Tracker]bool{}
+	for id, link := range links {
+		s := &joint{begun: true, members: map[*Tracker]SessionKey{}, waiting: map[*Tracker]SessionKey{}}
+		for org, own := range link {
+			if t := g.trackers[org]; t != nil {
+				s.waiting[t], g.awaited[t] = own, true
+			}
+		}
+		if len(s.waiting) > 0 {
+			g.sessions[id] = s
+		}
+	}
+}
+
+// Proceed lets the messages of the sessions through without these organisations, which can
+// still come in later. Nobody has to wait for good for one that nobody can check.
+func (g *Group) Proceed(orgs ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, org := range orgs {
+		delete(g.awaited, g.trackers[org])
+	}
+}
+
+// Resume takes a session of an earlier daemon up at an organisation, whose tool still runs. One
+// that cannot go on there is over there. After any other error it waits for another Resume.
+// One that was taken up already just goes on.
+func (g *Group) Resume(id SessionKey, org string) error {
+	g.resumes.Lock()
+	defer g.resumes.Unlock()
+	g.work.RLock()
+	defer g.work.RUnlock()
+	g.mu.Lock()
+	t := g.trackers[org]
+	s := g.sessions[id]
+	own, waits, goesOn := SessionKey{}, false, false
+	if s != nil {
+		own, waits = s.waiting[t]
+		_, goesOn = s.members[t]
+	}
+	g.mu.Unlock()
+	if goesOn {
+		return nil
+	}
+	if !waits {
+		return ErrUnknown
+	}
+	err := t.Resume(own)
+	over := errors.Is(err, ErrOff) || errors.Is(err, ErrUnknown)
+	if err != nil && !over {
+		return err
+	}
+	g.mu.Lock()
+	_, waits = s.waiting[t]
+	ended := !waits || g.sessions[id] != s // by somebody else meanwhile
+	if !ended && !over {
+		s.members[t] = own
+	}
+	delete(s.waiting, t)
+	if s.empty() && !ended {
+		delete(g.sessions, id)
+	}
+	g.mu.Unlock()
+	if ended {
+		t.End(own)
+		return ErrUnknown
+	}
+	return err
+}
+
+// Leave closes every tracker, and gives what the next daemon needs. After an error it is
+// not to be used: something of it is missing.
+func (g *Group) Leave() (parts map[string]Part, links map[SessionKey]Link, err error) {
+	g.work.Lock()
+	defer g.work.Unlock()
+	parts, links = map[string]Part{}, map[SessionKey]Link{}
+	stays := map[*Tracker]map[SessionKey]bool{}
+	names := map[*Tracker]string{}
+	for org, t := range g.all() {
+		p, failed := t.Leave()
+		err = errors.Join(err, failed)
+		parts[org], names[t], stays[t] = p, org, map[SessionKey]bool{}
+		for _, s := range p.States {
+			stays[t][s.Key] = true
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id, s := range g.sessions {
+		link := Link{}
+		for t, own := range s.all() {
+			if stays[t][own] {
+				link[names[t]] = own
+			}
+		}
+		if len(link) > 0 {
+			links[id] = link
+		}
+	}
+	return parts, links, err
+}
+
+func (s *joint) empty() bool { return len(s.members)+len(s.waiting) == 0 }
+
+// all returns the session of each tracker, also of those that it waits for.
+func (s *joint) all() map[*Tracker]SessionKey {
+	all := maps.Clone(s.members)
+	maps.Copy(all, s.waiting)
+	return all
 }
 
 // Put adds the tracker of an organisation, which gets the sessions that are
@@ -95,10 +223,13 @@ func (g *Group) leave(t *Tracker) {
 	ended := map[*Tracker][]SessionKey{}
 	g.mu.Lock()
 	for id, s := range g.sessions {
-		if _, there := s.members[t]; !there {
+		_, member := s.members[t]
+		_, waits := s.waiting[t]
+		if !member && !waits {
 			continue
 		}
-		if delete(s.members, t); len(s.members) == 0 || !s.begun {
+		delete(s.waiting, t)
+		if delete(s.members, t); s.empty() || !s.begun {
 			delete(g.sessions, id)
 			for other, own := range s.members {
 				ended[other] = append(ended[other], own)
@@ -277,14 +408,35 @@ func (g *Group) members(id SessionKey) map[*Tracker]SessionKey {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if s := g.sessions[id]; s != nil {
-		return maps.Clone(s.members)
+		return s.all()
 	}
 	return nil
 }
 
+// ready returns the trackers that take the messages of a session, and false while one that
+// it waits for can still be another one.
+func (g *Group) ready(id SessionKey) (members map[*Tracker]SessionKey, all bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.sessions[id]
+	if s == nil {
+		return nil, true
+	}
+	for t := range s.waiting {
+		if g.awaited[t] || len(s.members) == 0 {
+			return nil, false
+		}
+	}
+	return maps.Clone(s.members), true
+}
+
 // Known says whether there is such a session.
 func (g *Group) Known(id SessionKey) bool {
-	for t, own := range g.members(id) {
+	members, all := g.ready(id)
+	if !all {
+		return true
+	}
+	for t, own := range members {
 		if t.Known(own) {
 			return true
 		}
@@ -311,14 +463,18 @@ func (g *Group) Metrics(id SessionKey, raw []byte) error {
 }
 
 // each gives a message to every organisation of a session. A failure of one keeps
-// it from no other. A tool that sends the message again is counted once: each
+// it from no other, and none gets it while the session waits for one. A tool that sends the message again is counted once: each
 // tracker knows what it had.
 func (g *Group) each(id SessionKey, take func(t *Tracker, own SessionKey) error) error {
 	g.work.RLock()
 	defer g.work.RUnlock()
+	members, all := g.ready(id)
+	if !all {
+		return ErrWaiting
+	}
 	known := false
 	var failed []error
-	for t, own := range g.members(id) {
+	for t, own := range members {
 		err := take(t, own)
 		if errors.Is(err, ErrUnknown) {
 			continue

@@ -2,6 +2,7 @@ package localfile
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -137,10 +138,6 @@ func TestASlowLookAtTheSignInHidesNoOldWork(t *testing.T) {
 // since the last look.
 func TestTheFirstTotalAfterAStartIsOfNoCertainDay(t *testing.T) {
 	r := newRig(t, "codex")
-	r.dieAfter = "binding"
-	if r.total(100) == nil {
-		t.Fatal("no error")
-	}
 	r.must(r.restart())
 	r.pass(2 * time.Hour)
 	r.must(r.total(130))
@@ -188,7 +185,7 @@ func TestNoSessionIsRestoredAfterItsEnd(t *testing.T) {
 		if err := r.tracker.Resume(r.session); !errors.Is(err, usage.ErrUnknown) || r.tracker.Known(r.session) {
 			t.Errorf("%v, known: %v", err, r.tracker.Known(r.session))
 		}
-		if _, found, err := r.file.Of(org).Load(r.session); found || err != nil {
+		if _, found, err := r.memory.Load(r.session); found || err != nil {
 			t.Errorf("stored: %v, %v", found, err)
 		}
 	}
@@ -257,4 +254,51 @@ func TestAnEndTriesNoOtherSession(t *testing.T) {
 	r.want("after another end", total{0, true})
 	r.tracker.Flush()
 	r.want("after a while", total{100, true})
+}
+
+// What a person decides between a stop and the next start holds for what the stop left, also
+// for a report that waited.
+func TestADecisionBetweenAStopAndTheNextStart(t *testing.T) {
+	for name, c := range map[string]struct {
+		between func(*rig)
+		first   total // what is reported right after the start
+		resumed error
+		then    total // after a total of 130 and one of 150
+	}{
+		"nothing":     {func(*rig) {}, total{100, false}, nil, total{150, false}},
+		"no more yes": {func(r *rig) { r.must(r.box.Withdraw("codex")) }, total{0, true}, nil, total{0, true}},
+		"another yes": {func(r *rig) { r.another("codex") }, total{0, true}, nil, total{20, false}},
+		"a sign-out":  {(*rig).signOut, total{0, true}, usage.ErrUnknown, total{0, true}},
+		"a sign-in":   {func(r *rig) { r.signIn(); r.agree("codex") }, total{0, true}, usage.ErrUnknown, total{0, true}},
+	} {
+		for _, waits := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, it waits: %v", name, waits), func(t *testing.T) {
+				r := newRig(t, "codex")
+				if waits {
+					r.fail["deliver"] = errFull
+				}
+				if err := r.total(100); (err != nil) != waits {
+					t.Fatal(err)
+				}
+				r.stop()
+				clear(r.fail)
+				if len(r.left.States) != 1 || (len(r.left.Waiting) == 1) != waits {
+					t.Fatalf("the stop left %+v", r.left)
+				}
+				c.between(r)
+				if err := r.restart(); !errors.Is(err, c.resumed) {
+					t.Fatalf("the session: %v", err)
+				}
+				r.want("after the start", c.first)
+				r.waits("after the start", 0)
+				for _, count := range []int64{130, 150} {
+					r.pass(time.Minute)
+					if err := r.total(count); (err == nil) != (c.resumed == nil) {
+						t.Errorf("%d: %v", count, err)
+					}
+				}
+				r.want("at the end", c.then)
+			})
+		}
+	}
 }

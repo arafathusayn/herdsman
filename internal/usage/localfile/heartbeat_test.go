@@ -39,7 +39,7 @@ func TestANewReportAfterTheFileWasEmpty(t *testing.T) {
 // The memory has the report of a session that still has it too. It goes out twice, and
 // counts once.
 func TestAStoredReportBeforeItsSession(t *testing.T) {
-	everyMemory(t, "codex", func(t *testing.T, r *rig) {
+	everyStart(t, "codex", func(t *testing.T, r *rig) {
 		r.must(r.total(5))
 		r.fail["deliver"] = errFull
 		if r.total(8) == nil {
@@ -70,7 +70,7 @@ func TestAStoredReportBeforeItsSession(t *testing.T) {
 
 // A doubt comes between two heartbeats, and the memory cannot follow it at once.
 func TestADoubtBetweenTwoTurns(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.fail["deliver"] = errFull
 		r.named("y")
 		_ = r.reads("x", 71)

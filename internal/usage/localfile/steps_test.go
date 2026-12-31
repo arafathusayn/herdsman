@@ -105,7 +105,20 @@ func (r *rig) foundLoss() bool {
 	r.t.Helper()
 	since, err := r.memory.Lost()
 	r.must(err)
-	_, err = r.file.db.Exec("DELETE FROM lost")
+	if since.IsZero() {
+		return false
+	}
+	// The next loss has to be seen too.
+	var all usage.Part
+	ids, err := r.memory.Sessions()
 	r.must(err)
-	return !since.IsZero()
+	for _, id := range ids {
+		state, _, err := r.memory.Load(id)
+		r.must(err)
+		all.States = append(all.States, state)
+	}
+	all.Waiting, _, err = r.memory.Pending(0, usage.MaxWaiting)
+	r.must(err)
+	r.memory.Memory = usage.Left(all)
+	return true
 }

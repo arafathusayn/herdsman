@@ -3,7 +3,6 @@ package localfile
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,34 +61,7 @@ func (r *rig) starts(from, to int) {
 	by, err := r.box.Binding(r.rules, "codex")
 	r.must(err)
 	for n := from; n < to; n++ {
-		r.must(keep(r.file.Of(org), nil, usage.Handover{Service: "codex", Binding: by, Events: []usage.Event{{ID: fmt.Sprint(n), Name: usage.EventActive, To: r.rules.Endpoints}}}))
-	}
-}
-
-// The reports that were written longest ago go first, and the file remembers that.
-func TestTooManyPendingReports(t *testing.T) {
-	r := newRig(t, "codex")
-	r.file.rows = 3
-	r.starts(0, 3)
-	if since, err := r.file.Of(org).Lost(); !since.IsZero() || err != nil {
-		t.Errorf("lost since %v, %v", since, err)
-	}
-	r.starts(0, 1) // It is written again.
-	r.starts(3, 5)
-	held, _, err := r.file.Of(org).Pending(0, 10)
-	r.must(err)
-	var ids []string
-	for _, h := range held {
-		ids = append(ids, h.Events[0].ID)
-	}
-	if !slices.Equal(ids, []string{"0", "3", "4"}) {
-		t.Errorf("%v wait", ids)
-	}
-	if since, err := r.file.Of(org).Lost(); time.Since(since) > time.Hour || err != nil {
-		t.Errorf("lost since %v, %v", since, err)
-	}
-	if since, err := r.file.Of("other").Lost(); !since.IsZero() || err != nil {
-		t.Errorf("another organisation: %v, %v", since, err)
+		r.must(keep(r.memory, nil, usage.Handover{Service: "codex", Binding: by, Events: []usage.Event{{ID: fmt.Sprint(n), Name: usage.EventActive, To: r.rules.Endpoints}}}))
 	}
 }
 
@@ -112,7 +84,7 @@ func TestADrainLetsOthersIn(t *testing.T) {
 	r.starts(0, 35)
 	seen := make(chan int64, 1)
 	slow := &slowOutbox{Outbox: r.box}
-	tracker := usage.New(slow, r.file.Of(org), tools.All(), r.rules, func() time.Time { return r.now })
+	tracker := usage.New(slow, r.memory, tools.All(), r.rules, func() time.Time { return r.now })
 	slow.first = func() {
 		go func() { tracker.Reports("codex"); seen <- slow.n.Load() }()
 		time.Sleep(50 * time.Millisecond) // It waits by then.
@@ -154,7 +126,7 @@ func TestAFlushSharesItsTime(t *testing.T) {
 	r := newRig(t, "codex")
 	r.starts(0, 60)
 	ticks := &ticking{Outbox: r.box}
-	r.tracker = usage.New(ticks, r.file.Of(org), tools.All(), r.rules, func() time.Time { return r.now })
+	r.tracker = usage.New(ticks, r.memory, tools.All(), r.rules, func() time.Time { return r.now })
 	var group usage.Group
 	group.Clock = func() time.Time { return ticks.now }
 	group.Put(org, r.tracker)
@@ -179,7 +151,7 @@ func TestAFlushSharesItsTime(t *testing.T) {
 
 // pendingStarts counts the reports of starts that wait.
 func pendingStarts(r *rig) (n int) {
-	rows, _, err := r.file.Of(org).Pending(0, 1000)
+	rows, _, err := r.memory.Pending(0, 1000)
 	r.must(err)
 	for _, h := range rows {
 		if h.Events[0].Name == usage.EventActive {
@@ -193,13 +165,13 @@ func pendingStarts(r *rig) (n int) {
 func TestAFlushEndsAlsoWhenTheOutboxIsSlow(t *testing.T) {
 	r := newRig(t, "codex")
 	r.starts(0, 60)
-	tracker := usage.New(slowly{r.box}, r.file.Of(org), tools.All(), r.rules, func() time.Time { return r.now })
+	tracker := usage.New(slowly{r.box}, r.memory, tools.All(), r.rules, func() time.Time { return r.now })
 	begun := time.Now()
 	r.must(tracker.Flush())
 	if took := time.Since(begun); took > 4*time.Second {
 		t.Errorf("it took %v", took)
 	}
-	if rows, _, err := r.file.Of(org).Pending(0, 100); err != nil || len(rows) == 0 || len(rows) == 60 {
+	if rows, _, err := r.memory.Pending(0, 100); err != nil || len(rows) == 0 || len(rows) == 60 {
 		t.Errorf("%d reports are left, %v", len(rows), err)
 	}
 }

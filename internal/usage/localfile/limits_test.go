@@ -290,11 +290,8 @@ func (a *alike) another(session int) {
 	}
 }
 
-// start is one of the daemon, when the file has everything.
+// start is one of the daemon, after a clean stop.
 func (a *alike) start() {
-	if a.ram {
-		return
-	}
 	delete(a.fail, "save")
 	a.must(a.apply())
 	_ = a.tracker.Flush()
@@ -377,9 +374,6 @@ func TestWhateverReadingsAreAlike(t *testing.T) {
 	for seed := first; seed < first+seeds; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			r := newRig(t, "claude")
-			if r.ram = seed%2 == 1; r.ram {
-				r.open()
-			}
 			a := &alike{rig: r, random: mathrand.New(mathrand.NewPCG(seed, 3)), old: map[string]bool{}, personal: seed%4 < 2}
 			if !a.personal {
 				a.must(a.box.Withdraw("claude"))

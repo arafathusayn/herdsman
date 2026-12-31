@@ -9,12 +9,13 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 )
 
-// everyMemory runs a test with the file and without it.
-func everyMemory(t *testing.T, service string, test func(*testing.T, *rig)) {
-	for name, ram := range map[string]bool{"file": false, "no file": true} {
+// everyStart runs a test in the first daemon, and in one that starts after it.
+func everyStart(t *testing.T, service string, test func(*testing.T, *rig)) {
+	for name, again := range map[string]bool{"the first daemon": false, "the next one": true} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, service)
-			if r.ram = ram; ram {
+			if again {
+				r.tracker.End(r.session)
 				r.open()
 				secret, err := r.tracker.Reserve(service)
 				r.must(err)
@@ -45,7 +46,7 @@ func (r *rig) awayAndBack() {
 
 // An address that was taken away while a report waited gets only what is newer.
 func TestANewReportGivesAnOldOneNoAddressBack(t *testing.T) {
-	everyMemory(t, "codex", func(t *testing.T, r *rig) {
+	everyStart(t, "codex", func(t *testing.T, r *rig) {
 		r.fail["deliver"] = errFull
 		if r.total(100) == nil {
 			t.Fatal("no error")
@@ -59,7 +60,7 @@ func TestANewReportGivesAnOldOneNoAddressBack(t *testing.T) {
 			t.Errorf("%v is reported, want only the 30 of the new day", days)
 		}
 	})
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.fail["deliver"] = errFull
 		if r.limit(10) == nil {
 			t.Fatal("no error")
@@ -77,7 +78,7 @@ func TestANewReportGivesAnOldOneNoAddressBack(t *testing.T) {
 
 // No message of the session comes any more that could bring it.
 func TestTheLastReportOfASessionIsTriedAgain(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.refuse("INSERT", true)
 		if r.limit(10) == nil {
 			t.Fatal("no error")
@@ -104,7 +105,7 @@ func TestAnAddressStaysAwayAfterAStart(t *testing.T) {
 
 // A session that is over has nobody else who could forget its reports.
 func TestTheLastReportFollowsTheSettings(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.refuse("INSERT", true)
 		if r.limit(10) == nil {
 			t.Fatal("no error")
@@ -124,7 +125,7 @@ func TestTheFirstSettingsAfterAStartAreAChange(t *testing.T) {
 	r := newRig(t, "codex")
 	r.starts(0, 1)
 	before := r.rules
-	r.openFile()
+	r.start()
 	r.rules.Endpoints = []string{"https://b.example"}
 	r.tracker = r.newTracker()
 	r.must(r.tracker.Use(r.rules))

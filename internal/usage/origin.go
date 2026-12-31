@@ -1,9 +1,10 @@
 package usage
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"maps"
-	"reflect"
 	"slices"
 )
 
@@ -25,12 +26,19 @@ func (o Origin) key() Origin { return Origin{Session: o.Session, Conversation: o
 // over is e in the place of an older copy of its origin. The same report was sure from the
 // first number on that named its account.
 func (e Event) over(old Event) Event {
-	if e.Time.Equal(old.Time) && reflect.DeepEqual(e.Attributes, old.Attributes) && slices.Equal(e.To, old.To) {
+	if e.Time.Equal(old.Time) && alike(e.Attributes, old.Attributes) && slices.Equal(e.To, old.To) {
 		e.Origin = old.Origin
 	} else {
 		e.Origin.Replaced = true
 	}
 	return e
+}
+
+// alike compares them as an address gets them: a number has another type once it was in a file.
+func alike(a, b map[string]any) bool {
+	one, failed := json.Marshal(a)
+	other, err := json.Marshal(b)
+	return failed == nil && err == nil && bytes.Equal(one, other)
 }
 
 // doubt says that a conversation used an account up to a moment. A limit of another account

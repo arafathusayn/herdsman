@@ -193,6 +193,8 @@ func answer(sink Sink, bodies chan struct{}, logf func(format string, args ...an
 		return http.StatusOK
 	case errors.Is(err, usage.ErrUnknown):
 		return http.StatusNotFound // it ended meanwhile
+	case errors.Is(err, usage.ErrWaiting):
+		return http.StatusServiceUnavailable // Each tool would write a line of the log every few seconds.
 	}
 	logf("usage receiver: %v", err)
 	return http.StatusServiceUnavailable
