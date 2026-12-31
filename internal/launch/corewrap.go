@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 
@@ -348,11 +347,9 @@ func runCoreStep(ctx context.Context, d CoreDescriptor, s NumberedStep, env []st
 		case ActionDone, ActionSkip:
 			return nil
 		case ActionFail, ActionStop:
-			reason := decision.Reason
-			if len(decision.Resume) > 0 {
-				reason += "; resume with: " + strings.Join(decision.Resume, " or ")
-			}
-			return errors.New(reason)
+			// Its Resume is for a step of up, which this is not. Whoever started the
+			// agent knows the way on.
+			return errors.New(decision.Reason)
 		case ActionRun:
 			if err := PrepareStep(d.StepsDir, s.N, d.Place(), s.Step); err != nil {
 				return err

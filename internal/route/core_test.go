@@ -757,3 +757,86 @@ func TestCoreManualPairNeedsExactConfirmation(t *testing.T) {
 		t.Fatalf("approval not persisted: %v", err)
 	}
 }
+
+// A setup that fails in a core terminal is no step that up --continue can settle. The advice is
+// for a start over, and that works.
+func TestTheWayOnAfterAFailedSetupOnCore(t *testing.T) {
+	r := newCoreRig(t)
+	r.w.OpenApp()
+	e, closeDB := r.engine()
+	defer closeDB()
+	q := r.request()
+	q.NoAdjutant, q.OrchestratorCommand = true, "test -f "+filepath.Join(r.repo, "ready")+" && claude"
+	p := r.plan(q)
+	failed := drive(t, e, p.Spec)
+	said := lastError(failed)
+	if failed.State != ops.OpFailed || !strings.Contains(said, "exited 1. If the setup failed, ") || !strings.Contains(said, "repeat the full herdsman up command, without --continue") || strings.Contains(said, "--step") {
+		t.Fatalf("%s: %s", failed.State, said)
+	}
+	// Only another command runs, although this one would go well now.
+	if err := os.WriteFile(filepath.Join(r.repo, "ready"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p = r.plan(q)
+	failed = drive(t, e, retried(t, p.Spec, failed, 2))
+	if failed.State != ops.OpFailed || !strings.Contains(lastError(failed), "exited 1. If") {
+		t.Fatalf("the same command: %s: %s", failed.State, lastError(failed))
+	}
+	q.OrchestratorCommand = "true && claude"
+	p = r.plan(q)
+	r.attestShell(p.Key)
+	if op := r.settled(e, p, retried(t, p.Spec, failed, 3)); op.State != ops.OpDone {
+		t.Fatalf("the corrected command: %s: %s", op.State, lastError(op))
+	}
+}
+
+// Up is no way on for a route that a resume starts again.
+func TestAFailedSetupOfAResumeOnCoreNamesNoUp(t *testing.T) {
+	r := newCoreRig(t)
+	r.w.OpenApp()
+	e, closeDB := r.engine()
+	defer closeDB()
+	q := r.request()
+	q.NoAdjutant, q.OrchestratorCommand = true, "test -d "+r.repo+"/ready && claude"
+	if err := os.Mkdir(filepath.Join(r.repo, "ready"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := r.plan(q)
+	r.attestShell(p.Key)
+	start := r.settled(e, p, p.Spec)
+	if start.State != ops.OpDone {
+		t.Fatalf("start: %s", lastError(start))
+	}
+	var op *ops.Operation
+	for i, v := range []route.Verb{route.VerbStop, route.VerbResume} {
+		plan, err := route.PlanControl(context.Background(), route.ControlRequest{Verb: v, Start: start, Generation: i + 1, From: map[route.Verb]string{route.VerbResume: route.ControlStopped}[v], Date: "2026-11-11"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v == route.VerbResume {
+			// As when somebody cleared the marks of the route folder.
+			if err := errors.Join(os.Remove(filepath.Join(r.repo, "ready")), os.RemoveAll(filepath.Join(p.Folder, ".steps", route.StepsOperation))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		op = drive(t, e, plan.Spec)
+	}
+	if said := lastError(op); !strings.Contains(said, "exited 1") || strings.Contains(said, "If the setup failed") {
+		t.Errorf("resume: %s: %s", op.State, said)
+	}
+}
+
+// Without a setup, or after another failure, there is nothing to say about one.
+func TestAfterSetupIsOnlyAboutASetup(t *testing.T) {
+	failed := &core.Error{Code: core.CodeLaunchFailed, Msg: "x"}
+	for _, c := range []struct {
+		err   error
+		steps int
+		says  bool
+	}{{failed, 1, true}, {failed, 0, false}, {&core.Error{Code: core.CodeConflict, Msg: "x"}, 1, false}, {nil, 1, false}} {
+		got := route.AfterSetup(c.err, c.steps, "y")
+		if says := got != nil && strings.HasSuffix(got.Error(), "x. If the setup failed, y"); says != c.says || !says && got != c.err || core.CodeOf(got) != core.CodeOf(c.err) {
+			t.Errorf("%v with %d steps became %v", c.err, c.steps, got)
+		}
+	}
+}

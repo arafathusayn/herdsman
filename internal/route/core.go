@@ -413,7 +413,20 @@ func applyCoreRegister(ctx context.Context, deps Deps, _ *herdr.Client, d stepDa
 		}
 	}
 	_, err = cp.RegisterStep(ctx, l, d.Core.Timeouts)
-	return err
+	if d.Control != nil {
+		return err // Up cannot start a route over that a resume has started again.
+	}
+	return AfterSetup(err, len(l.Descriptor.Prelude), "look at what it did and correct its command, because an unchanged one that failed is not run again. "+
+		"Once the agents of this start have ended, repeat the full herdsman up command, without --continue")
+}
+
+// AfterSetup adds to the failure of a launch on core with this many setup steps what to do when
+// the setup is the cause. A registration that took too long has the same code.
+func AfterSetup(err error, steps int, next string) error {
+	if steps == 0 || core.CodeOf(err) != core.CodeLaunchFailed {
+		return err
+	}
+	return fmt.Errorf("%w. If the setup failed, %s", err, next)
 }
 
 func probeCoreRegister(ctx context.Context, deps Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
