@@ -55,7 +55,7 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 		d.routeDown = noRouteTasks(d.worktrees)
 	}
 	effects := route.Effects(route.Deps{Callers: d.callers, Channel: routechan.Run, Recovery: d.routeRecovery(), Down: d.routeDown, Teardown: teardown,
-		Runtime: d.runtimeRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow, Launches: d.launchesBefore})
+		Runtime: d.followingRegistry(), Executions: d.recordExecution, Services: daemonServices{d}, CoreChannel: coreChannel{d}, Channels: routeChannels{d}, CoreApp: d.coreApp, Policy: policyNow, Launches: d.launchesBefore})
 	d.worktrees.tasks = d.taskJournal()
 	maps.Copy(effects, d.worktrees.tasks.effects())
 	maps.Copy(effects, d.teardowns.effects())

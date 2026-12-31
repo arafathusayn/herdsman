@@ -1,9 +1,10 @@
 package daemon
 
 import (
-	"context"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -54,23 +55,126 @@ func TestAnEndIsNoticedAfterADoctorLookedFirst(t *testing.T) {
 			if _, err := h.d.worktrees.New(t.Context(), WorktreeNewRequest{Dir: repo, Task: "one", Base: "main", NoSetup: true, Agent: "claude"}); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := c.records.List(t.Context(), "", "")
-			if err != nil || len(rows) != 1 {
-				t.Fatalf("%+v %v", rows, err)
-			}
-			conn, err := hc.Dial(t.Context(), w.Core.Socket, hc.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			if _, err := conn.Kill(t.Context(), rows[0].TerminalAddress); err != nil {
-				t.Fatal(err)
-			}
-			seen(t, "the end of the agent", func() bool {
-				rows, err = c.records.List(t.Context(), "", "")
-				return err == nil && rows[0].Desired == runtime.DesiredStopped
-			})
+			endIsNoticed(t, h, w)
 		})
+	}
+}
+
+// endIsNoticed ends the terminal of the only agent, and waits for its record.
+func endIsNoticed(t *testing.T, h *harness, w *coretest.World) {
+	t.Helper()
+	records := h.d.coreRT().records
+	rows, err := records.List(t.Context(), "", "")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	endTerminalOf(t, w, rows[0])
+	seen(t, "the end of the agent", func() bool {
+		rows, err = records.List(t.Context(), "", "")
+		return err == nil && rows[0].Desired == runtime.DesiredStopped
+	})
+}
+
+func endTerminalOf(t *testing.T, w *coretest.World, e runtime.Execution) {
+	t.Helper()
+	conn, err := hc.Dial(t.Context(), w.Core.Socket, hc.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Kill(t.Context(), e.TerminalAddress); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The same through `herdsman up`: the check of the route, and then its start.
+func TestTheEndOfARoutesAgentIsNoticedAfterTheCheckOfUp(t *testing.T) {
+	h, w := newFollowHarness(t)
+	c := routeClient(t, h)
+	repo := coreRepo(t, h)
+	if _, err := c.Runtime.Doctor(t.Context(), &daemonv1.RuntimeServiceDoctorRequest{Repo: repo, Route: &corev1.RouteId{Value: "harbor"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Route.Up(t.Context(), coreUp(repo)); err != nil {
+		t.Fatal(err)
+	}
+	if start := waitHalt(t, c, repo); !strings.Contains(start.GetReason(), core.ClaudeStartLine) {
+		t.Fatalf("%+v", start)
+	}
+	endIsNoticed(t, h, w)
+}
+
+// A start that the daemon was stopped in goes on after the restart. No record names
+// its core yet, so the step that starts the agent has to follow it.
+func TestAStartThatGoesOnAfterARestartIsFollowed(t *testing.T) {
+	h, w := newFollowHarness(t)
+	h.stop()
+	stopped := make(chan struct{})
+	h.cfg.OpsFault = func(point string) {
+		if point != "step:1:done" {
+			return
+		}
+		h.d.mu.Lock()
+		cancel := h.d.opsCancel
+		h.d.mu.Unlock()
+		cancel()
+		close(stopped)
+	}
+	h.start()
+	repo := coreRepo(t, h)
+	if _, err := routeClient(t, h).Route.Up(t.Context(), coreUp(repo)); err != nil {
+		t.Fatal(err)
+	}
+	<-stopped
+	h.stop()
+	if n := w.Core.Calls("terminal.run"); n != 0 {
+		t.Fatalf("%d agents were started before the stop", n)
+	}
+	h.cfg.OpsFault = nil
+	h.start()
+	seen(t, "the start of the agent", func() bool {
+		rows, err := h.d.coreRT().records.List(t.Context(), "", "")
+		return err == nil && len(rows) == 1 && rows[0].Evidence.PID != 0
+	})
+	endIsNoticed(t, h, w)
+}
+
+// An inventory of a core that nobody follows writes nothing and tells nothing.
+func TestAnInventoryOfACoreThatIsNotFollowedOnlyLooks(t *testing.T) {
+	h, w := newCoreHarness(t)
+	w.OpenApp()
+	c := routeClient(t, h)
+	repo := coreRepo(t, h)
+	if _, err := c.Route.Up(t.Context(), coreUp(repo)); err != nil {
+		t.Fatal(err)
+	}
+	waitHalt(t, c, repo)
+	rt := h.d.coreRT()
+	rt.mu.Lock()
+	clear(rt.reconcilers)
+	rt.mu.Unlock()
+	before, err := rt.records.List(t.Context(), "", "")
+	if err != nil || len(before) != 1 {
+		t.Fatalf("%+v %v", before, err)
+	}
+	endTerminalOf(t, w, before[0])
+	told := len(h.d.hub.read("runtime", eventPosition{}, 1000, 1<<20, 0, 0, 0).events)
+	inv, err := rt.routeInventory(t.Context(), repo, "harbor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Entries) != 0 {
+		t.Errorf("the ended agent is in the inventory: %+v", inv)
+	}
+	after, err := rt.records.List(t.Context(), "", "")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Errorf("a look changed the record:\n%+v\n%+v %v", before, after, err)
+	}
+	if n := len(h.d.hub.read("runtime", eventPosition{}, 1000, 1<<20, 0, 0, 0).events); n != told {
+		t.Errorf("a look told %d events", n-told)
+	}
+	if rt.followed(w.Core.Socket) != nil {
+		t.Error("a look is kept")
 	}
 }
 
@@ -125,9 +229,6 @@ func TestAFrozenReconcilerStaysTheEndpointsOwn(t *testing.T) {
 	c := h.d.coreRT()
 	r := c.watch(c.ctx, w.Core.Socket)
 	seen(t, "the follower", func() bool { return w.Core.Subscribers() == 1 })
-	if err := r.Pass(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	w.Core.Wipe("another0000000000000000000000001")
 	w.Core.Restart()
 	seen(t, "the freeze", func() bool { frozen, _ := r.Frozen(); return frozen })

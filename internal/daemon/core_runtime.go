@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -393,7 +394,9 @@ func (c *coreRuntime) routeInventory(ctx context.Context, repo, name string) (co
 	endpoint := c.endpointOf(repo, name)
 	r := c.followed(endpoint)
 	if r == nil {
+		// Nobody follows this core, so this only looks: it writes and tells nothing.
 		r = c.newReconciler(endpoint)
+		r.Records, r.Emit, r.Settle = unwritten{c.records}, nil, -1
 	}
 	if inv, ok := r.RouteInventory(repo, name); ok {
 		return inv, nil
@@ -436,6 +439,14 @@ func (d *Daemon) boundaryInventory(name string, tui inbox.Inventory) inbox.Inven
 		return coreInventory{c: c, repo: e.Repo, route: name}
 	}
 	return tui
+}
+
+// unwritten reads the records and keeps what a pass writes from them.
+type unwritten struct{ core.Records }
+
+// Put implements core.Records.
+func (unwritten) Put(_ context.Context, e runtime.Execution) (runtime.Execution, error) {
+	return e, nil
 }
 
 // storeRecords keeps core execution records in the account store, beside the
@@ -551,6 +562,21 @@ func (d *Daemon) runtimeRegistry() runtime.Registry {
 			return nil, runtime.Unavailable(runtime.BackendCore, "in this daemon: its launch socket is not open (a daemon that serves reads only has none)")
 		}
 		return c.provider(endpoint), nil
+	}
+	return r
+}
+
+// followingRegistry is runtimeRegistry for the steps of the journal. After a restart
+// a step can start the first agent on a core that no record names yet, so a step on a
+// core follows it.
+func (d *Daemon) followingRegistry() runtime.Registry {
+	r := d.runtimeRegistry()
+	open := r[runtime.BackendCore]
+	r[runtime.BackendCore] = func(endpoint string) (runtime.Provider, error) {
+		if c := d.coreRT(); c != nil {
+			c.watch(c.ctx, cmp.Or(endpoint, c.cfg.Socket))
+		}
+		return open(endpoint)
 	}
 	return r
 }
