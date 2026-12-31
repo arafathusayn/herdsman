@@ -112,7 +112,7 @@ func Open(path string) (*Reader, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotRepository, path)
 	}
-	commonDir := findCommonDir(gitDir)
+	commonDir := CommonDir(gitDir)
 	r := &Reader{gitDir: gitDir, commonDir: commonDir, linked: gitDir != commonDir}
 	r.openedOnGitDir = gitDir == resolved && !r.linked
 	r.currentState()
@@ -182,7 +182,9 @@ func FindGitDir(path string) (string, bool) {
 	return gitDir, isGitDir(gitDir)
 }
 
-func findCommonDir(gitDir string) string {
+// CommonDir is the git directory that gitDir shares with the other worktrees of its repository:
+// itself, unless gitDir is that of a linked worktree.
+func CommonDir(gitDir string) string {
 	data, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
 	if err != nil {
 		return gitDir

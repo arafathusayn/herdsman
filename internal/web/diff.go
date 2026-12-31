@@ -109,10 +109,7 @@ var errUnlisted = errors.New("git's list of worktrees does not say where this on
 func commonGitDir(dir string) string {
 	for {
 		if gitDir, ok := gitrefs.FindGitDir(dir); ok {
-			if filepath.Base(filepath.Dir(gitDir)) == "worktrees" {
-				gitDir = filepath.Dir(filepath.Dir(gitDir))
-			}
-			return realPath(gitDir)
+			return realPath(gitrefs.CommonDir(gitDir))
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -130,7 +127,7 @@ func linkedTreeBetween(dir, root string) string {
 			continue
 		}
 		gitDir, ok := gitrefs.FindGitDir(dir)
-		if ok && filepath.Base(filepath.Dir(gitDir)) == "worktrees" && commonGitDir(dir) == commonGitDir(root) {
+		if ok && gitrefs.CommonDir(gitDir) != gitDir && commonGitDir(dir) == commonGitDir(root) {
 			return dir
 		}
 	}

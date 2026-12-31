@@ -179,6 +179,51 @@ func TestRouteDiffsNameAnUnresolvedWorktree(t *testing.T) {
 	}
 }
 
+// Whether a checkout is a linked worktree is what git's own file says, and not the name of a
+// folder above it: a project can be in a folder with the name worktrees.
+func TestLinkedTreesAreNotToldByAFoldersName(t *testing.T) {
+	repo := func(dir string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "init", "-q", "-b", "main")
+		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+		return dir
+	}
+	home := realPath(t.TempDir())
+	proj := repo(filepath.Join(home, "worktrees"))
+	linked := filepath.Join(proj, "trees", "one")
+	gitIn(t, proj, "worktree", "add", "-q", "--detach", linked)
+	own := repo(filepath.Join(proj, "vendor", "worktrees")) // another repository inside the project
+	outer := repo(filepath.Join(home, "outer"))
+	inner := repo(filepath.Join(outer, "worktrees"))
+	// The project is a linked worktree, and the main checkout is inside it.
+	main, around := repo(filepath.Join(home, "main")), filepath.Join(home, "around")
+	gitIn(t, main, "worktree", "add", "-q", "--detach", around)
+	moved := filepath.Join(around, "main")
+	if err := os.Rename(main, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(around, ".git"), []byte("gitdir: "+filepath.Join(moved, ".git", "worktrees", "around")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, k := range map[string]struct{ dir, root, common, tree string }{
+		"the project":                        {proj, proj, filepath.Join(proj, ".git"), ""},
+		"a linked worktree of it":            {filepath.Join(linked, "sub"), proj, filepath.Join(proj, ".git"), linked},
+		"another repository in it":           {own, proj, filepath.Join(own, ".git"), ""},
+		"another repository named worktrees": {inner, outer, filepath.Join(inner, ".git"), ""},
+		"the main checkout in a linked one":  {moved, around, filepath.Join(moved, ".git"), ""},
+	} {
+		if got := commonGitDir(k.dir); got != k.common {
+			t.Errorf("%s: the common folder is %q, want %q", name, got, k.common)
+		}
+		if got := linkedTreeBetween(k.dir, k.root); got != k.tree {
+			t.Errorf("%s: the linked worktree is %q, want %q", name, got, k.tree)
+		}
+	}
+}
+
 func TestWorkersPreferTheRouteName(t *testing.T) {
 	str := func(s string) *string { return &s }
 	snap := herdr.Snapshot{
