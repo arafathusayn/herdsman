@@ -25,9 +25,9 @@ func New(db store.Conn, org string) *Outbox { return &Outbox{db: db, org: org} }
 
 // Follow makes what waits fit other rules. An address that is not in them loses
 // its queue, and an event about a service that is not in them, or about an account
-// with another owner now, is not sent.
+// with another owner now, is not sent. It needs a transaction that is open.
 func (o *Outbox) Follow(rules usage.Rules) error {
-	return store.KeepUsageEvents(o.db, o.org, rules.Endpoints, func(about string) bool { return rules.Allow(strings.Fields(about)) }, rules.Keeps)
+	return store.KeepUsageEventsIn(o.db, o.org, rules.Endpoints, func(about string) bool { return rules.Allow(strings.Fields(about)) }, rules.Keeps)
 }
 
 // Body is an event as the outbox has it.

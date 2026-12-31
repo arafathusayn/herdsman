@@ -86,7 +86,7 @@ func (o *office) follow(change func(*usage.Rules)) {
 	o.t.Helper()
 	change(&o.rules)
 	o.tracker.Use(o.rules)
-	o.must(o.box.Follow(o.rules))
+	o.must(o.db.Tx(func(tx store.Conn) error { return New(tx, "acme").Follow(o.rules) }))
 }
 
 // waits has the events of a name for an address, with their tokens.
