@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -433,10 +434,33 @@ func reportsPath(d stepData) string {
 	return verbRecord(d, fmt.Sprintf("reports-%d.done", d.Control.Generation))
 }
 
+// AwaitsReports is the stop in a running operation whose wait for the final reports
+// has not ended: that of a stop, or of a delete of a route that still ran. An error
+// means that this cannot be told.
+func AwaitsReports(op *ops.Operation) (notice.Stop, bool, error) {
+	for _, st := range op.Steps {
+		if st.Effect != effectCoreReports || st.State == ops.StepDone {
+			continue
+		}
+		d, err := decode(st)
+		if err == nil && d.Control == nil {
+			err = errors.New("its step has no verb")
+		}
+		if err != nil {
+			return notice.Stop{}, false, err
+		}
+		// The wait writes this file before the journal has its step as done.
+		if _, err := os.Stat(reportsPath(d)); !errors.Is(err, fs.ErrNotExist) {
+			return notice.Stop{}, false, err
+		}
+		return notice.Stop{Repo: d.Repo, Route: d.Route, Op: op.ID}, true, nil
+	}
+	return notice.Stop{}, false, nil
+}
+
 // applyCoreReports waits until every asked execution has reported or its
-// deadline has passed. Nothing is typed meanwhile. After a daemon restart the
-// deadlines are moved once, since no agent could reach the daemon while it
-// was down.
+// deadline has passed. Nothing is typed meanwhile. It only reads the deadlines: a
+// daemon that starts again has moved them before (notice.Service.MoveDeadlines).
 func applyCoreReports(ctx context.Context, deps Deps, _ *herdr.Client, d stepData) error {
 	cp, err := coreProvider(deps)
 	if err != nil {
@@ -451,7 +475,7 @@ func applyCoreReports(ctx context.Context, deps Deps, _ *herdr.Client, d stepDat
 		every = 200 * time.Millisecond
 	}
 	for {
-		finals, err := svc.ConfirmDeadlines(d.Repo, d.Route)
+		finals, err := svc.FinalReports(d.Repo, d.Route)
 		if err != nil {
 			return err
 		}

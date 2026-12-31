@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -523,35 +524,71 @@ func (s *Service) IssueFinalReport(ctx context.Context, req FinalRequest) (Notic
 	return out, err
 }
 
-// ConfirmDeadlines moves, once, the deadline of each final-report notice of a
-// route that another daemon run set: no agent could reach the daemon while it
-// was down. It returns the route's final-report notices.
-func (s *Service) ConfirmDeadlines(repo, route string) ([]Notice, error) {
-	var out []Notice
-	err := s.tx(func(tx Tx) error {
-		rs, _, err := tx.Route(repo, route)
-		if err != nil {
-			return err
+// Stop is a stop operation whose wait for the final reports of its route has not
+// ended.
+type Stop struct{ Repo, Route, Op string }
+
+// MoveDeadlines gives the agents of these stops one grace from now for each final
+// report that is still open, since none could reach the daemon while it was down. A
+// daemon calls it once, before it serves an agent, so every claim and every
+// acknowledgement meets a deadline that is fixed already. The deadline of a notice
+// moves once in its life. Either all of them move or none does.
+func (s *Service) MoveDeadlines(stops []Stop) error {
+	if len(stops) == 0 {
+		return nil
+	}
+	return s.tx(func(tx Tx) error {
+		type open struct {
+			n     Notice
+			grace time.Duration
 		}
-		list, err := tx.RouteNotices(repo, route)
-		if err != nil {
-			return err
-		}
-		for _, n := range list {
-			if n.Kind != KindFinalReport || n.Issuer != rs.StopOp {
-				continue
+		var move []open
+		for _, stop := range stops {
+			rs, _, err := tx.Route(stop.Repo, stop.Route)
+			if err != nil {
+				return err
 			}
-			if n.Boot != s.cfg.Boot && !n.DeadlineMoved && n.State != StateHandled {
-				n.Deadline, n.DeadlineMoved, n.Boot = s.now().Add(rs.Grace), true, s.cfg.Boot
-				if err := tx.PutNotice(n); err != nil {
-					return err
+			if rs.StopOp != stop.Op {
+				continue // It has asked nobody yet, or the route has a later stop.
+			}
+			list, err := finalReports(tx, stop.Repo, stop.Route, stop.Op)
+			if err != nil {
+				return err
+			}
+			for _, n := range list {
+				if (n.State == StateIssued || n.State == StateClaimed) && !n.DeadlineMoved && n.Boot != s.cfg.Boot {
+					move = append(move, open{n, rs.Grace})
 				}
 			}
-			out = append(out, n)
+		}
+		now := s.now() // Behind the reads: they take none of the grace.
+		for _, m := range move {
+			m.n.Deadline, m.n.DeadlineMoved, m.n.Boot = now.Add(m.grace), true, s.cfg.Boot
+			if err := tx.PutNotice(m.n); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+}
+
+// FinalReports lists the final-report notices of a route's stop of now. It changes
+// nothing.
+func (s *Service) FinalReports(repo, route string) ([]Notice, error) {
+	var out []Notice
+	err := s.quiet(func(tx Tx) error {
+		rs, _, err := tx.Route(repo, route)
+		if err == nil {
+			out, err = finalReports(tx, repo, route, rs.StopOp)
+		}
+		return err
+	})
 	return out, err
+}
+
+func finalReports(tx Tx, repo, route, stop string) ([]Notice, error) {
+	list, err := tx.RouteNotices(repo, route)
+	return slices.DeleteFunc(list, func(n Notice) bool { return n.Kind != KindFinalReport || n.Issuer != stop }), err
 }
 
 // --- route state, approvals ---

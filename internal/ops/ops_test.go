@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -99,6 +100,41 @@ func TestReconcileVerdicts(t *testing.T) {
 				t.Fatalf("no resume line in %q", got.Reason)
 			}
 		})
+	}
+}
+
+// Running gives the operations that go on by themselves, with their steps.
+func TestRunningListsWhatGoesOnByItself(t *testing.T) {
+	e, db := openEngine(t, ops.Options{Effects: map[string]ops.Effect{"fx": &scripted{}}})
+	var want []string
+	for _, state := range []ops.OpState{ops.OpRunning, ops.OpRunning, ops.OpStopped, ops.OpConflict, ops.OpDone, ops.OpFailed, ops.OpStale} {
+		s := oneStep(ops.RetryNever)
+		s.Locks = nil
+		op, err := e.Submit(context.Background(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE operations SET state = ? WHERE id = ?", string(state), op.ID); err != nil {
+			t.Fatal(err)
+		}
+		if state == ops.OpRunning {
+			want = append(want, op.ID)
+		}
+	}
+	list, err := e.Running()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, op := range list {
+		if len(op.Steps) != 1 {
+			t.Errorf("without its step: %+v", op)
+		}
+		got = append(got, op.ID)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%v, not %v", got, want)
 	}
 }
 

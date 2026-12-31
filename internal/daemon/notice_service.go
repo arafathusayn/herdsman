@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/notice"
+	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/sys"
@@ -106,6 +107,30 @@ func (d *Daemon) startNotices() {
 				d.publishRuntime(&daemonv1.RuntimeEvent{Kind: "submit_unresolved", ExecutionId: r.Execution, Detail: r.Detail})
 			}
 		}
+	}
+}
+
+// moveReportDeadlines gives the agents of each stop that still waits for final
+// reports one grace from now. It runs once, before the daemon serves an agent and
+// before a stop goes on. A failure is not tried again: by then agents can answer.
+func (d *Daemon) moveReportDeadlines() {
+	running, err := d.ops.Running()
+	if err != nil {
+		d.logf("final reports: the time that this daemon was down counts against the agents of a stop: %v", err)
+		return
+	}
+	var stops []notice.Stop
+	for _, op := range running {
+		stop, waits, err := route.AwaitsReports(op)
+		switch {
+		case err != nil:
+			d.logf("final reports: the time that this daemon was down counts against the agents of the stop %s: %v", op.ID, err)
+		case waits:
+			stops = append(stops, stop)
+		}
+	}
+	if err := d.noticeSvc().MoveDeadlines(stops); err != nil {
+		d.logf("final reports: the time that this daemon was down counts against the agents of a stop: %v", err)
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -284,18 +286,21 @@ func TestCoreStopWithoutAWaitIsUnavailable(t *testing.T) {
 	}
 }
 
-// Stop reports across a daemon restart: a daemon that stops while the stop
-// waits for reports comes back, moves each open deadline once (no agent could
-// reach it while it was down), and finishes the stop with the reports. The
-// agent's wait can be back before the stop goes on, and its report counts then
-// too, under the first deadline.
+// Stop reports across a daemon restart: the daemon was away past the deadline of a
+// report. Before it serves an agent it moves that deadline once, by one grace, and
+// the stop goes on whenever it is its turn. What the agent acknowledges by then
+// counts, and what comes later does not.
 func TestCoreStopReportsSurviveADaemonRestart(t *testing.T) {
-	for name, early := range map[string]bool{"the agent reports first": true, "the stop goes on first": false} {
-		t.Run(name, func(t *testing.T) { stopAcrossARestart(t, early) })
+	for name, c := range map[string]struct{ first, late bool }{
+		"the agent reports first":                     {first: true},
+		"the stop goes on first":                      {},
+		"the agent is late, and the stop still later": {first: true, late: true},
+	} {
+		t.Run(name, func(t *testing.T) { stopAcrossARestart(t, c.first, c.late) })
 	}
 }
 
-func stopAcrossARestart(t *testing.T, early bool) {
+func stopAcrossARestart(t *testing.T, agentFirst, late bool) {
 	r := newCoreRig(t)
 	r.w.OpenApp()
 	first, closeFirst := r.engine()
@@ -310,7 +315,8 @@ func stopAcrossARestart(t *testing.T, early bool) {
 
 	// The stop goes on as soon as the report is there, so a long grace costs
 	// nothing, and a slow machine does not pass it.
-	plan := controlPlan(t, start, route.VerbStop, 1, func(q *route.ControlRequest) { q.Grace = 10 * time.Minute })
+	const grace = 10 * time.Minute
+	plan := controlPlan(t, start, route.VerbStop, 1, func(q *route.ControlRequest) { q.Grace = grace })
 	reports := -1
 	for i, s := range plan.Spec.Steps {
 		if s.Key == "core-reports" {
@@ -324,54 +330,153 @@ func stopAcrossARestart(t *testing.T, early bool) {
 	cancel()
 
 	// The daemon comes back: a new notice service on the same store, with
-	// its own boot. The agent's wait connects again and reports.
+	// its own boot.
 	svc := r.w.NewNotices(notice.Config{Poll: 200 * time.Millisecond, GenerationGap: time.Millisecond, Boot: "boot-2"})
 	r.w.Notices = svc
-	final := func() (out notice.Notice) {
-		list, err := svc.List(orchestrator.ID)
-		if err != nil {
-			t.Error(err)
+	final := func() notice.Notice {
+		list, err := svc.FinalReports(orchestrator.Repo, orchestrator.Route)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("one final report: %+v %v", list, err)
 		}
-		for _, n := range list {
-			if n.Kind == notice.KindFinalReport {
-				out = n
-			}
-		}
-		return out
+		return list[0]
 	}
+	passed := func() {
+		n := final()
+		n.Deadline = time.Now().Add(-time.Second)
+		if err := r.w.NoticeStore.Tx(func(tx notice.Tx) error { return tx.PutNotice(n) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	passed()
+	second, closeSecond := r.engine()
+	defer closeSecond()
+	running, err := second.Running()
+	if err != nil || len(running) != 1 {
+		t.Fatalf("the stop is the one running operation: %+v %v", running, err)
+	}
+	stop, waits, err := route.AwaitsReports(running[0])
+	if err != nil || !waits {
+		t.Fatalf("the stop waits for its report: %+v %v", stop, err)
+	}
+	back := time.Now()
+	if err := svc.MoveDeadlines([]notice.Stop{stop}); err != nil {
+		t.Fatal(err)
+	}
+	moved := final()
+	if !moved.DeadlineMoved || moved.Deadline.Before(back.Add(grace)) {
+		t.Fatalf("the report has one grace from the restart: %+v", moved)
+	}
+
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	var h2 holder
 	var agent sync.WaitGroup
 	defer agent.Wait()
 	defer cancel2()
-	agent.Go(func() {
-		for !early && !final().DeadlineMoved && ctx2.Err() == nil {
-			time.Sleep(time.Millisecond)
+	if late {
+		// It claims in time, and does not end in time.
+		got, err := svc.Read(ctx2, orchestrator, moved.ID)
+		if err != nil || got.Token == "" {
+			t.Fatalf("%+v %v", got, err)
 		}
-		h2.hold(ctx2, svc, orchestrator, "wait-2", true)
-	})
-	if early {
+		passed()
+		moved = final()
+		if _, err := svc.Ack(ctx2, orchestrator, moved.ID, got.Token, notice.OutcomeCompleted, "wrote the report"); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		agent.Go(func() { h2.hold(ctx2, svc, orchestrator, "wait-2", true) })
+	}
+	if agentFirst {
 		waitUntil(t, "the report", func() bool { return final().State == notice.StateHandled })
 	}
-	second, closeSecond := r.engine()
-	defer closeSecond()
 	if err := second.Recover(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	all, err := second.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	op, err := second.Drive(context.Background(), all[len(all)-1].ID)
+	op, err := second.Drive(context.Background(), stop.Op)
 	if err != nil || op.State != ops.OpDone {
 		t.Fatalf("stop after the restart: %v %s %q", err, op.State, lastError(op))
 	}
-	if n := final(); n.State != notice.StateHandled || n.DeadlineMoved == early {
-		t.Fatalf("the final report is handled, and its deadline moved only while it was open: %+v", n)
+	if n := final(); n.State != notice.StateHandled || !n.Deadline.Equal(moved.Deadline) {
+		t.Fatalf("the report is handled, and the stop leaves its deadline: %+v", n)
+	}
+	want := notice.ReportReported + " "
+	if late {
+		want = notice.ReportTimeout + " "
 	}
 	rec, _ := route.ReadControlRecord(p.Folder)
-	if len(rec.Agents) != 1 || !strings.HasPrefix(rec.Agents[0].Status, notice.ReportReported) {
-		t.Fatalf("row: %+v", rec.Agents)
+	if len(rec.Agents) != 1 || !strings.HasPrefix(rec.Agents[0].Status, want) {
+		t.Fatalf("row: %+v, not %s", rec.Agents, want)
+	}
+	if stop, waits, err := route.AwaitsReports(op); waits || err != nil {
+		t.Errorf("a stop that ended waits for no report: %+v %v", stop, err)
+	}
+}
+
+// Which operations wait for final reports: a stop and a forced delete, until the
+// journal or the file of the wait says that the wait ended. When the file cannot be
+// looked for, nobody can say.
+func TestAwaitsReports(t *testing.T) {
+	r := newCoreRig(t)
+	r.w.OpenApp()
+	e, closeDB := r.engine()
+	defer closeDB()
+	q := r.request()
+	q.NoAdjutant = true
+	p, start := startCore(t, r, e, q)
+	control := filepath.Join(p.Folder, ".control", start.ID)
+	marker := filepath.Join(control, "reports-1.done")
+	for name, c := range map[string]struct {
+		verb   route.Verb
+		before func(*ops.Operation)
+		waits  bool
+		fails  bool
+	}{
+		"a stop":          {verb: route.VerbStop, waits: true},
+		"a forced delete": {verb: route.VerbDelete, waits: true},
+		"a pause":         {verb: route.VerbPause},
+		"its step is done": {verb: route.VerbStop, before: func(op *ops.Operation) {
+			for i := range op.Steps {
+				op.Steps[i].State = ops.StepDone
+			}
+		}},
+		"only its file says that it ended": {verb: route.VerbStop, before: func(*ops.Operation) {
+			if err := errors.Join(os.MkdirAll(control, 0o700), os.WriteFile(marker, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"its file cannot be looked for": {verb: route.VerbStop, fails: true, before: func(*ops.Operation) {
+			// A file in the place of the folder: neither there nor surely absent.
+			if err := errors.Join(os.RemoveAll(control), os.MkdirAll(filepath.Dir(control), 0o700), os.WriteFile(control, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"its step cannot be read": {verb: route.VerbStop, fails: true, before: func(op *ops.Operation) {
+			for i := range op.Steps {
+				op.Steps[i].Spec = "{"
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.RemoveAll(control); err != nil {
+				t.Fatal(err)
+			}
+			plan := controlPlan(t, start, c.verb, 1, func(q *route.ControlRequest) { q.Force = c.verb == route.VerbDelete })
+			op := &ops.Operation{ID: "op-1", Kind: plan.Spec.Kind}
+			for i, s := range plan.Spec.Steps {
+				op.Steps = append(op.Steps, ops.Step{StepSpec: s, OpID: op.ID, Ordinal: i, State: ops.StepPending})
+			}
+			if c.before != nil {
+				c.before(op)
+			}
+			got, waits, err := route.AwaitsReports(op)
+			want := notice.Stop{}
+			if c.waits {
+				want = notice.Stop{Repo: r.repo, Route: "harbor", Op: "op-1"}
+			}
+			if got != want || waits != c.waits || (err != nil) != c.fails {
+				t.Fatalf("%+v %v %v", got, waits, err)
+			}
+		})
 	}
 }
 
