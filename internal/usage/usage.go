@@ -32,7 +32,7 @@ type SessionKey [sha256.Size]byte
 func KeyOf(secret string) SessionKey { return sha256.Sum256([]byte(secret)) }
 
 // Event is one fact to report. An event with the ID of an earlier one takes its
-// place.
+// place, when it Replaces it.
 type Event struct {
 	ID, Name   string
 	Time       time.Time
@@ -45,6 +45,21 @@ type Event struct {
 	// machine only.
 	Service  string
 	Personal bool
+}
+
+// Replaces says whether the event takes the place of one with the same ID. A limit only
+// does when its hour is later, or when the hour is the same and its plan sorts after the
+// other: sessions deliver in any order, and the result has to be the same in each. Which
+// of two plans is right, nobody can tell. The last one of any other event stays.
+func (e Event) Replaces(held Event) bool {
+	if e.Name != EventLimit || held.Name != EventLimit {
+		return true
+	}
+	if !e.Time.Equal(held.Time) {
+		return e.Time.After(held.Time)
+	}
+	plan := func(e Event) string { text, _ := e.Attributes["plan"].(string); return text }
+	return plan(e) > plan(held) // No plan sorts first.
 }
 
 const (

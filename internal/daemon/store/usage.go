@@ -237,6 +237,9 @@ type NewUsageEvent struct {
 	Service  string // whose use it is about; empty for none
 	Personal bool   // it is about the person's own account
 	Body     []byte
+	// Replaces says whether the event takes the place of the one with its ID that is
+	// there, and is asked with the body of that one. Without it every event does.
+	Replaces func(held []byte) bool
 }
 
 // PutUsageEvent queues an event. For an id that is there it replaces the body
@@ -247,11 +250,18 @@ func PutUsageEvent(c Conn, q UsageQueue, id string, body []byte) error {
 	return c.Tx(func(tx Conn) error { return PutUsageEventIn(tx, q, NewUsageEvent{ID: id, Body: body}) })
 }
 
-// PutUsageEventIn is PutUsageEvent inside a transaction that is open.
+// PutUsageEventIn is PutUsageEvent inside a transaction that is open. An event that does
+// not replace the one that is there changes nothing, whatever the state of that one.
 func PutUsageEventIn(tx Conn, q UsageQueue, e NewUsageEvent) error {
 	body := e.Body
 	if body == nil {
 		body = []byte{} // nil would be NULL
+	}
+	if e.Replaces != nil {
+		stays := false
+		if err := tx.Query("SELECT body FROM usage_outbox WHERE org = ? AND endpoint = ? AND event_id = ?", []any{q.Org, q.Endpoint, e.ID}, func(r Row) error { stays = !e.Replaces(r.Bytes(0)); return nil }); err != nil || stays {
+			return err
+		}
 	}
 	n, err := tx.Exec(`INSERT INTO usage_outbox(org, endpoint, event_id, about, service, personal, body, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', unixepoch())
 		ON CONFLICT(org, endpoint, event_id) DO UPDATE SET about = excluded.about, service = excluded.service, personal = excluded.personal, body = excluded.body, state = 'queued',

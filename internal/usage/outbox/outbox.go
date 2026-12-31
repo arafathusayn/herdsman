@@ -35,6 +35,14 @@ type Body struct {
 	Attributes map[string]any `json:"attributes"`
 }
 
+// replaces asks about the body that is there. One that cannot be read gives way.
+func replaces(e usage.Event) func(held []byte) bool {
+	return func(held []byte) bool {
+		var b Body
+		return json.Unmarshal(held, &b) != nil || e.Replaces(usage.Event{Name: b.Name, Time: b.Time, Attributes: b.Attributes})
+	}
+}
+
 // Binding implements usage.Outbox.
 func (o *Outbox) Binding(rules usage.Rules, service string) (by usage.Binding, err error) {
 	err = o.db.Tx(func(tx store.Conn) error {
@@ -73,7 +81,7 @@ func (o *Outbox) Deliver(rules usage.Rules, h usage.Handover) (taken bool, err e
 			if err != nil {
 				return err
 			}
-			row := store.NewUsageEvent{ID: e.ID, About: strings.Join(e.About, " "), Service: e.Service, Personal: e.Personal, Body: body}
+			row := store.NewUsageEvent{ID: e.ID, About: strings.Join(e.About, " "), Service: e.Service, Personal: e.Personal, Body: body, Replaces: replaces(e)}
 			to := rules.Endpoints
 			if e.Personal {
 				to = agreed
