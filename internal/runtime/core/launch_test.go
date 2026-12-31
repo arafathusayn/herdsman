@@ -409,6 +409,37 @@ func TestRegisterFindsTheTerminalOfACutOffSpawn(t *testing.T) {
 	})
 }
 
+// Without a clear answer from core a launch is not closed, and the caller learns
+// why.
+func TestALaunchIsNotClosedWithoutAClearAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		unclear func(w *world, labels map[string]string)
+		code    string
+	}{
+		"two terminals": {func(w *world, labels map[string]string) { w.core.Add(labels) }, core.CodeConflict},
+		"no answer":     {func(w *world, _ map[string]string) { w.core.Fail("terminal.list", "internal") }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			l, whole := w.cutOff("open")
+			w.core.Mutate(whole.TerminalAddress, func(m map[string]any) { m["state"], m["reason"] = "finished", "exited" })
+			labels, err := l.Labels().Map()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.unclear(w, labels)
+			before := w.record(l.Intent)
+			closed, err := w.p.CloseEnded(testCtx(t), l, before)
+			if closed || err == nil || core.CodeOf(err) != tc.code {
+				t.Errorf("closed = %v, err = %v", closed, err)
+			}
+			if after := w.record(l.Intent); !reflect.DeepEqual(after, before) {
+				t.Errorf("the record changed: %+v", after)
+			}
+		})
+	}
+}
+
 // The registrar's evidence is the store's: a second running execution with
 // the same process is refused.
 func TestRecordsRefuseOneProcessTwice(t *testing.T) {
