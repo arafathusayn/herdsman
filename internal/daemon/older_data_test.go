@@ -13,6 +13,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/statedir"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 func (c *ensureCase) account() string { return accountIn(c.ph) }
@@ -139,6 +140,7 @@ func TestOnlySurelyHarmlessDataIsStartedUnasked(t *testing.T) {
 				if err == nil {
 					t.Fatal("it would be started")
 				}
+				onlyRefuses(t, err, c.advice().Preview())
 				says(t, err.Error(), "the daemon is not running (socket "+SocketPath(c.ph)+")", k.says, "not", "start the daemon")
 				if name == "newer" {
 					says(t, err.Error(), "install", "not", "export", "herdsman daemon")
@@ -186,6 +188,7 @@ func TestTheWayToStartOlderDataIsForItsFolder(t *testing.T) {
 				if err == nil {
 					t.Fatal("it would be started")
 				}
+				onlyRefuses(t, err, a.Advice("").Preview())
 				ends := strings.NewReplacer("FOLDER", folder, "FIRST", first).Replace(k.ends)
 				if !strings.HasSuffix(err.Error(), ends) || strings.Contains(err.Error(), "The data in "+folder+" "+export) != k.export || strings.Count(err.Error(), "make an export") > 1 {
 					t.Errorf("got %v\nwant %s", err, ends)
@@ -218,6 +221,17 @@ func TestTheServiceOfAnotherFolderIsJudgedByItsOwnData(t *testing.T) {
 			t.Errorf("another program: %v", err)
 		}
 	})
+}
+
+// onlyRefuses wants the words by which the form of up knows a refusal, and not those of a daemon
+// that is only down.
+func onlyRefuses(t *testing.T, refusals ...error) {
+	t.Helper()
+	for _, err := range refusals {
+		if err != nil && (!strings.Contains(err.Error(), NotStarted) || strings.Contains(err.Error(), rpc.NotRunning)) {
+			t.Errorf("the form of up does not know this as a refusal: %v", err)
+		}
+	}
 }
 
 // unasked is the start for a command that found no daemon in this folder.
@@ -294,6 +308,7 @@ func TestOnlyTheServiceOfThisFolderIsStartedUnasked(t *testing.T) {
 					t.Error("the preview changed the data")
 				}
 				c.onlyLooked()
+				onlyRefuses(t, seen)
 				err := c.unasked()
 				if now, _ := os.ReadFile(c.s.UnitPath()); string(now) != string(had) {
 					t.Errorf("the service file is now %q", now)
@@ -326,6 +341,7 @@ func TestAStateFolderIsNotStartedUnasked(t *testing.T) {
 		if err := a.Advice("").Unasked(); err == nil || !strings.HasSuffix(err.Error(), "To start it there: HERDSMAN_STATE_DIR="+folder+" herdsman daemon run") || strings.Contains(err.Error(), "export") {
 			t.Errorf("got %v", err)
 		}
+		onlyRefuses(t, a.Advice("").Unasked(), a.Advice("").Preview())
 		if err := a.StartUnasked(context.Background()); err == nil {
 			t.Error("it was started")
 		}

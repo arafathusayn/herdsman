@@ -240,9 +240,9 @@ func (c *Client) WhoAmI(ctx context.Context) (*cloudv1beta1.WhoAmIResponse, erro
 // the network at that moment cannot be called back.
 //
 // With an error, either part can be missing. Later calls and SignIn try again what can still
-// go well, as long as the program runs. A Cloud that refuses for good is not asked again, so
-// after such an error the next SignOut gives none, although the Cloud may still have the
-// session: only the first answer tells. What the keychain still has is good for a new program
+// go well, as long as the program runs. A permanent refusal of the Cloud is reported only
+// once. A later SignOut can still report that the deletion here failed, and its success does
+// not say that the Cloud ended the session. What the keychain still has is good for a new program
 // until the Cloud was told. What the Cloud did not end ends there by itself, 24 hours after
 // the last proof at the latest.
 func (c *Client) SignOut(ctx context.Context) error {

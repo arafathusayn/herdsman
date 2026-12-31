@@ -124,10 +124,11 @@ func presentForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer, buil
 	return 0, true
 }
 
-// planOutput runs a command with no terminal and returns what it printed. A
-// verb that wants consent prints its plan and exits 2 at the question, so its
-// error line is noise then; any other failure says why the plan cannot run.
-func planOutput(program string, argv []string) string {
+// planOutput runs a command with no terminal and returns what it printed, and
+// whether that is a plan. A verb that wants consent prints its plan and exits 2
+// at the question, so its error line is noise then; any other failure says why
+// the plan cannot run.
+func planOutput(program string, argv []string) (text string, planned bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), planTimeout)
 	defer cancel()
 	var out, errOut bytes.Buffer
@@ -137,26 +138,27 @@ func planOutput(program string, argv []string) string {
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return out.String()
+		return out.String(), true
 	case !errors.As(err, &exit):
-		return "could not build the plan: " + err.Error()
+		return "could not build the plan: " + err.Error(), false
 	case exit.ExitCode() == 2 && out.Len() > 0:
-		return out.String()
+		return out.String(), true
 	}
-	return out.String() + errOut.String()
+	return out.String() + errOut.String(), false
 }
 
-func defaultPlanProgram(argv []string) string {
+func defaultPlanProgram(argv []string) (text string, planned bool) {
 	self, err := selfPath()
 	if err != nil {
-		return "could not build the plan: " + err.Error()
+		return "could not build the plan: " + err.Error(), false
 	}
 	return planOutput(self, argv)
 }
 
 func formCommon() forms.Common {
 	return forms.Common{Style: tui.NewStyle(os.Getenv), Plan: func(argv []string) string {
-		return strings.TrimRight(planProgram(argv), "\n")
+		text, _ := planProgram(argv)
+		return strings.TrimRight(text, "\n")
 	}}
 }
 
@@ -171,18 +173,23 @@ func foundHarnesses() []string {
 	return found
 }
 
-// withoutDaemon says what Enter does when no plan could be made because the
-// daemon, which makes it, is not running.
-func withoutDaemon(plan string) string {
-	if !strings.Contains(plan, rpc.NotRunning) && !strings.Contains(plan, notStarted) {
-		return plan
+// upPlan is the plan of a dry run of up. When there is none because the daemon,
+// which makes it, is not running, it says what the form does then. The dry run
+// asked whether the daemon could be started, and its text has the answer.
+func upPlan(argv []string) string {
+	text, planned := planProgram(argv)
+	text = strings.TrimRight(text, "\n")
+	switch {
+	case planned:
+	case strings.Contains(text, notStarted):
+		return "There is no plan to show, and the route cannot start yet: " + strings.Replace(text, "herdsman up: ", "", 1) + "\n" +
+			"Once that is fixed, confirm to try again. The command looks again before it starts anything."
+	case strings.Contains(text, rpc.NotRunning):
+		return "There is no plan to show, because the daemon is not running.\n" +
+			"If you confirm, herdsman tries to start the installed service and then the route, without showing a plan.\n" +
+			"To see the plan first, cancel, and try again when the daemon runs."
 	}
-	if err := upPreview(); err != nil {
-		return "There is no plan to show, and Enter cannot start the route: " + err.Error()
-	}
-	return "There is no plan to show, because the daemon is not running.\n" +
-		"Enter tries to start the installed service and then the route, without showing a plan.\n" +
-		"To see the plan first, press Esc, and try again when the daemon runs."
+	return text
 }
 
 func openUpForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int, bool) {
@@ -193,8 +200,7 @@ func openUpForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int,
 		}
 		backend, note := formBackend(repoRoot(), path)
 		common := formCommon()
-		plan := common.Plan
-		common.Plan = func(argv []string) string { return withoutDaemon(plan(argv)) }
+		common.Plan = upPlan
 		return forms.Up(forms.UpDefaults{Common: common, Harnesses: foundHarnesses(), Config: path, Backend: backend, BackendNote: note}), true
 	})
 }

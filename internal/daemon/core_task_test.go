@@ -123,3 +123,40 @@ func TestACoreTaskIsHeldToThePolicyOfItsStart(t *testing.T) {
 		}
 	})
 }
+
+// The advice after a failed setup is followed to its end, also for a pull request, whose branch
+// can be in one worktree only.
+func TestTheWayOnAfterAFailedSetupOfACoreTask(t *testing.T) {
+	for _, from := range []string{"", "pr:7"} {
+		t.Run("from "+from, func(t *testing.T) {
+			h, w := newCoreHarness(t)
+			w.OpenApp()
+			f := installRepo(t, "stranger/web", "")
+			f.svc.OnCore, f.svc.CoreTask = func(context.Context, string) bool { return true }, h.d.coreTask
+			req := WorktreeNewRequest{Dir: f.main, Task: "review", From: from, Agent: "false && claude"}
+			_, err := f.svc.New(t.Context(), req)
+			if err == nil || !strings.Contains(err.Error(), "exited 1. If the setup failed, ") || !strings.Contains(err.Error(), "herdsman clean review. If that refuses, ") || strings.Contains(err.Error(), "herdsman up") {
+				t.Fatalf("got %v", err)
+			}
+			for _, terminal := range w.Core.Live() {
+				w.Core.Mutate(terminal["address"].(string), func(m map[string]any) { m["state"], m["reason"] = "finished", "exited" })
+			}
+			req.Agent = "true && claude"
+			if _, err := f.svc.New(t.Context(), req); err == nil {
+				t.Error("the worktree did not have to be freed first")
+			}
+			clean := WorktreeCleanRequest{Dir: f.main, Trees: plannedTrees(t, f.plan(WorktreeCleanPlanRequest{Selector: "review"}).Plans), PullRequestHeads: map[string]string{}}
+			done, err := f.svc.Clean(t.Context(), clean)
+			if from != "" && err == nil && len(done.Reports) == 1 && strings.Contains(done.Reports[0].Error, "--force goes on") {
+				clean.Force = true // The commits of a fork are on no remote of this repository.
+				done, err = f.svc.Clean(t.Context(), clean)
+			}
+			if err != nil || len(done.Reports) != 1 || done.Reports[0].Error != "" {
+				t.Fatalf("clean: %+v, %v", done.Reports, err)
+			}
+			if got, err := f.svc.New(t.Context(), req); err != nil || got.AgentName != "review" {
+				t.Errorf("the same name again: %+v, %v", got, err)
+			}
+		})
+	}
+}

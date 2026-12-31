@@ -164,19 +164,22 @@ func TestPickersFallThroughWithNoWorktrees(t *testing.T) {
 }
 
 func TestPlanOutput(t *testing.T) {
-	for _, c := range []struct{ name, script, want string }{
-		{"a plan that waits for consent hides the usage line", "echo the plan; echo no terminal >&2; exit 2", "the plan\n"},
-		{"a refusal shows why", "echo the plan; echo still runs >&2; exit 1", "the plan\nstill runs\n"},
-		{"a success is the plan", "echo the plan", "the plan\n"},
-		{"usage with no plan shows the error", "echo bad flag >&2; exit 2", "bad flag\n"},
+	for _, c := range []struct {
+		name, script, want string
+		planned            bool
+	}{
+		{"a plan that waits for consent hides the usage line", "echo the plan; echo no terminal >&2; exit 2", "the plan\n", true},
+		{"a refusal shows why", "echo the plan; echo still runs >&2; exit 1", "the plan\nstill runs\n", false},
+		{"a success is the plan", "echo the plan", "the plan\n", true},
+		{"usage with no plan shows the error", "echo bad flag >&2; exit 2", "bad flag\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := planOutput("/bin/sh", []string{"-c", c.script}); got != c.want {
-				t.Errorf("got %q want %q", got, c.want)
+			if got, planned := planOutput("/bin/sh", []string{"-c", c.script}); got != c.want || planned != c.planned {
+				t.Errorf("got %q, a plan is %v, want %q", got, planned, c.want)
 			}
 		})
 	}
-	if got := planOutput("/nonexistent/program", nil); !strings.Contains(got, "could not build the plan") {
+	if got, planned := planOutput("/nonexistent/program", nil); planned || !strings.Contains(got, "could not build the plan") {
 		t.Errorf("got %q", got)
 	}
 }
@@ -263,7 +266,7 @@ func TestConsentCarriesTheIDOfTheLastPlanShown(t *testing.T) {
 	t.Cleanup(func() { planProgram = old })
 	var asked []string
 	reply := "table\n" + planIDPrefix + "abc\n"
-	planProgram = func(argv []string) string { asked = argv; return reply }
+	planProgram = func(argv []string) (string, bool) { asked = argv; return reply, true }
 	common := consentCommon()
 	if got := common.Consent(); got != nil {
 		t.Errorf("consent before any plan: %q", got)
@@ -484,10 +487,26 @@ func TestPlanIDCoversAnUnreadablePlan(t *testing.T) {
 }
 
 func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
-	if got := withoutDaemon("herdsman: " + (&rpc.NotRunningError{Socket: "/x/run/daemon.sock"}).Error()); !strings.Contains(got, "There is no plan") || !strings.Contains(got, "Enter tries to start the installed service") || strings.Contains(got, "herdsman daemon") {
-		t.Errorf("got %q", got)
-	}
-	if got := withoutDaemon("start route r1"); got != "start route r1" {
-		t.Errorf("a plan was replaced: %q", got)
+	old := planProgram
+	t.Cleanup(func() { planProgram = old })
+	down := "herdsman up: " + (&rpc.NotRunningError{Socket: "/x/run/daemon.sock"}).Error() + "\n"
+	refused := "warning: w\nherdsman up: it is down, " + notStarted + ": why\n"
+	for name, c := range map[string]struct {
+		text       string
+		planned    bool
+		says, last string
+	}{
+		"a plan":                        {"start route r1\n", true, "start route r1", "r1"},
+		"a plan that quotes both texts": {down + refused, true, strings.TrimRight(down+refused, "\n"), "why"},
+		"another failure":               {"herdsman up: bad\n", false, "herdsman up: bad", "bad"},
+		"no daemon":                     {down, false, "There is no plan to show, because the daemon is not running.\nIf you confirm, herdsman tries to start", "when the daemon runs."},
+		"a start that is refused":       {refused, false, "There is no plan to show, and the route cannot start yet: warning: w\nit is down, " + notStarted + ": why\nOnce that is fixed, confirm", "before it starts anything."},
+		"a refusal that quotes the way": {refused + down, false, "There is no plan to show, and the route cannot start yet: ", "before it starts anything."},
+	} {
+		planProgram = func([]string) (string, bool) { return c.text, c.planned }
+		// The plain form does not go on with Enter alone.
+		if got := upPlan(nil); !strings.HasPrefix(got, c.says) || !strings.HasSuffix(got, c.last) || strings.Contains(got, "Enter") {
+			t.Errorf("%s: got %q", name, got)
+		}
 	}
 }

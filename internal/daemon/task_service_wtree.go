@@ -916,6 +916,8 @@ func (s *WorktreeService) enterCore(ctx context.Context, r *repository, req Work
 	}
 	got, err := s.CoreTask(ctx, q)
 	if err != nil {
+		err = route.AfterSetup(err, len(spec.Prelude), "look at what it did and correct the cause. Free this worktree with: herdsman clean "+resp.Task+
+			". If that refuses, it says why. Once the worktree is gone, repeat the herdsman new command")
 		return fmt.Errorf("the agent did not start on herdr-core: %w", err)
 	}
 	resp.AgentName = resp.Task
