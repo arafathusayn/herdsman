@@ -349,6 +349,44 @@ func TestUsageMigrationKeepsNoOldYes(t *testing.T) {
 	wantUsageRows(t, c, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
 }
 
+func TestReadUsageOfServices(t *testing.T) {
+	c := usageStore(t, filepath.Join(dir(t), "a.db"))
+	second := UsageQueue{Org: usageAt.Org, Endpoint: "https://b.example"}
+	if err := c.Tx(func(tx Conn) error {
+		for _, e := range []struct {
+			q UsageQueue
+			NewUsageEvent
+		}{
+			{usageAt, NewUsageEvent{ID: "a", About: "one", Service: "s", Body: []byte("1")}},
+			{second, NewUsageEvent{ID: "a", About: "one", Service: "s", Body: []byte("1")}},
+			{second, NewUsageEvent{ID: "b", About: "two", Service: "s", Body: []byte("1")}},
+			{second, NewUsageEvent{ID: "c", About: "one", Service: "s", Body: []byte("2")}},
+			{usageAt, NewUsageEvent{ID: "d", Body: []byte("no service")}},
+			{usageAt, NewUsageEvent{ID: "e", Service: "s", Personal: true, Body: []byte("personal")}},
+			{UsageQueue{"other", usageAt.Endpoint}, NewUsageEvent{ID: "f", Service: "s", Body: []byte("other")}},
+		} {
+			if err := PutUsageEventIn(tx, e.q, e.NewUsageEvent); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	markUsage(t, c, nextUsage(t, c, 1)[0], UsageSent, true)
+	var got []string
+	if err := ReadUsageOfServices(c, "acme", func(about string, body []byte) error { got = append(got, about+" "+string(body)); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Sort(got); !slices.Equal(got, []string{"one 1", "one 2", "two 1"}) {
+		t.Errorf("%q", got)
+	}
+	stop := errors.New("stop")
+	if err := ReadUsageOfServices(c, "acme", func(string, []byte) error { return stop }); !errors.Is(err, stop) {
+		t.Errorf("an error of the caller: %v", err)
+	}
+}
+
 func TestUsageOutboxKeepsTheNewestAndWhatWaits(t *testing.T) {
 	c := usageStore(t, filepath.Join(dir(t), "a.db"))
 	fill := func(prefix, state string, n int) {

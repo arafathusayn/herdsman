@@ -372,6 +372,14 @@ func LatestUsageEvents(c Conn, org string, limit int) ([]StoredUsageEvent, error
 	return storedUsageEvents(c, "SELECT seq, endpoint, body FROM usage_outbox WHERE org = ? AND seq > ? ORDER BY seq DESC LIMIT ?", org, 0, limit)
 }
 
+// ReadUsageOfServices calls back with each event of an organisation that is about the use
+// of a service and not about a personal account, whether it waits or not, and with the
+// names of its accounts. One that several queues have comes once. The body is only good
+// until each returns.
+func ReadUsageOfServices(c Conn, org string, each func(about string, body []byte) error) error {
+	return c.Query("SELECT DISTINCT about, body FROM usage_outbox WHERE org = ? AND personal = 0 AND service <> ''", []any{org}, func(r Row) error { return each(r.Text(0), r.Bytes(1)) })
+}
+
 func storedUsageEvents(c Conn, query, org string, after int64, limit int) ([]StoredUsageEvent, error) {
 	var out []StoredUsageEvent
 	err := c.Query(query, []any{org, after, max(limit, 0)}, func(r Row) error {
