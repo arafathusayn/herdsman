@@ -9,7 +9,7 @@ CREATE TABLE org (
   lost INTEGER                     -- since when counts can be missing, in unix seconds
 ) STRICT;
 CREATE TABLE session (             -- one session for one organisation
-  org TEXT NOT NULL REFERENCES org(org), session BLOB NOT NULL,  -- the digest of its secret
+  org TEXT NOT NULL REFERENCES org(org), session BLOB NOT NULL CHECK (length(session) = 32),  -- the digest of its secret
   state TEXT NOT NULL,             -- usage.State in JSON
   PRIMARY KEY (org, session)
 ) STRICT, WITHOUT ROWID;
@@ -18,14 +18,14 @@ CREATE TABLE report (              -- the outbox does not have it yet
   org TEXT NOT NULL REFERENCES org(org), endpoint TEXT NOT NULL,
   service TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, sign_in TEXT NOT NULL, series TEXT NOT NULL,
   event TEXT NOT NULL,             -- usage.Event in JSON
-  session BLOB NOT NULL, conversation TEXT NOT NULL, named INTEGER NOT NULL,  -- usage.Origin; nanoseconds
+  session BLOB NOT NULL CHECK (length(session) = 32), conversation TEXT NOT NULL, named INTEGER NOT NULL,  -- usage.Origin; nanoseconds
   replaced INTEGER NOT NULL CHECK (replaced IN (0, 1))
 ) STRICT;
 CREATE TABLE link (                -- one session of a tool
-  tool BLOB PRIMARY KEY,           -- the digest of the secret that the tool has
+  tool BLOB PRIMARY KEY CHECK (length(tool) = 32),  -- the digest of the secret that the tool has
   execution TEXT NOT NULL, service TEXT NOT NULL, address TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE member (              -- whose sessions it is
-  tool BLOB NOT NULL REFERENCES link(tool), org TEXT NOT NULL, session BLOB NOT NULL,
+  tool BLOB NOT NULL REFERENCES link(tool), org TEXT NOT NULL, session BLOB NOT NULL CHECK (length(session) = 32),
   PRIMARY KEY (tool, org), FOREIGN KEY (org, session) REFERENCES session(org, session)
 ) STRICT, WITHOUT ROWID;

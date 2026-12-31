@@ -52,7 +52,7 @@ type Link struct {
 // ErrUnwanted comes from a Write that nobody waits for any more.
 var ErrUnwanted = errors.New("the usage sessions are not wanted any more")
 
-// temporary begins the names of the folders in which a file is made.
+// temporary begins the names of the folders in which a file is made or read. A number follows.
 const temporary = ".usage-"
 
 // tables are all of them with their columns, each in the order of the first two.
@@ -121,7 +121,7 @@ func Write(path, program string, s Snapshot, wanted func() bool) (err error) {
 		return ErrUnwanted
 	}
 	// One of an older file would be taken for a part of this one.
-	if err := removeAll(beside(path)); err != nil {
+	if err := removeFiles(beside(path)); err != nil {
 		return err
 	}
 	if err := os.Rename(made, path); err != nil {
@@ -212,6 +212,25 @@ func (s Snapshot) write(tx sqlitefile.Conn) error {
 	return add("meta", "('digest', ?)", all)
 }
 
+// Aside moves the file at path into a folder of its own, and returns where it is now. A file that
+// ends or stops its reader is then not there for the next one. It stays where it is when it cannot
+// be moved. Remove deletes it in both places.
+func Aside(path string) string {
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
+		return path
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(path), temporary)
+	if err != nil {
+		return path
+	}
+	aside := filepath.Join(dir, filepath.Base(path))
+	if os.Rename(path, aside) != nil {
+		_ = os.Remove(dir)
+		return path
+	}
+	return aside
+}
+
 // Read returns the snapshot in the file at path, and leaves the file as it is. An error says
 // that all of it is of no use, also when only one value is. It is os.ErrNotExist when there is
 // no file.
@@ -248,13 +267,19 @@ func (s *Snapshot) read(tx sqlitefile.Conn) error {
 	}); err != nil {
 		return err
 	}
-	if err := tx.Query("SELECT org, state FROM session ORDER BY org, session", nil, func(r sqlitefile.Row) error {
+	if err := tx.Query("SELECT org, state, session FROM session ORDER BY org, session", nil, func(r sqlitefile.Row) error {
 		var state usage.State
-		err := decode(r.Bytes(1), &state)
-		one := s.Orgs[r.Text(0)]
+		if err := decode(r.Bytes(1), &state); err != nil {
+			return err
+		}
+		own, err := sessionKey(r.Bytes(2))
+		one, there := s.Orgs[r.Text(0)]
+		if err != nil || !there || own != state.Key || slices.Contains(slices.Collect(maps.Values(state.Days)), nil) {
+			return errValue
+		}
 		one.States = append(one.States, state)
 		s.Orgs[r.Text(0)] = one
-		return err
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -263,9 +288,13 @@ func (s *Snapshot) read(tx sqlitefile.Conn) error {
 		if err := decode(r.Bytes(7), &e); err != nil {
 			return err
 		}
+		from, err := sessionKey(r.Bytes(8))
+		one, there := s.Orgs[r.Text(0)]
+		if err != nil || !there {
+			return errValue
+		}
 		e.To = []string{r.Text(1)}
-		e.Origin = usage.Origin{Session: usage.SessionKey(r.Bytes(8)), Conversation: r.Text(9), By: r.Int64(10), Replaced: r.Int64(11) == 1}
-		one := s.Orgs[r.Text(0)]
+		e.Origin = usage.Origin{Session: from, Conversation: r.Text(9), By: r.Int64(10), Replaced: r.Int64(11) == 1}
 		one.Waiting = append(one.Waiting, usage.Handover{Service: r.Text(2), Events: []usage.Event{e},
 			Binding: usage.Binding{Person: usage.Person{Issuer: r.Text(3), Subject: r.Text(4), SignIn: r.Text(5)}, Series: r.Text(6)}})
 		s.Orgs[r.Text(0)] = one
@@ -275,12 +304,16 @@ func (s *Snapshot) read(tx sqlitefile.Conn) error {
 	}
 	links := map[usage.SessionKey]Link{}
 	if err := tx.Query("SELECT link.tool, execution, service, address, org, session FROM link JOIN member USING (tool)", nil, func(r sqlitefile.Row) error {
-		tool := usage.SessionKey(r.Bytes(0))
+		tool, err := sessionKey(r.Bytes(0))
+		own, failed := sessionKey(r.Bytes(5))
+		if _, there := s.Orgs[r.Text(4)]; !there || err != nil || failed != nil {
+			return errValue
+		}
 		l, there := links[tool]
 		if !there {
 			l = Link{Tool: tool, Execution: r.Text(1), Service: r.Text(2), Address: r.Text(3), Members: map[string]usage.SessionKey{}}
 		}
-		l.Members[r.Text(4)] = usage.SessionKey(r.Bytes(5))
+		l.Members[r.Text(4)] = own
 		links[tool] = l
 		return nil
 	}); err != nil {
@@ -290,6 +323,16 @@ func (s *Snapshot) read(tx sqlitefile.Conn) error {
 	return nil
 }
 
+// errValue quotes nothing of the file.
+var errValue = errors.New("a value is not what it should be")
+
+func sessionKey(raw []byte) (key usage.SessionKey, err error) {
+	if len(raw) != len(key) {
+		return key, errValue
+	}
+	return usage.SessionKey(raw), nil
+}
+
 // decode takes one value, and no field that this version does not know. A number in a report
 // stays as it is, or it would be another report.
 func decode(raw []byte, v any) error {
@@ -297,7 +340,7 @@ func decode(raw []byte, v any) error {
 	d.UseNumber()
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil {
-		return errors.New("a value is not what it should be") // The error of the decoder quotes it.
+		return errValue // The error of the decoder quotes it.
 	}
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("there is more than one value")
@@ -305,18 +348,25 @@ func decode(raw []byte, v any) error {
 	return nil
 }
 
-// Remove deletes the file at path, all that SQLite keeps beside it, and what a Write left that
-// did not end. After an error the file can still be there, also after a power cut.
+// Remove deletes the file at path, all that SQLite keeps beside it, and the folders of a Write or
+// an Aside that did not end. After an error the file can still be there, also after a power cut.
 func Remove(path string) error {
 	dir := filepath.Dir(path)
-	gone := append(beside(path), path)
 	all, err := os.ReadDir(dir)
+	// The folders go first. A Write of the daemon before that still runs has its file in one, and
+	// cannot put it in this place any more.
 	for _, one := range all {
-		if strings.HasPrefix(one.Name(), temporary) {
-			gone = append(gone, filepath.Join(dir, one.Name()))
+		if one.IsDir() && own(one.Name()) {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(dir, one.Name())))
 		}
 	}
-	return errors.Join(err, removeAll(gone), syncPath(dir))
+	return errors.Join(err, removeFiles(append(beside(path), path)), syncPath(dir))
+}
+
+// own says whether a folder has a name that os.MkdirTemp made for this package.
+func own(name string) bool {
+	number, ours := strings.CutPrefix(name, temporary)
+	return ours && number != "" && strings.Trim(number, "0123456789") == ""
 }
 
 // beside are the files that SQLite can keep for the one at path.
@@ -324,9 +374,12 @@ func beside(path string) []string {
 	return []string{path + "-wal", path + "-shm", path + "-journal"}
 }
 
-func removeAll(paths []string) (err error) {
+// removeFiles deletes no folder that has something in it.
+func removeFiles(paths []string) (err error) {
 	for _, path := range paths {
-		err = errors.Join(err, os.RemoveAll(path))
+		if gone := os.Remove(path); !errors.Is(gone, os.ErrNotExist) {
+			err = errors.Join(err, gone)
+		}
 	}
 	return err
 }

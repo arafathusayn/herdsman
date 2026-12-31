@@ -201,7 +201,7 @@ func TestASnapshotThatNobodyWantsAnyMore(t *testing.T) {
 func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 	dir := filepath.Join(filepath.Dir(place(t)), "[a]*")
 	path := filepath.Join(dir, "usage.db")
-	for _, name := range []string{"usage.db", "usage.db-wal", "usage.db-shm", "usage.db-journal", ".usage-1/usage.db", "another"} {
+	for _, name := range []string{"usage.db", "usage.db-wal", "usage.db-shm", "usage.db-journal", ".usage-1/usage.db", ".usage-notes", ".usage-old/x", ".usage-", "another"} {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700), os.WriteFile(filepath.Join(dir, name), nil, 0o600)); err != nil {
 			t.Fatal(err)
 		}
@@ -211,8 +211,17 @@ func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || files[0].Name() != "another" {
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 4 {
 		t.Errorf("%v, %v", files, err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "of somebody"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(path); err == nil {
+		t.Error("it says that a folder in the place is gone")
+	}
+	if err := errors.Join(os.Remove(filepath.Join(path, "of somebody")), os.Remove(path)); err != nil {
+		t.Errorf("the folder in the place: %v", err)
 	}
 	defer func(before func(*os.File) error) { fsync = before }(fsync)
 	fsync = func(*os.File) error { return errors.New("the disk does not answer") }
