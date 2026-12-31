@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/guard"
@@ -164,6 +167,69 @@ func TestAnOldAnswerIsNotReady(t *testing.T) {
 	if h.good.Store(&old); h.ready() {
 		t.Error("ready while the check hangs")
 	}
+}
+
+// A check that only waited for too long says nothing about the Cloud. The last good one counts
+// for as long as it does while a check hangs. Every other trouble counts at once.
+func TestALateCheckLeavesTheLastGoodOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var trouble error
+		waits := func(ctx context.Context) error { <-ctx.Done(); return errors.Join(trouble, ctx.Err()) }
+		works := func(context.Context) error { return nil }
+		h := NewHealth(waits, slog.New(slog.DiscardHandler))
+		check := func(what string, by func(context.Context) error, ready bool) {
+			t.Helper()
+			h.check = by
+			if err := h.Check(t.Context()); (err == nil) != (what == "good") || h.ready() != ready {
+				t.Errorf("%s: %v, ready: %v", what, err, h.ready())
+			}
+		}
+		check("late at the start", waits, false)
+		check("good", works, true)
+		for range 5 { // Each takes five seconds.
+			check("late", waits, true)
+		}
+		check("late for thirty seconds", waits, false)
+		check("good", works, true)
+		check("late and wrapped", func(ctx context.Context) error { return fmt.Errorf("the store: %w", waits(ctx)) }, true)
+		for _, trouble = range []error{people.ErrClock, os.ErrClosed, errors.New("the disk")} {
+			check("good", works, true)
+			check("late with "+trouble.Error(), waits, false)
+			trouble = nil
+			check("late behind it", waits, false)
+		}
+		check("good", works, true)
+	})
+}
+
+// A check that is late is no wrong clock, and the log does not say that the Cloud is not ready.
+func TestTheLogTellsALateCheckFromABadOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
+		var log bytes.Buffer
+		h := NewHealth(func(ctx context.Context) error {
+			switch asked.Add(1) {
+			case 1:
+				return nil
+			case 2:
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return people.ErrClock
+		}, slog.New(slog.NewTextHandler(&log, nil)))
+		if err := h.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithTimeout(t.Context(), 25*time.Second)
+		defer stop()
+		if err := h.watch(ctx); err != nil {
+			t.Error(err)
+		}
+		lines := strings.Split(strings.TrimSpace(log.String()), "\n")
+		if len(lines) != 2 || !strings.Contains(lines[0], `"a check took too long" clock=false`) || !strings.Contains(lines[1], `"not ready" clock=true`) {
+			t.Error(log.String())
+		}
+	})
 }
 
 func TestItEndsWhenTheClockStaysWrong(t *testing.T) {

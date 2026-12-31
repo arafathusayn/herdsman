@@ -24,7 +24,7 @@ A server of the Cloud needs settings, a key for its receipts ([ADR 0048](0048-ho
 
 **Each route names its rule, or the server does not start.** A rule is one of these: open, with the reason; a person who is signed in, with the actions that the use case asks the rights for; or a usage report, with its action. The two for a browser are in [ADR 0061](0061-how-a-browser-signs-in-to-the-cloud.md). The routes are fixed when the guard is made. A route is one method and one exact path in its plain spelling, because a proxy could read an encoded path in another way. Everything else gets the same "not found, or not yours". The guard only says who asks. The use case decides in its transaction what that person may do.
 
-**The guard answers a trouble that can pass with a 503 and a time to wait,** also when a handler fails. `/readyz` does the same. Some senders drop what they have at a 500.
+**The guard answers a trouble that can pass with a 503 and a time to wait,** also when a handler fails. `/readyz` does the same. A check that only waited for too long leaves the last good one, which counts for 30 seconds. Every other trouble counts at once. Some senders drop what they have at a 500.
 
 **The log has names that are ours:** the route, its rule, the status, the time taken and a word for a refusal. The path that was asked, the address of the caller, the token, and the text of an unknown error are not in it.
 
