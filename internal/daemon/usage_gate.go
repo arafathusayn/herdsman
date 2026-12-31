@@ -144,8 +144,9 @@ func (d *Daemon) stopUsage() (clean bool) {
 		all.Wait()
 		d.leaveUsage(inside, &file)
 	})
-	file.drop()
-	if !inside || !ended {
+	if accepted := file.drop(); accepted && !ended {
+		d.logf("usage: the sessions are not written to the end yet, so the daemon ends without waiting for it; the next start says whether they go on")
+	} else if !inside || !ended {
 		d.logf("usage: something does not end, so the daemon ends without it, and its sessions do not go on after the next start")
 	}
 	return inside && ended

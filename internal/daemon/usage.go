@@ -76,7 +76,8 @@ type usageReceiver struct {
 	passed map[string]usage.Rules
 	lost   map[string]time.Time // the losses that the log has already
 	// held are those with sessions of the last daemon, until their sign-in is checked.
-	held map[string]bool
+	held   map[string]bool
+	answer *time.Timer // ends the wait for their checks
 	// stale says why the sessions of the last daemon can still count at the next start. Then
 	// this one reports nothing, or that would be reported twice. run is the name of this
 	// daemon in daemon.json, once it has one. Nothing of one that is nameless goes on.
@@ -109,6 +110,7 @@ type counted struct {
 	begun          bool
 	url            string   // where its tool sends to
 	asks           []string // the organisations where one of the last daemon is not taken up yet
+	over           bool     // its tool has ended, and those organisations do not know it yet
 	// secret is only there for a launch on core that is not registered yet, because
 	// its tool gets it with the registration.
 	secret string
@@ -584,8 +586,14 @@ func (u *usageReceiver) end(execution string) {
 
 // endIn is end for a caller that holds u.mu.
 func (u *usageReceiver) endIn(execution string) {
-	if one, ok := u.sessions[execution]; ok {
+	one, there := u.sessions[execution]
+	if !there {
+		return
+	}
+	u.group.End(one.key)
+	if one.over = true; len(one.asks) > 0 {
+		u.sessions[execution] = one
+	} else {
 		delete(u.sessions, execution)
-		u.group.End(one.key)
 	}
 }

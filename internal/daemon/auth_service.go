@@ -537,6 +537,9 @@ func (s authRPC) Logout(ctx context.Context, req *daemonv1.AuthServiceLogoutRequ
 		return nil, authFailure(err)
 	}
 	told, err := s.d.account(org).SignOut(ctx)
+	if _, found, failed := (peopleStore{s.d, org}).Read(); failed == nil && !found {
+		s.d.signInIsChecked(org) // Nobody is left to compare with the keychain.
+	}
 	s.d.checkUsage()
 	if err != nil {
 		return nil, authFailure(err)

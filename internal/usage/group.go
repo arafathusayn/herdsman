@@ -35,6 +35,7 @@ type Group struct {
 // joint is one session of every organisation that it is reported to.
 type joint struct {
 	begun   bool
+	over    bool                    // nothing counts any more; those that wait still finish their days
 	members map[*Tracker]SessionKey // the session of each tracker
 	// waiting are those that an earlier daemon had, and that no Resume was for.
 	waiting map[*Tracker]SessionKey
@@ -77,7 +78,8 @@ func (g *Group) Proceed(orgs ...string) {
 
 // Resume takes a session of an earlier daemon up at an organisation, whose tool still runs. One
 // that cannot go on there is over there. After any other error it waits for another Resume.
-// One that was taken up already just goes on.
+// One that was taken up already just goes on. One that End was called for only notes on its days
+// that something is missing, and hands over what waits.
 func (g *Group) Resume(id SessionKey, org string) error {
 	g.resumes.Lock()
 	defer g.resumes.Unlock()
@@ -105,12 +107,12 @@ func (g *Group) Resume(id SessionKey, org string) error {
 	}
 	g.mu.Lock()
 	_, waits = s.waiting[t]
-	ended := !waits || g.sessions[id] != s // by somebody else meanwhile
+	ended := !waits || s.over || g.sessions[id] != s // by somebody else meanwhile
 	if !ended && !over {
 		s.members[t] = own
 	}
 	delete(s.waiting, t)
-	if s.empty() && !ended {
+	if s.empty() && g.sessions[id] == s {
 		delete(g.sessions, id)
 	}
 	g.mu.Unlock()
@@ -393,11 +395,17 @@ func newSecret() (string, error) {
 	return hex.EncodeToString(random), nil
 }
 
-// End forgets a session.
+// End ends a session, and nothing of it counts any more. An organisation that it waits for
+// still needs its Resume.
 func (g *Group) End(id SessionKey) {
-	members := g.members(id)
+	var members map[*Tracker]SessionKey
 	g.mu.Lock()
-	delete(g.sessions, id)
+	if s := g.sessions[id]; s != nil {
+		members, s.members, s.over = s.members, map[*Tracker]SessionKey{}, true
+		if s.empty() {
+			delete(g.sessions, id)
+		}
+	}
 	g.mu.Unlock()
 	for t, own := range members {
 		t.End(own)
@@ -419,7 +427,7 @@ func (g *Group) ready(id SessionKey) (members map[*Tracker]SessionKey, all bool)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	s := g.sessions[id]
-	if s == nil {
+	if s == nil || s.over {
 		return nil, true
 	}
 	for t := range s.waiting {

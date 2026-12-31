@@ -95,7 +95,7 @@ func (d *Daemon) takeUsage() {
 	defer u.gate.leave()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	left, err := localfile.Read(d.usageSnapshot(), d.cfg.Version)
+	left, err := localfile.Read(localfile.Aside(d.usageSnapshot()), d.cfg.Version)
 	d.crash("usage.read")
 	before, none := d.info, errors.Is(err, os.ErrNotExist)
 	if none && before.UsageRun == "" {
@@ -179,33 +179,39 @@ func (d *Daemon) putUsage(db store.Conn, left localfile.Snapshot) {
 	}
 	u.group.Take(links)
 	names := slices.Collect(maps.Keys(u.orgs))
-	time.AfterFunc(usageAnswer, func() { u.group.Proceed(names...) })
+	u.answer = time.AfterFunc(usageAnswer, func() { u.group.Proceed(names...) })
 }
 
 // resumeUsage takes the sessions of the last daemon up for the organisations that get reports.
-// One whose tool runs no more, or sends to another address, is taken up too, so that its days
-// say that something is missing, and then ends. The caller holds u.mu.
+// It decides for all organisations of a session at once, before any of them takes it up: one
+// whose tool runs no more, or sends to another address, is over for all of them. It is taken up
+// all the same, so that its days say that something is missing. The caller holds u.mu.
 func (d *Daemon) resumeUsage(u *usageReceiver, db store.Conn, people map[string]usage.Person) {
 	for execution, one := range u.sessions {
 		if len(one.asks) == 0 {
 			continue
 		}
-		e, goes, err := d.goesOn(db, execution, one)
-		if err != nil {
-			d.logf("usage: the session of %s waits: %v", execution, err)
-			continue // The next check asks again.
+		if !one.over {
+			e, goes, err := d.goesOn(db, execution, one)
+			if err != nil {
+				d.logf("usage: the session of %s waits: %v", execution, err)
+				continue // The next check asks again.
+			}
+			one.agent = e.Agent
+			if !goes {
+				one.over = true
+				u.group.End(one.key)
+			}
 		}
-		one.agent = e.Agent
 		one.asks = slices.DeleteFunc(slices.Clone(one.asks), func(org string) bool {
 			if _, there := people[org]; !there {
-				_, waits := u.orgs[org]
-				return !waits
+				return !u.held[org] // Nobody asks for it there any more.
 			}
 			err := u.group.Resume(one.key, org)
 			return err == nil || errors.Is(err, usage.ErrOff) || errors.Is(err, usage.ErrUnknown)
 		})
 		u.sessions[execution] = one
-		if len(one.asks) == 0 && (!goes || !u.group.Known(one.key)) {
+		if len(one.asks) == 0 && !u.group.Known(one.key) {
 			u.endIn(execution)
 		}
 	}
@@ -241,34 +247,27 @@ func (d *Daemon) nameRun() {
 	}
 }
 
-// publication keeps the end of the daemon and the write of its snapshot apart: either it is
-// not published any more, or the end waits until it is whole on the disk.
+// publication is the one answer to whether a snapshot may still take its place. Nobody waits for
+// it: one that got a yes and hangs after that belongs to the daemon that ends. The next start
+// deletes the folder with its file first, and so it cannot come later.
 type publication struct {
-	mu             sync.Mutex
-	begun, dropped bool
+	mu                sync.Mutex
+	accepted, dropped bool
 }
 
-// wanted says whether the snapshot may take its place. After a yes, written has to follow.
 func (p *publication) wanted() bool {
 	p.mu.Lock()
-	if p.dropped {
-		p.mu.Unlock()
-		return false
-	}
-	p.begun = true
-	return true
+	defer p.mu.Unlock()
+	p.accepted = !p.dropped
+	return p.accepted
 }
 
-func (p *publication) written() {
-	if p.begun {
-		p.mu.Unlock()
-	}
-}
-
-func (p *publication) drop() {
+// drop says whether there was a yes before.
+func (p *publication) drop() (accepted bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.dropped = true
+	return p.accepted
 }
 
 // leaveUsage gives up the sessions, and leaves them to the next daemon if everything else has
@@ -277,6 +276,9 @@ func (d *Daemon) leaveUsage(ended bool, file *publication) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.answer != nil {
+		u.answer.Stop()
+	}
 	u.close()
 	waiting := strings.Join(u.group.Waiting(), ", ")
 	kept := false
@@ -305,6 +307,11 @@ func (d *Daemon) writeUsage(u *usageReceiver, file *publication) error {
 	if len(u.passed) > 0 {
 		return errors.New("they do not follow the settings yet")
 	}
+	// The rest of the time is for what has to close.
+	late := func() bool { return u.gate.left() <= 0 }
+	if late() {
+		return errors.New("the time of the stop is over")
+	}
 	db := d.usageDB()
 	if db == nil {
 		return errors.New("the database is closed already")
@@ -330,9 +337,14 @@ func (d *Daemon) writeUsage(u *usageReceiver, file *publication) error {
 			s.Links = append(s.Links, localfile.Link{Tool: one.key, Execution: execution, Service: one.service, Address: one.url, Members: members})
 		}
 	}
-	defer file.written()
 	d.crash("usage.leaving")
-	err = localfile.Write(d.usageSnapshot(), d.cfg.Version, s, file.wanted)
+	err = localfile.Write(d.usageSnapshot(), d.cfg.Version, s, func() bool {
+		if late() || !file.wanted() {
+			return false
+		}
+		d.crash("usage.accepted")
+		return true
+	})
 	d.crash("usage.left")
 	return err
 }

@@ -199,6 +199,7 @@ func TestAStopSaysWhatIsLost(t *testing.T) {
 					allow()
 				}
 				c.before(u)
+				u.d.usage.gate.close() // The time of the stop begins.
 				u.d.leaveUsage(ended, &publication{})
 				if n := strings.Count(u.logged(), say+": acme"); n != c.lines {
 					t.Errorf("%d lines in the log:\n%s", n, u.logged())

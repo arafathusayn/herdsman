@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/localfile"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/usagetest"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
@@ -326,8 +329,8 @@ func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 				l.uses(2)
 			}
 			l.restart()
-			// A daemon without a name leaves nothing, and says so.
-			if l.known() == c.name && c.reports || (l.lostSince() != 0) != (c.name && c.reports) {
+			// A daemon without a name leaves nothing, and the next one says so.
+			if l.known() == c.name || (l.lostSince() != 0) != c.name {
 				t.Errorf("the next one: known %v, lost since %d", l.known(), l.lostSince())
 			}
 			n, _ := l.tokens("acme")
@@ -339,49 +342,23 @@ func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 }
 
 // A stop that takes too long leaves no snapshot, and what comes late touches nothing of the
-// next daemon. One that is published already is waited for.
+// next daemon.
 func TestALateSnapshotIsNotPublished(t *testing.T) {
 	l := newLasting(t)
+	said := l.logs()
 	l.uses(5)
-	hangs, release := make(chan struct{}), make(chan struct{})
-	l.d.cfg.Crash = func(point string) {
-		if point == "usage.leaving" {
-			close(hangs)
-			<-release
-		}
+	release := l.hangs("usage.leaving")
+	if !strings.Contains(said(), "do not go on") {
+		t.Errorf("it does not say so:\n%s", said())
 	}
-	l.d.usage.gate.limit = 200 * time.Millisecond
-	late := l.d
-	l.inner.stop()
-	<-hangs
 	l.start()
 	if l.known() || l.lostSince() == 0 {
 		t.Errorf("known %v, lost since %d", l.known(), l.lostSince())
 	}
-	close(release)
-	late.usage.mu.Lock() // It has come to its end then.
-	if len(late.usage.orgs) != 0 {
-		t.Error("the end does not go on")
-	}
-	late.usage.mu.Unlock()
+	release()
 	files, err := os.ReadDir(l.d.runDir())
 	if err != nil || slices.ContainsFunc(files, func(f os.DirEntry) bool { return strings.Contains(f.Name(), "usage") }) {
 		t.Errorf("%v, %v", files, err)
-	}
-	var file publication
-	if !file.wanted() {
-		t.Fatal("nobody wants it")
-	}
-	dropped := make(chan struct{})
-	go func() { file.drop(); close(dropped) }()
-	select {
-	case <-dropped:
-		t.Error("the stop does not wait for a snapshot that is on its way to its place")
-	case <-time.After(50 * time.Millisecond):
-	}
-	file.written()
-	if <-dropped; file.wanted() {
-		t.Error("it is still wanted after the end")
 	}
 }
 
@@ -396,19 +373,8 @@ func TestAnOrganisationWaitsForItsCheck(t *testing.T) {
 	l.inner.cfg.Secrets = secrets
 	defer func(before time.Duration) { usageAnswer = before }(usageAnswer)
 	usageAnswer = time.Hour
-	begin := func() {
-		t.Helper()
-		l.inner.start()
-		l.authRPC = authRPC{l.inner.d}
-		for deadline := time.Now().Add(10 * time.Second); !l.d.signInChecked("acme") || !l.open(); time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("it does not begin")
-			}
-		}
-		l.d.checkUsage()
-	}
 	l.inner.stop()
-	begin()
+	l.begin("acme")
 	allow()
 	if code := l.uses(1); code != http.StatusServiceUnavailable {
 		t.Errorf("before the answer: %d", code)
@@ -419,7 +385,7 @@ func TestAnOrganisationWaitsForItsCheck(t *testing.T) {
 	}
 	usageAnswer = 10 * time.Millisecond
 	l.inner.stop()
-	begin()
+	l.begin("acme")
 	for deadline := time.Now().Add(10 * time.Second); l.uses(1) != http.StatusOK; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("it waits for good")
@@ -432,7 +398,7 @@ func TestAnOrganisationWaitsForItsCheck(t *testing.T) {
 	secrets.stuck = nil
 	secrets.mu.Unlock()
 	l.inner.stop()
-	begin()
+	l.begin("acme")
 	l.d.auth.tidying.Wait()
 	l.uses(2)
 	here, _ := l.tokens("acme")
@@ -505,7 +471,7 @@ func TestADaemonThatIsKilled(t *testing.T) {
 	l.start()
 	l.inner.cfg.Crash, l.d.cfg.Crash = nil, nil
 	l.inner.stop()
-	for point, goesOn := range map[string]bool{"while it counts": false, "usage.leaving": false, "usage.left": true, "usage.read": true, "usage.removed": false, "usage.void": false} {
+	for point, goesOn := range map[string]bool{"while it counts": false, "usage.leaving": false, "usage.accepted": false, "usage.left": true, "usage.read": false, "usage.removed": false, "usage.void": false} {
 		if disks[point] == "" {
 			t.Errorf("%s never came", point)
 			continue
@@ -602,4 +568,222 @@ func (s lockedSecret) Load(ctx context.Context, name string) ([]byte, error) {
 		return nil, errors.New("locked")
 	}
 	return s.Secrets.Load(ctx, name)
+}
+
+// logs keeps what the daemons say from now on.
+func (l *lasting) logs() func() string {
+	var mu sync.Mutex
+	var all strings.Builder
+	keep := func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		all.WriteString(line + "\n")
+	}
+	l.d.cfg.Log, l.inner.cfg.Log = keep, keep
+	return func() string { mu.Lock(); defer mu.Unlock(); return all.String() }
+}
+
+// hangs lets this daemon stop while its snapshot hangs at a point, and says how it goes on.
+func (l *lasting) hangs(point string) (release func()) {
+	l.t.Helper()
+	reached, on, late := make(chan struct{}), make(chan struct{}), l.d
+	late.cfg.Crash = func(at string) {
+		if at == point {
+			close(reached)
+			<-on
+		}
+	}
+	late.usage.gate.limit = 200 * time.Millisecond
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); l.inner.stop() }()
+	<-reached
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		l.t.Error("the stop waits for it")
+		close(on)
+		<-stopped
+		return func() {}
+	}
+	return func() {
+		close(on)
+		late.usage.mu.Lock() // It has come to its end then.
+		defer late.usage.mu.Unlock()
+		if len(late.usage.orgs) != 0 {
+			l.t.Error("the end does not go on")
+		}
+	}
+}
+
+// A snapshot that hangs after its yes holds up no stop, and takes no place from the daemon after
+// the next one.
+func TestASnapshotThatHangsAfterItsYes(t *testing.T) {
+	l := newLasting(t)
+	said := l.logs()
+	l.uses(5)
+	release := l.hangs("usage.accepted")
+	if strings.Contains(said(), "do not go on") {
+		t.Errorf("nobody knows that yet:\n%s", said())
+	}
+	l.start()
+	if l.known() || l.lostSince() == 0 {
+		t.Errorf("known %v, lost since %d", l.known(), l.lostSince())
+	}
+	run := l.d.usage.run
+	if _, err := l.d.usage.reserve("another", "claude", "writer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.d.usage.confirm("another", l.d.usage.url(), l.d.now()); err != nil {
+		t.Fatal(err)
+	}
+	run = cmp.Or(run, l.d.usage.run)
+	l.inner.stop()
+	release()
+	left, err := localfile.Read(l.d.usageSnapshot(), testVersion)
+	if err != nil || left.Run != run || len(left.Links) != 1 {
+		t.Errorf("the run %q and %d sessions instead of %q, %v", left.Run, len(left.Links), run, err)
+	}
+	l.start()
+	if n, _ := l.tokens("acme"); n != 5 {
+		t.Errorf("%v tokens", n)
+	}
+}
+
+// One that is in its place already is there for the next daemon, whatever hangs after that.
+func TestASnapshotThatHangsInItsPlace(t *testing.T) {
+	l := newLasting(t)
+	said := l.logs()
+	l.uses(5)
+	release := l.hangs("usage.left")
+	if strings.Contains(said(), "do not go on") || strings.Contains(said(), "lost") {
+		t.Errorf("it is there:\n%s", said())
+	}
+	if l.start(); !l.known() || l.lostSince() != 0 {
+		t.Errorf("known %v, lost since %d", l.known(), l.lostSince())
+	}
+	release()
+	l.uses(3)
+	if l.restart(); !l.known() {
+		t.Error("the old one took it away")
+	}
+	if n, _ := l.tokens("acme"); n != 8 {
+		t.Errorf("%v tokens", n)
+	}
+}
+
+// The time that is kept for what closes is not for a snapshot.
+func TestNoSnapshotAfterTheTimeOfTheStop(t *testing.T) {
+	l := newLasting(t)
+	l.uses(5)
+	l.d.usage.gate.close()
+	l.d.usage.gate.mu.Lock()
+	l.d.usage.gate.until = time.Now() // The rest of the stop took it all.
+	l.d.usage.gate.mu.Unlock()
+	if l.inner.stop(); l.snapshot() {
+		t.Error("there is one")
+	}
+	if l.start(); l.known() || l.lostSince() == 0 {
+		t.Errorf("known %v, lost since %d", l.known(), l.lostSince())
+	}
+}
+
+// A tool that ended counts nowhere any more, also while an organisation still waits for its
+// check. That one notes later that something is missing.
+func TestAnEndCountsForEveryOrganisation(t *testing.T) {
+	defer func(before time.Duration) { usageAnswer = before }(usageAnswer)
+	for name, c := range map[string]struct {
+		answer time.Duration
+		late   func(l *lasting) identity.Secrets
+	}{
+		"the check fails": {time.Hour, func(l *lasting) identity.Secrets { return lockedSecret{l.keychain, "sign-in/late"} }},
+		"the check hangs": {time.Millisecond, func(l *lasting) identity.Secrets {
+			return &stuckSecrets{Secrets: l.keychain, stuck: []string{"sign-in/late"}}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			usageAnswer = c.answer
+			l := newLasting(t, "late")
+			l.uses(5)
+			l.inner.stop()
+			l.change("UPDATE executions SET desired_state = 'stopped'")
+			l.inner.cfg.Secrets = c.late(l)
+			for range 2 { // Also after one more restart.
+				l.begin("acme")
+				time.Sleep(20 * time.Millisecond) // The wait is over.
+				if code := l.uses(3); code != http.StatusNotFound || l.known() {
+					t.Errorf("%d, known %v", code, l.known())
+				}
+				if n, complete := l.tokens("acme"); n != 5 || complete {
+					t.Errorf("%v tokens, complete %v", n, complete)
+				}
+				if n, complete := l.tokens("late"); n != 5 || !complete {
+					t.Errorf("the one that waits: %v tokens, complete %v", n, complete)
+				}
+				l.inner.stop()
+			}
+			l.inner.cfg.Secrets = l.keychain
+			l.start()
+			if n, complete := l.tokens("late"); n != 5 || complete || len(l.d.usage.sessions) != 0 {
+				t.Errorf("%v tokens, complete %v, %d sessions", n, complete, len(l.d.usage.sessions))
+			}
+		})
+	}
+}
+
+// begin starts a daemon, and does not wait for the checks of the others.
+func (l *lasting) begin(org string) {
+	l.t.Helper()
+	l.inner.start()
+	l.authRPC = authRPC{l.inner.d}
+	for deadline := time.Now().Add(10 * time.Second); !l.d.signInChecked(org) || !l.open(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			l.t.Fatal("it does not begin")
+		}
+	}
+	l.d.checkUsage()
+}
+
+// An organisation that is there but gets nothing keeps no session open at another one.
+func TestAPausedOrganisationHoldsNoEndUp(t *testing.T) {
+	l := newLasting(t, "late")
+	l.uses(5)
+	l.inner.stop()
+	l.change("UPDATE executions SET desired_state = 'stopped'")
+	if err := l.keychain.Delete(t.Context(), "sign-in/late"); err != nil {
+		t.Fatal(err)
+	}
+	l.start()
+	if n, complete := l.tokens("acme"); n != 5 || complete || len(l.d.usage.sessions) != 0 {
+		t.Errorf("%v tokens, complete %v, %d sessions", n, complete, len(l.d.usage.sessions))
+	}
+}
+
+// Somebody who signs out before the check leaves nothing to check.
+func TestASignOutBeforeTheCheckClosesThePort(t *testing.T) {
+	l := newLasting(t)
+	l.uses(5)
+	l.inner.cfg.Secrets = lockedSecret{l.keychain, "sign-in/acme"}
+	if l.restart(); !l.open() {
+		t.Fatal("nobody waits for the check")
+	}
+	_, _ = l.Logout(t.Context(), &daemonv1.AuthServiceLogoutRequest{Org: "acme"})
+	if l.open() || l.known() {
+		t.Errorf("open %v, known %v", l.open(), l.known())
+	}
+}
+
+// A file that ends its reader is not there for the start after it.
+func TestTheSnapshotIsAsideWhileItIsRead(t *testing.T) {
+	l := newLasting(t)
+	l.uses(5)
+	l.inner.stop()
+	l.inner.cfg.Crash = func(point string) {
+		if point == "usage.read" && l.snapshot() {
+			t.Error("it is still in its place")
+		}
+	}
+	if l.start(); !l.known() {
+		t.Error("it does not go on")
+	}
+	l.inner.cfg.Crash, l.d.cfg.Crash = nil, nil
 }

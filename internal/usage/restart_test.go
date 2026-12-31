@@ -320,8 +320,9 @@ func TestACheckThatFailedIsRepeated(t *testing.T) {
 // Whoever only reserved a session has no tool that could go on.
 func TestAStopLeavesNoStartBehind(t *testing.T) {
 	r := restart(t)
+	r.check(t, "a")
+	r.check(t, "b")
 	r.End(r.id)
-	r.Open("a")
 	if _, err := r.Reserve("claude"); err != nil {
 		t.Fatal(err)
 	}
@@ -381,5 +382,30 @@ func (r *restarted) open(t *testing.T) {
 	t.Helper()
 	if !r.Open("a") || !r.Open("b") {
 		t.Fatal("no tracker")
+	}
+}
+
+// A tool that ended counts for nobody any more, and each organisation notes at its own check that
+// something is missing.
+func TestAnEndReachesWhoWaits(t *testing.T) {
+	r := restart(t)
+	r.check(t, "a")
+	r.Proceed("b")
+	r.End(r.id)
+	if err := r.use(7); !errors.Is(err, usage.ErrUnknown) || r.Known(r.id) || tokens(r.a) != 5 {
+		t.Errorf("%v, %v tokens", err, tokens(r.a))
+	}
+	r.again(t)
+	r.End(r.id)
+	r.Open("b")
+	if err := r.Resume(r.id, "b"); !errors.Is(err, usage.ErrUnknown) {
+		t.Error(err)
+	}
+	days := r.b.named(usage.EventTokens)
+	if len(days) == 0 || days[len(days)-1].Attributes["tokens.complete"] != false || tokens(r.b) != 5 {
+		t.Errorf("%+v", days)
+	}
+	if parts, links, err := r.Leave(); err != nil || len(parts["b"].States)+len(links) != 0 {
+		t.Errorf("%+v, %v, %v", parts["b"], links, err)
 	}
 }
