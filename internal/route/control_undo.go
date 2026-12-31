@@ -5,6 +5,23 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime"
 )
 
+// DeletedRoute is a route that a finished delete removed, and the places of its files.
+type DeletedRoute struct{ Name, Folder, Inbox string }
+
+// DeletedRouteOf reads the route of a delete operation.
+func DeletedRouteOf(del *ops.Operation) (DeletedRoute, bool) {
+	if del == nil || del.Kind != KindDelete || del.State != ops.OpDone {
+		return DeletedRoute{}, false
+	}
+	for _, st := range del.Steps {
+		if st.Effect == effectRemove {
+			d, err := decode(st)
+			return DeletedRoute{Name: d.Route, Folder: d.Folder, Inbox: d.Inbox}, err == nil
+		}
+	}
+	return DeletedRoute{}, false
+}
+
 // ForgottenChannel is the daemon channel a finished delete forgot: the route,
 // its repository and the inbox its forget step named, the Herdr socket a TUI
 // route was registered with, and the backend. ok is false for a delete that

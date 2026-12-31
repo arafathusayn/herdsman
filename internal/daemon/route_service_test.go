@@ -543,8 +543,12 @@ func TestDeleteThroughTheServiceIsUndoneByUndo(t *testing.T) {
 	if _, err := os.Stat(note); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the route folder stayed: %v", err)
 	}
-	if _, err := dialOps(t, h.ph).Undo(ctx, &daemonv1.UndoRequest{Snapshot: res.GetResult().GetOperation()}); err != nil {
+	undo, err := dialOps(t, h.ph).Undo(ctx, &daemonv1.UndoRequest{Snapshot: res.GetResult().GetOperation()})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if r := undo.GetRoute(); r.GetName() != "harbor" || r.GetFolder() != got.GetStart().GetFolder() || r.GetInbox() != got.GetStart().GetInbox() {
+		t.Fatalf("the undo names %v", r)
 	}
 	if raw, err := os.ReadFile(note); err != nil || string(raw) != "keep me" {
 		t.Fatalf("%q %v", raw, err)

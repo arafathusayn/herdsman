@@ -11,6 +11,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -149,7 +150,13 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	// The undo of a route delete brings the route back stopped, with the
 	// daemon channel its delete forgot.
 	res.Notes = append(res.Notes, s.d.restoreDeletedRoute(ctx, q.GetSnapshot())...)
-	return undoResponse(res), nil
+	answer := undoResponse(res)
+	if del, err := s.d.ops.Get(q.GetSnapshot()); err == nil {
+		if r, ok := route.DeletedRouteOf(del); ok {
+			answer.Route = &daemonv1.RestoredRoute{Name: r.Name, Folder: r.Folder, Inbox: r.Inbox}
+		}
+	}
+	return answer, nil
 }
 
 func undoResponse(res *ops.UndoResult) *daemonv1.UndoResponse {

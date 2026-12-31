@@ -202,7 +202,17 @@ func TestForgottenChannelOfADelete(t *testing.T) {
 	if !ok || ch.Route != "harbor" || ch.Inbox == "" || ch.Backend != runtime.BackendTUI || ch.HerdrSocket == "" {
 		t.Fatalf("%+v %v", ch, ok)
 	}
+	if _, ok := route.DeletedRouteOf(op); ok {
+		t.Error("a delete that is not done removed a route")
+	}
+	op.State = ops.OpDone
+	if d, ok := route.DeletedRouteOf(op); !ok || d.Name != "harbor" || d.Inbox != ch.Inbox || d.Folder != route.Describe(start).Folder {
+		t.Errorf("the deleted route is %+v %v", d, ok)
+	}
 	op.Kind = route.KindStop
+	if _, ok := route.DeletedRouteOf(op); ok {
+		t.Error("a stop removed a route")
+	}
 	if _, ok := route.ForgottenChannelOf(op); ok {
 		t.Error("a stop forgot a channel")
 	}

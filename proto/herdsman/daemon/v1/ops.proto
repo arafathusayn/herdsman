@@ -32,6 +32,17 @@ message UndoResponse {
   bool original = 3;
   // What did not come back with the tree, and what to do about it.
   repeated string notes = 4;
+  // Set when the snapshot is of a deleted route, which this undo brought back.
+  RestoredRoute route = 5;
+}
+
+// RestoredRoute is a route after the undo of its delete. It is stopped, and its
+// folder and its inbox are in their own places, whatever the target is.
+message RestoredRoute {
+  string name = 1;
+  string folder = 2;
+  // Empty for a route without an inbox.
+  string inbox = 3;
 }
 
 message ExportRequest {
