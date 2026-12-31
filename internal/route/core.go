@@ -1098,7 +1098,7 @@ func coreEffects(deps Deps) map[string]ops.Effect {
 		effectCoreResume:    effect{deps, applyCoreResume, probeControlRow},
 		effectCoreStopping:  effect{deps, applyCoreStopping, probeCoreStopping},
 		effectCoreReport:    effect{deps, applyCoreReport, probeReportRow},
-		effectCoreReports:   effect{deps, applyCoreReports, probeReports},
+		effectCoreReports:   ops.OnlyWaits(effect{deps, applyCoreReports, probeReports}),
 		effectCoreRestart:   effect{deps, applyCoreRestart, probeCoreRestart},
 		effectCoreService:   effect{deps, applyCoreService, probeCoreService},
 		effectCoreQuiet:     effect{deps, applyCoreServiceStop, probeCoreServiceStop},
