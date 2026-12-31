@@ -423,7 +423,7 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 			return err
 		}
 		if ask == "" {
-			// Before the id goes: without it a stop would take any pane with the label.
+			// Before the id goes: a stop closes this pane by it.
 			if err := refuseRestored(ctx, c, d); err != nil {
 				return err
 			}
@@ -434,10 +434,15 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		if ask != "" {
 			return errors.New(ask)
 		}
-		for _, record := range []string{openedRecord(d), serviceStamp(d)} {
-			if err := removeFile(record); err != nil {
-				return err
-			}
+		if err := makeSteps(d); err != nil {
+			return err
+		}
+		// Not an empty record: with that a stop would take any pane with the label.
+		if err := replaceFile(openedRecord(d), []byte(noPane)); err != nil {
+			return err
+		}
+		if err := removeFile(serviceStamp(d)); err != nil {
+			return err
 		}
 	}
 	line, target := d.Line, ""
@@ -506,15 +511,16 @@ func askToClose(d stepData, pane, now string) string {
 	return fmt.Sprintf("%s has the new pane %s, and the %s in the pane %s does not work on that one; close it with herdr pane close %s, or give it another label if something else runs there, and run up again", d.Name, now, d.Label, pane, pane)
 }
 
-// refuseRestored refuses to start a service again whose pane is there with its id and its label.
+// refuseRestored refuses to start a service again whose pane is there, in the route's workspace,
+// with its id and its label, as ensurePane finds it.
 // The service is not in it any more, so the terminal is another one.
 func refuseRestored(ctx context.Context, c *herdr.Client, d stepData) error {
 	own, err := openedFor(d)
 	if err != nil || own == "" || d.afterPause() {
 		return err
 	}
-	open, err := openPane(ctx, c, own, "")
-	if err != nil || open == nil || labelOf(*open) != d.Label {
+	open, err := labelledPane(ctx, c, d.Workspace, d.Label, own)
+	if err != nil || open == "" {
 		return err
 	}
 	return errRestored(d, own)

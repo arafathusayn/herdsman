@@ -113,8 +113,9 @@ func herdrCommand(d stepData, command string) string {
 	return "HERDR_SOCKET_PATH=" + shellQuote(d.Socket) + " herdr " + command
 }
 
-// noPane stands in the record of a label whose pane ended with a stop. It is no pane's id, so
-// neither another pane with the label nor one that has the old id now counts as the route's.
+// noPane stands in the record of a label whose pane ended, with a stop or while the route ran.
+// It is no pane's id, so neither another pane with the label nor one that has the old id now
+// counts as the route's.
 const noPane = "none: stopped"
 
 // releasedRecord names the resume that has put the pane records of a stopped route in order.

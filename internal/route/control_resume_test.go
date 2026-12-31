@@ -470,6 +470,50 @@ func TestUpAgainAfterARestartOfHerdrKeepsTheServiceID(t *testing.T) {
 	}
 }
 
+// The pane that has the id and the label can be in another workspace. No advice names it then.
+func TestUpAgainNamesNoPaneOfAnotherWorkspace(t *testing.T) {
+	r := newRig(t)
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	e, done := r.engine()
+	defer done()
+	failed := drive(t, e, failingAfter(t, p.Spec, slices.IndexFunc(p.Spec.Steps, func(s ops.StepSpec) bool { return s.Key == "service:courier" })))
+	if failed.State != ops.OpFailed {
+		t.Fatalf("%s: %s", failed.State, failed.Reason)
+	}
+	pane := r.world.PaneByLabel("courier")
+	r.world.Restart()
+	c := herdr.New(r.srv.Socket)
+	snapshot, err := c.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := snapshot.Workspaces[0].ID
+	if err := c.Call(t.Context(), "workspace.rename", map[string]any{"workspace_id": theirs, "label": "theirs"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	typed := len(r.world.Inputs(pane))
+	op := drive(t, e, retried(t, p.Spec, failed, 2))
+	if op.State != ops.OpDone {
+		t.Errorf("%s: %s", op.State, op.Reason)
+	}
+	if n := len(r.world.Inputs(pane)); n != typed {
+		t.Errorf("%d lines went into the other workspace", n-typed)
+	}
+	if snapshot, err = c.Snapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	couriers := 0
+	for _, p := range snapshot.Panes {
+		if p.Label != nil && *p.Label == "courier" && p.WorkspaceID != theirs {
+			couriers++
+		}
+	}
+	if couriers != 1 {
+		t.Errorf("%d couriers in the route's workspace", couriers)
+	}
+}
+
 // People pause a route to go on later, also after a restart of the computer.
 func TestAPauseARestartOfHerdrAndAResume(t *testing.T) {
 	s := newStoppedRoute(t)
