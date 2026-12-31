@@ -489,6 +489,26 @@ func TestARemovalDuringAHeartbeat(t *testing.T) {
 	b.want("the heartbeat", b.beat(), "a 0")
 }
 
+// One that comes in between moves the place on for both, so the other session gets its turn.
+func TestAFlushDuringAnother(t *testing.T) {
+	b := newBeats(t, "a")
+	a := b.orgs["a"]
+	keys := []usage.SessionKey{a.begins("session"), a.begins("session")}
+	slices.SortFunc(keys, func(x, y usage.SessionKey) int { return bytes.Compare(x[:], y[:]) })
+	a.names[keys[0]], a.names[keys[1]] = "bad", "good"
+	for _, key := range keys {
+		a.counts(key)
+	}
+	a.refuse, a.saving = keys[0], 2*time.Second
+	var once sync.Once
+	a.tracker.Clock = func() time.Time { // It is read first when the sessions are known.
+		once.Do(func() { b.want("the one in between", b.beat()) })
+		return b.now()
+	}
+	b.must(a.tracker.Flush())
+	b.want("the other one", b.tried, "a good")
+}
+
 // Two at once share the place.
 func TestTwoFlushesAtOnce(t *testing.T) {
 	b := newBeats(t, "a")

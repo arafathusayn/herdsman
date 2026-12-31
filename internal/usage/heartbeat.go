@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"slices"
@@ -11,7 +12,7 @@ import (
 type visit struct {
 	*Tracker
 	name     string
-	sessions []*session
+	sessions []*session // in order
 	rows     bool
 }
 
@@ -22,7 +23,9 @@ func round(trackers map[string]*Tracker, last *string, clock func() time.Time) (
 	for name, t := range trackers {
 		visits = append(visits, t.visit(name))
 	}
-	visits = after(visits, *last, func(v *visit) string { return v.name })
+	slices.SortFunc(visits, func(a, b *visit) int { return cmp.Compare(a.name, b.name) })
+	next := max(0, slices.IndexFunc(visits, func(v *visit) bool { return v.name > *last }))
+	visits = slices.Concat(visits[next:], visits[:next])
 	b := newBudget(clock) // The looks, which wait for messages, take nothing of it.
 	for len(visits) > 0 && b.more() {
 		v := visits[0]
@@ -35,17 +38,8 @@ func round(trackers map[string]*Tracker, last *string, clock func() time.Time) (
 	return err
 }
 
-// after sorts by name, and begins with the first one after last.
-func after[T any](all []T, last string, name func(T) string) []T {
-	slices.SortFunc(all, func(a, b T) int { return cmp.Compare(name(a), name(b)) })
-	next := max(0, slices.IndexFunc(all, func(one T) bool { return name(one) > last }))
-	return slices.Concat(all[next:], all[:next])
-}
-
-// visit looks at the clock for every session, and puts them in the order of their turns.
+// visit looks at the clock for every session.
 func (t *Tracker) visit(name string) *visit {
-	t.place.Lock()
-	defer t.place.Unlock()
 	t.work.RLock()
 	defer t.work.RUnlock()
 	sessions := t.all()
@@ -56,7 +50,17 @@ func (t *Tracker) visit(name string) *visit {
 		}
 		s.mu.Unlock()
 	}
-	return &visit{t, name, after(sessions, t.place.session, func(s *session) string { return string(s.Key[:]) }), true}
+	slices.SortFunc(sessions, func(a, b *session) int { return bytes.Compare(a.Key[:], b.Key[:]) })
+	return &visit{t, name, sessions, true}
+}
+
+// next takes the session after the one that was looked at last, by this Flush or by another
+// one at the same time. The caller holds v.place.
+func (v *visit) next() *session {
+	at := max(0, slices.IndexFunc(v.sessions, func(s *session) bool { return string(s.Key[:]) > v.place.session }))
+	s := v.sessions[at]
+	v.sessions, v.place.session = slices.Delete(v.sessions, at, at+1), string(s.Key[:])
+	return s
 }
 
 // turn does one piece of work. Sessions and stored reports take turns too, and when one
@@ -93,9 +97,8 @@ func (v *visit) nextSession(b *budget) (worked bool, err error) {
 	err = v.settled(b)
 	v.work.Unlock()
 	for len(v.sessions) > 0 && !worked && b.more() {
-		s := v.sessions[0]
-		v.sessions, v.place.session, v.place.rows = v.sessions[1:], string(s.Key[:]), true
-		worked = v.flush(s, b)
+		v.place.rows = true
+		worked = v.flush(v.next(), b)
 	}
 	v.place.rows = v.place.rows || len(v.sessions) == 0
 	return worked, err
