@@ -935,7 +935,7 @@ func TestEnsureChecksWhatSystemdHasLoaded(t *testing.T) {
 				}
 				err := c.ensure()
 				next := "To start it with the service file that is there: herdsman daemon start"
-				if strings.HasPrefix(k.value, "/etc/") { // Another file, or a drop-in that cannot be read.
+				if strings.HasPrefix(k.value, "/etc/") || k.value == "yes" { // Another file, a drop-in that cannot be read, or not all is loaded.
 					next = "Look at the daemon with: herdsman daemon status"
 				}
 				if err == nil || k.value != "" && !strings.Contains(err.Error(), "systemctl --user cat herdsman-daemon.service. "+next) {

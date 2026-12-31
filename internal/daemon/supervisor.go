@@ -853,10 +853,16 @@ func (s *Supervisor) staleUnit(err error) error {
 		return err
 	}
 	u := s.installedUnit()
-	if _, another := u.runs(s.Binary, s.PrivateHome); another && !exists(u.program) {
+	if _, another := u.runs(s.Binary, s.PrivateHome); another && gone(u.program) {
 		return fmt.Errorf("%w; the program %s of the service file is not there. This herdsman can convert the data for good, so first make an export with that version when you still have it. To have a service for this one: %s. %s", err, u.program, s.command("install"), s.replaces())
 	}
 	return fmt.Errorf("%w; %s was not written for this herdsman (%s). %s", err, s.UnitPath(), s.Binary, s.lookHere())
+}
+
+// gone reports whether nothing is at path for sure. A link to nothing is gone too.
+func gone(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // Restart restarts the daemon, also when the running daemon's version

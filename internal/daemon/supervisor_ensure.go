@@ -311,10 +311,10 @@ func (s *Supervisor) ownFile() (installed bool, err error) {
 	}
 	have, err := readSmall(path, maxUnit)
 	if err != nil {
-		return false, fmt.Errorf("the service file cannot be read (%v). %s", err, s.serviceAdvice("start"))
+		return false, fmt.Errorf("the service file cannot be read (%v). %s", err, s.loadedAdvice())
 	}
 	if !s.wouldWrite(string(have)) {
-		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone. %s", path, s.Binary, s.serviceAdvice("start"))
+		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone. %s", path, s.Binary, s.loadedAdvice())
 	}
 	return true, nil
 }
@@ -327,7 +327,7 @@ func (s *Supervisor) checkLoaded() error {
 	if text, err := readSmall(path, maxUnit); err != nil {
 		return fmt.Errorf("the service file cannot be read (%v)", err)
 	} else if !s.wouldWrite(string(text)) {
-		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more. %s", path, s.Binary, s.serviceAdvice("start"))
+		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more. %s", path, s.Binary, s.loadedAdvice())
 	}
 	u, err := s.loadedUnit()
 	if err != nil {
@@ -357,13 +357,30 @@ func (s *Supervisor) notOurs(u loadedUnit) error {
 	case u.state == "masked":
 		// The link of this user in the usual folder is found before. This one is somewhere else.
 		next = fmt.Sprintf("for a mask that stays after a restart of the computer, run systemctl --user unmask %s. For one that does not, run systemctl --user unmask --runtime %s. When neither helps, the mask is for every user, so ask the administrator of this computer", systemdUnit, systemdUnit)
-	case u.file != "" && !sameExecutable(u.file, s.UnitPath()), !keepsProgram(u.dropIns):
-		// Another file can be for any folder, and a drop-in can name another program or folder.
+	case !s.fileDecides(u):
 		next += ". " + s.lookHere()
 	default:
 		next += ". " + s.serviceAdvice("start")
 	}
 	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes, so it was left alone; %s", systemdUnit, u.state, u.file, u.dropIns, u.stale, next)
+}
+
+// fileDecides reports whether the service file surely says which program systemd runs in which
+// folder. Another file can be for any, a drop-in can name others, and before a reload systemd
+// can know less than there is.
+func (s *Supervisor) fileDecides(u loadedUnit) bool {
+	return (u.file == "" || sameExecutable(u.file, s.UnitPath())) && keepsProgram(u.dropIns) && u.stale == "no"
+}
+
+// loadedAdvice is serviceAdvice for somebody who wants the service to run, after a look at what
+// systemd would run.
+func (s *Supervisor) loadedAdvice() string {
+	if s.goos() != "darwin" {
+		if u, err := s.loadedUnit(); err != nil || !s.fileDecides(u) {
+			return "It is not sure that systemd runs what the service file says, so look at it before you change anything: systemctl --user cat " + systemdUnit + ". " + s.lookHere()
+		}
+	}
+	return s.serviceAdvice("start")
 }
 
 // loadedUnit asks systemd. An answer that leaves something out is an error.
@@ -460,11 +477,11 @@ func (s *Supervisor) checkAccount() error {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrSchemaOlder):
-		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. %s", path, s.serviceAdvice("start"))
+		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. %s", path, s.loadedAdvice())
 	case errors.Is(err, store.ErrSchemaNewer):
 		return fmt.Errorf("the data is from a newer herdsman: %w", err)
 	}
-	return fmt.Errorf("the data cannot be checked: %w. A start can fail or convert it. %s", err, s.serviceAdvice("start"))
+	return fmt.Errorf("the data cannot be checked: %w. A start can fail or convert it. %s", err, s.loadedAdvice())
 }
 
 // EnsureRunning is for a command that found no daemon, and starts it. When it is not
