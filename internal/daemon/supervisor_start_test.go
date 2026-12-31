@@ -182,7 +182,7 @@ func TestTheServiceIsLeftAloneBesideADaemonOfTheSameFolder(t *testing.T) {
 					if code != 2 || !strings.Contains(out, `"code":"daemon_running"`) || strings.Contains(out, `"started"`) || strings.Contains(out, `"installed"`) {
 						t.Errorf("exit %d, %q", code, out)
 					}
-					if !strings.Contains(errb, stateLockName) || !strings.Contains(errb, "the service is unchanged") || !strings.Contains(errb, "herdsman daemon status") || strings.Contains(errb, "daemon stop") {
+					if !strings.Contains(errb, stateLockName) || !strings.Contains(errb, "the service is unchanged") || !strings.Contains(errb, "herdsman daemon --private-home "+c.ph+" status") || strings.Contains(errb, "daemon stop") {
 						t.Errorf("it says %q", errb)
 					}
 					c.onlyLooked()
@@ -287,4 +287,138 @@ func TestStartLooksTwiceAtADaemonThatIsStarting(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Who holds the lock of the account and who that of the folder decide together, for each of
+// the two commands. The table is that of beside.
+func TestWhoHoldsTheLocksDecides(t *testing.T) {
+	const service, another = 4242, 4343
+	records := map[string]func(ph string) string{
+		"nobody":  nil,
+		"service": func(ph string) string { return lockRecord(service, ph) },
+		"another": func(ph string) string { return lockRecord(another, ph) },
+		"unclear": func(string) string { return "" },
+		// The pid is read before the record turns out to be none.
+		"half a record": func(ph string) string {
+			return strings.Replace(lockRecord(service, ph), `"version":"1.0.0"`, `"version":1`, 1)
+		},
+	}
+	goesOn := map[string]bool{"nobody": true, "service": true}
+	for account, ofAccount := range records {
+		for folder, ofFolder := range records {
+			for _, command := range []string{"start", "install"} {
+				t.Run("account "+account+", folder "+folder+", "+command, func(t *testing.T) {
+					onBoth(t, func(t *testing.T, c *ensureCase) {
+						writeUnit(t, c.s, "the service")
+						var release []func()
+						for path, record := range map[string]func(string) string{AccountLockPath(c.home): ofAccount, filepath.Join(c.ph, stateLockName): ofFolder} {
+							if record != nil {
+								release = append(release, holdLock(t, path, record(c.ph)))
+							} else if err := os.WriteFile(path, []byte(lockRecord(another, c.ph)), 0o600); err != nil {
+								t.Fatal(err) // What a daemon that ended has left there.
+							}
+						}
+						// The service runs, whatever it holds.
+						c.s.Query = func(name string, args ...string) (string, error) {
+							if name == "launchctl" {
+								return "\tpid = 4242\n", nil
+							}
+							return "ActiveState=active\nMainPID=4242\n", nil
+						}
+						orders := 0
+						c.s.Run = func(_ string, args ...string) error {
+							orders++
+							if args[0] == "bootout" {
+								for _, free := range release {
+									free()
+								}
+							}
+							return nil
+						}
+						c.slowClock(nil)
+						var err error
+						if command == "start" {
+							err = c.s.Start()
+						} else {
+							_, err = c.s.Install()
+						}
+						_, refused := errors.AsType[*ErrRunning](err)
+						if good := goesOn[account] && goesOn[folder]; refused == good || good != (orders > 0) {
+							t.Errorf("%v, after %d orders", err, orders)
+						}
+						if refused && c.unit() != "the service" {
+							t.Error("the service file is another one")
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+func lockRecord(pid int, ph string) string {
+	b, _ := encode(AccountLock{PID: pid, Version: "1.0.0", Start: 1, PrivateHome: ph, Socket: SocketPath(ph)})
+	return string(b)
+}
+
+// The service runs in one folder, and install is to move it to one that a daemon by hand has.
+func TestInstallLeavesTheServiceInItsFolder(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		if _, err := c.s.Install(); err != nil {
+			t.Fatal(err)
+		}
+		before := c.unit()
+		other := newEnsureCase(t, c.s.goos())
+		other.underAnotherLock()
+		// Both daemons run in this process, so the record gets another pid.
+		if err := os.WriteFile(filepath.Join(other.ph, stateLockName), []byte(lockRecord(os.Getppid(), other.ph)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c.f.calls = nil
+		c.s.PrivateHome = other.ph
+		_, err := c.s.Install()
+		if _, refused := errors.AsType[*ErrRunning](err); !refused || !strings.Contains(err.Error(), filepath.Join(other.ph, stateLockName)) {
+			t.Errorf("install: %v", err)
+		}
+		c.onlyLooked()
+		if c.unit() != before || !lockHeld(c.home) || !lockHeld(other.ph) {
+			t.Error("the service or the other daemon is not as before")
+		}
+	})
+}
+
+// The installed service is for one folder, and start is called for another one.
+func TestStartKnowsTheFolderOfTheService(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		for _, folder := range []string{filepath.Join(c.dir, `an "other" $%\ folder & more`), c.ph + "/", "link", ""} {
+			unit := *c.s
+			unit.PrivateHome = folder
+			good := folder != "" && !strings.Contains(folder, "other")
+			if folder == "link" {
+				unit.PrivateHome = filepath.Join(c.dir, "link")
+				linkTo(t, c.ph, unit.PrivateHome)
+			}
+			text, err := unit.UnitText()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if folder == "" { // Somebody wrote it in another form, which start takes as it is.
+				text, good = strings.ReplaceAll(text, "--private-home", "--private-home="), true
+			} else if got := c.s.unitFolder(text); got != unit.PrivateHome {
+				t.Errorf("the unit is for %q, and it reads %q", unit.PrivateHome, got)
+			}
+			writeUnit(t, c.s, text)
+			c.f.calls = nil
+			switch err := c.s.Start(); {
+			case good && err != nil:
+				t.Errorf("a unit for %q: %v", folder, err)
+			case !good && (err == nil || !strings.Contains(err.Error(), "is for the private home "+folder+" and not for "+c.ph) || !strings.Contains(err.Error(), "--private-home "+shellWord(folder)+" start")):
+				t.Errorf("a unit for %q: %v", folder, err)
+			case !good:
+				c.onlyLooked()
+			}
+			c.stop()
+			c.f.loaded = false
+		}
+	})
 }
