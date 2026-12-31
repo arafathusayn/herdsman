@@ -21,6 +21,15 @@ type Fixture struct {
 	screen map[string]string         // pane id to text
 	fail   map[string]string         // method to error code
 	shown  bool
+
+	onAgentStart func(params map[string]any) string
+}
+
+// OnAgentStart sets what answers an agent.start first: an error code, or empty to go on.
+func (f *Fixture) OnAgentStart(hook func(params map[string]any) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onAgentStart = hook
 }
 
 // Serve installs a Fixture's handlers on s.

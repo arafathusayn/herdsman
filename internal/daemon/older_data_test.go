@@ -442,3 +442,61 @@ func (c *ensureCase) emptyAccount() {
 		c.t.Fatal(err)
 	}
 }
+
+// A command within a sentence stays there for a caller with one line. For the others it is alone
+// in its line, and nothing is behind it.
+func TestACommandWithinASentence(t *testing.T) {
+	const forever, session = "systemctl --user unmask herdsman-daemon.service", "systemctl --user unmask --runtime herdsman-daemon.service"
+	for name, k := range map[string]struct {
+		err       func(t *testing.T, c *ensureCase) error
+		line, own string // the end of the text
+	}{
+		"a mask in the file's place": {func(t *testing.T, c *ensureCase) error {
+			if err := os.MkdirAll(filepath.Dir(c.s.UnitPath()), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			linkTo(t, os.DevNull, c.s.UnitPath())
+			return c.ensure()
+		}, "to undo that: " + forever, "to undo that:\n  " + forever},
+		"a mask of an unknown kind": {func(_ *testing.T, c *ensureCase) error {
+			return c.s.notOurs(loadedUnit{state: "masked"})
+		}, "restart of the computer, run " + forever + ". For one that does not, run " + session + ". When neither helps, the mask is for every user, so ask the administrator of this computer",
+			"restart of the computer, run:\n  " + forever + "\nFor one that does not, run:\n  " + session + "\nWhen neither helps, the mask is for every user, so ask the administrator of this computer"},
+		"a late hello": {func(_ *testing.T, c *ensureCase) error {
+			c.s.Run = func(string, ...string) error { return nil }
+			c.slowClock(nil)
+			return c.ensure()
+		}, "Look at it with herdsman daemon status and in LOG", "Look at it with:\n  herdsman daemon status\nand in LOG"},
+		"older data found late": {func(_ *testing.T, c *ensureCase) error {
+			c.stopped()
+			olderData(c)
+			return c.s.checkAccount()
+		}, "because only that one can: herdsman export <new folder>. To start it with the service file that is there: herdsman daemon start",
+			"because only that one can:\n  herdsman export <new folder>\nTo start it with the service file that is there:\n  herdsman daemon start"},
+		"the service of another folder": {func(_ *testing.T, c *ensureCase) error {
+			c.stopped()
+			c.elsewhere()
+			return c.s.otherFolder("start")
+		}, "For that service: herdsman daemon start. To have a service for this folder in its place: herdsman daemon --private-home THIS install. It replaces the service file FILE, also your own changes in it, and ends what that service does now",
+			"For that service:\n  herdsman daemon start\nTo have a service for this folder in its place:\n  herdsman daemon --private-home THIS install\nIt replaces the service file FILE, also your own changes in it, and ends what that service does now"},
+	} {
+		for _, rows := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, rows %v", name, rows), func(t *testing.T) {
+				c := newEnsureCase(t, "linux")
+				c.s.rows = rows
+				err := k.err(t, c)
+				if err == nil {
+					t.Fatal("no error")
+				}
+				want := k.line
+				if rows {
+					want = k.own
+				}
+				want = strings.NewReplacer("LOG", c.s.logPath(), "THIS", c.ph, "FILE", c.s.UnitPath()).Replace(want)
+				if got := err.Error(); !strings.HasSuffix(got, want) || !rows && strings.Contains(got, "\n") {
+					t.Errorf("got\n%s\nwant at its end\n%s", got, want)
+				}
+			})
+		}
+	}
+}

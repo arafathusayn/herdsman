@@ -16,6 +16,12 @@ A snapshot that is restored already is refused without --to, and the message
 names the earlier operation and its path. When only a copy went elsewhere and
 the original path is free, the tree goes back there. --to makes another copy.
 
+The undo of a deleted route puts the route folder and the inbox back in their own
+places and names them. The route is stopped then. When a later delete removed the
+route again, it stays deleted and is not named. "restored to" names the tree of the
+repository, which goes beside the one that is there. With --json the route is
+in "route", with its name, folder and inbox.
+
 A note says what did not come back with the tree, such as a repository that is
 not kept with the snapshot, and what to do about it. With --json it is in
 "notes", which is left out when there is none.

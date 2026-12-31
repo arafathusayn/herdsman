@@ -96,8 +96,8 @@ func (e *Env) cardWatch(args []string) error {
 		w.resumes = b
 		w.resumeSum = inbox.Digest(b)
 	}
-	if l, _ := e.take(e.path("watch.lock"), 1, false, nil); l == nil {
-		return die("watcher already owned; inspect lock")
+	if err := e.takeService("watch.lock", "card watch", "watcher already owned"); err != nil {
+		return err
 	}
 	if !inbox.NoLinks(e.path("card-events")) {
 		return die("card journal symlink")

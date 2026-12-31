@@ -433,8 +433,12 @@ func TestAnUndoWhoseRouteNameIsTakenSaysSo(t *testing.T) {
 	if err := h.client().RemoveRoute(ctx, "harbor"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sdk.Undo(ctx, &daemonv1.UndoRequest{Snapshot: snapshot}); err != nil {
+	last, err := sdk.Undo(ctx, &daemonv1.UndoRequest{Snapshot: snapshot})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if r := last.GetRoute(); first.GetRoute().GetName() == "" || r.GetName() != first.GetRoute().GetName() || r.GetFolder() != first.GetRoute().GetFolder() || r.GetInbox() != deletedInbox(t, h, snapshot) {
+		t.Errorf("the undo names %v, and first %v", r, first.GetRoute())
 	}
 	if e, _ := h.d.routeEntry("harbor"); e.Inbox != deletedInbox(t, h, snapshot) {
 		t.Fatalf("%+v", e)

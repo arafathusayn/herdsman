@@ -660,3 +660,19 @@ func TestALongLineFollowsTheCursor(t *testing.T) {
 		t.Errorf("a line that fits was cut:\n%s", short.View())
 	}
 }
+
+// The keys below a plan are whole in a narrow window too, Esc above all.
+func TestTheKeysOfThePlanScreenFit(t *testing.T) {
+	form := NewForm("T", plain).WithPlan(func([]any) string { return "a plan" })
+	for cols, want := range map[int]string{
+		80: planKeys[0], 44: planKeys[0], 43: planKeys[1], 39: planKeys[1], 38: planKeys[2], 23: planKeys[2], 10: planKeys[2],
+	} {
+		f, _ := send(t, form, tui.Resize{Cols: cols, Rows: 24}, key(tui.KeyEnter))
+		if view := f.View(); !strings.HasSuffix(view, "\n"+plain.Dim(want)) || !strings.HasSuffix(want, "  Esc cancels") {
+			t.Errorf("%d columns:\n%s", cols, view)
+		}
+	}
+	if f, _ := send(t, form, key(tui.KeyEnter)); !strings.HasSuffix(f.View(), "\n"+plain.Dim(planKeys[0])) {
+		t.Errorf("no size yet:\n%s", f.View())
+	}
+}

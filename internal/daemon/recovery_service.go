@@ -11,6 +11,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
@@ -134,7 +135,7 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 		return nil, rpcFailure(ctx, recoveryError(err))
 	}
 	if res != nil {
-		return undoResponse(res), nil
+		return s.undone(q.GetSnapshot(), res), nil
 	}
 	caller, stop := untilEither(ctx, run)
 	defer stop()
@@ -149,7 +150,31 @@ func (s *opsService) Undo(ctx context.Context, q *daemonv1.UndoRequest) (*daemon
 	// The undo of a route delete brings the route back stopped, with the
 	// daemon channel its delete forgot.
 	res.Notes = append(res.Notes, s.d.restoreDeletedRoute(ctx, q.GetSnapshot())...)
-	return undoResponse(res), nil
+	return s.undone(q.GetSnapshot(), res), nil
+}
+
+// undone is the answer of an undo. It names the route of a delete only when the route is stopped
+// now: after a later delete, the undo of an earlier one brings files back and not the route.
+func (s *opsService) undone(snapshot string, res *ops.UndoResult) *daemonv1.UndoResponse {
+	answer := undoResponse(res)
+	del, err := s.d.ops.Get(snapshot)
+	if err != nil {
+		return answer
+	}
+	r, ok := route.DeletedRouteOf(del)
+	if !ok {
+		return answer
+	}
+	routes := &routeService{d: s.d}
+	starts, err := routes.starts(route.UpKey(r.Repo, r.Name))
+	if err != nil || len(starts) == 0 || starts[len(starts)-1].ID != r.Start {
+		return answer
+	}
+	verbs, err := routes.controlOps(r.Repo, r.Name, r.Start)
+	if err == nil && route.ControlStateUndone(verbs, routes.undone()) == route.ControlStopped {
+		answer.Route = &daemonv1.RestoredRoute{Name: r.Name, Folder: r.Folder, Inbox: r.Inbox}
+	}
+	return answer
 }
 
 func undoResponse(res *ops.UndoResult) *daemonv1.UndoResponse {

@@ -129,6 +129,9 @@ func messageWatchdogKey(rest []string, daemon bool) (string, bool) {
 	return "", false
 }
 
+// messageTestFree runs before a signal frees the locks, in tests only.
+var messageTestFree func()
+
 func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	route, rest, asJSON, ok := daemonPath(args, os.Getenv)
 	key, monitored := messageWatchdogKey(rest, ok)
@@ -150,7 +153,7 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	var wd *watchRun
 	if monitored {
 		stopping, stop := closeOnce()
-		run, code := startWatchdog(watched{command: key, stderr: stderr, stop: stop,
+		run, code := startWatchdog(watched{command: key, stderr: stderr, stop: stop, locks: true,
 			signals: []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}})
 		if code != 0 {
 			return code
@@ -161,9 +164,9 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	// As the scripts' traps: an interrupted command frees its locks, removes
-	// what it staged and exits 130, 143 or 129. A second signal ends it at
-	// once. While the watchdog ends the command, the exit is the watchdog's.
-	sigs := make(chan os.Signal, 1)
+	// what it staged and exits 130, 143 or 129. untilFreed says what a further
+	// signal does. While the watchdog ends the command, the exit is the watchdog's.
+	sigs := make(chan os.Signal, 8)
 	sys.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer close(sigs)
 	defer signal.Stop(sigs)
@@ -176,12 +179,15 @@ func runMessage(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		if wd.Ending() {
 			return
 		}
-		signal.Stop(sigs)
+		go untilFreed(s, sigs, nil, os.Exit)
 		close(interrupted)
+		if messageTestFree != nil {
+			messageTestFree()
+		}
 		e.Release()
 		wd.Finish()
 		secrets.CloseForExit(nil, stdout, stderr)
-		os.Exit(128 + int(s.(syscall.Signal)))
+		os.Exit(signalCode(s))
 	}()
 	code := e.Main(args)
 	select {

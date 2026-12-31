@@ -30,6 +30,9 @@ type World struct {
 	process    map[string]map[string]any
 	run        bool
 	onInput    func(pane, text string) bool
+	lost       bool
+	server     int
+	onSnapshot func()
 }
 
 type worldPane struct {
@@ -50,6 +53,7 @@ func ServeWorld(f *Fixture) *World {
 	s.Handle("pane.process_info", w.paneProcessInfo)
 	s.Handle("pane.close", w.paneClose)
 	s.Handle("workspace.close", w.workspaceClose)
+	s.Handle("workspace.rename", w.workspaceRename)
 	s.Handle("agent.start", w.agentStart)
 	return w
 }
@@ -67,6 +71,45 @@ func (w *World) OnInput(fn func(pane, text string) bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.onInput = fn
+}
+
+// OnSnapshot sets what happens while the server answers the next session.snapshot.
+func (w *World) OnSnapshot(hook func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onSnapshot = hook
+}
+
+// LoseReply lets the next workspace.create do its work and answer with an error.
+func (w *World) LoseReply() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lost = true
+}
+
+// NewServer gives every pane another terminal, as when another server has given the same ids to
+// panes of a person.
+func (w *World) NewServer() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.server++
+}
+
+// Restart ends the server and starts it again, as Herdr 0.9.5 does it: every pane is back with
+// its id, its label and its workspace, and an agent whose session is known is started again.
+// Each pane has a new terminal, and its shell has no environment of its own.
+func (w *World) Restart() {
+	w.NewServer()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, p := range w.panes {
+		p.env = nil
+	}
+}
+
+// terminal is the terminal of a pane; the caller holds w.mu.
+func (w *World) terminal(pane string) string {
+	return fmt.Sprintf("term-%p-%d-%s", w, w.server, pane)
 }
 
 // Starts returns how many times agent.start succeeded for a name.
@@ -117,9 +160,26 @@ func (w *World) AddPane(label, tty string) string {
 // Destroy removes a pane and its agent, as closing it in herdr would.
 func (w *World) Destroy(pane string) {
 	w.mu.Lock()
-	delete(w.panes, pane)
+	w.drop(pane)
 	w.mu.Unlock()
 	w.f.SetAgent(pane, nil)
+}
+
+// drop ends a pane, and with the last one its workspace, as Herdr does. The caller holds mu.
+func (w *World) drop(pane string) {
+	gone := w.panes[pane]
+	if gone == nil {
+		return
+	}
+	delete(w.panes, pane)
+	for _, p := range w.panes {
+		if p.workspace == gone.workspace {
+			return
+		}
+	}
+	within := func(m map[string]any) bool { return m["workspace_id"] == gone.workspace }
+	w.workspaces = slices.DeleteFunc(w.workspaces, within)
+	w.tabs = slices.DeleteFunc(w.tabs, within)
 }
 
 // SetProcess sets what pane.process_info answers for a pane.
@@ -180,8 +240,12 @@ func (w *World) workspaceCreate(p map[string]any) (any, string) {
 	w.workspaces = append(w.workspaces, map[string]any{"workspace_id": ws, "label": label})
 	w.tabs = append(w.tabs, map[string]any{"tab_id": tab, "workspace_id": ws, "label": ""})
 	pane := w.newPane(ws, tab, "", str(p, "cwd"), envOf(p))
+	if w.lost {
+		w.lost = false
+		return nil, "internal"
+	}
 	return map[string]any{"type": "workspace_created", "workspace": map[string]any{"workspace_id": ws, "label": label},
-		"tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane}}, ""
+		"tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane, "terminal_id": w.terminal(pane)}}, ""
 }
 
 func (w *World) tabCreate(p map[string]any) (any, string) {
@@ -194,7 +258,7 @@ func (w *World) tabCreate(p map[string]any) (any, string) {
 	ws := str(p, "workspace_id")
 	w.tabs = append(w.tabs, map[string]any{"tab_id": tab, "workspace_id": ws, "label": str(p, "label")})
 	pane := w.newPane(ws, tab, "", str(p, "cwd"), envOf(p))
-	return map[string]any{"type": "tab_created", "tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane}}, ""
+	return map[string]any{"type": "tab_created", "tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane, "terminal_id": w.terminal(pane)}}, ""
 }
 
 func (w *World) paneSplit(p map[string]any) (any, string) {
@@ -208,7 +272,7 @@ func (w *World) paneSplit(p map[string]any) (any, string) {
 		return nil, "pane_not_found"
 	}
 	pane := w.newPane(target.workspace, target.tab, "", str(p, "cwd"), envOf(p))
-	return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": pane}}, ""
+	return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": pane, "terminal_id": w.terminal(pane)}}, ""
 }
 
 func (w *World) paneRename(p map[string]any) (any, string) {
@@ -276,6 +340,14 @@ func (w *World) agentStart(p map[string]any) (any, string) {
 	if c := w.f.failed("agent.start"); c != "" {
 		return nil, c
 	}
+	w.f.mu.Lock()
+	hook := w.f.onAgentStart
+	w.f.mu.Unlock()
+	if hook != nil {
+		if c := hook(p); c != "" {
+			return nil, c
+		}
+	}
 	name, kind, id := str(p, "name"), str(p, "kind"), str(p, "pane_id")
 	w.mu.Lock()
 	pane := w.panes[id]
@@ -307,10 +379,15 @@ func (w *World) snapshot(map[string]any) (any, string) {
 		return nil, c
 	}
 	w.mu.Lock()
+	hook := w.onSnapshot
+	w.onSnapshot = nil
+	if hook != nil {
+		hook()
+	}
 	panes := make([]map[string]any, 0, len(w.order))
 	for _, id := range w.order {
 		if p := w.panes[id]; p != nil {
-			panes = append(panes, map[string]any{"pane_id": id, "terminal_id": fmt.Sprintf("term-%p-%s", w, id), "workspace_id": p.workspace, "tab_id": p.tab, "label": p.label})
+			panes = append(panes, map[string]any{"pane_id": id, "terminal_id": w.terminal(id), "workspace_id": p.workspace, "tab_id": p.tab, "label": p.label})
 		}
 	}
 	snapshot := map[string]any{"version": herdrpin.Version(), "protocol": herdrpin.Protocol(), "workspaces": append([]map[string]any{}, w.workspaces...),
@@ -336,6 +413,18 @@ func (w *World) paneClose(p map[string]any) (any, string) {
 	w.Destroy(id)
 	w.f.SetAgent(id, nil)
 	return map[string]any{"type": "ok"}, ""
+}
+
+func (w *World) workspaceRename(p map[string]any) (any, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i, m := range w.workspaces {
+		if m["workspace_id"] == str(p, "workspace_id") {
+			w.workspaces[i] = map[string]any{"workspace_id": m["workspace_id"], "label": str(p, "label")}
+			return map[string]any{"type": "ok"}, ""
+		}
+	}
+	return nil, "workspace_not_found"
 }
 
 func (w *World) workspaceClose(p map[string]any) (any, string) {

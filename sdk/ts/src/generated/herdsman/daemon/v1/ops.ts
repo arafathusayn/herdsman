@@ -23,6 +23,24 @@ export interface UndoResponse {
    * What did not come back with the tree, and what to do about it.
    */
   notes?: string[];
+  /**
+   * Set when the snapshot is of a deleted route, which is stopped after this undo.
+   * Not set when a later delete removed the route again.
+   */
+  route?: RestoredRoute;
+}
+
+/**
+ * RestoredRoute is a route after the undo of its delete. It is stopped, and its
+ * folder and its inbox are in their own places, whatever the target is.
+ */
+export interface RestoredRoute {
+  name?: string;
+  folder?: string;
+  /**
+   * Empty for a route without an inbox.
+   */
+  inbox?: string;
 }
 
 export interface ExportRequest {

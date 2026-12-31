@@ -653,6 +653,30 @@ func TestASlowCoreIsHeardForOneTask(t *testing.T) {
 	}
 }
 
+// A clean of more than one tree leaves time for the core of the next one too.
+func TestACleanOfTwoTreesAsksBothCores(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	trees := map[string]string{}
+	for _, task := range []string{"one", "two"} {
+		trees[task], _ = f.addTask(task, true, time.Unix(1000, 0))
+	}
+	planned := plannedTrees(t, f.plan(WorktreeCleanPlanRequest{All: true}).Plans)
+	silent, _ := muteCore(t, false)
+	for _, task := range []string{"one", "two"} {
+		a := newOldAgent(t, f, task, trees[task])
+		if a.onCore(uint32(a.row.PID)); task == planned[0].Task {
+			a.row.AppBinding = "{\"socket\":\"" + silent + "\"}"
+		}
+		a.save(a.row)
+	}
+	resp, err := f.svc.Clean(t.Context(), WorktreeCleanRequest{Dir: f.main, Trees: planned, Force: true, PullRequestHeads: map[string]string{}})
+	if err != nil || len(resp.Reports) != 2 {
+		t.Fatalf("%+v %v", resp, err)
+	}
+	says(t, resp.Reports[0].Error, "still runs", "does not confirm its terminal", "not", "hc kill")
+	says(t, resp.Reports[1].Error, "still runs (terminal ", "hc kill")
+}
+
 // A core that accepts and does not answer costs one wait for a whole plan.
 func TestASilentCoreIsWaitedForOnce(t *testing.T) {
 	plans := func(sockets map[string]string) (*cleanFixture, time.Duration) {

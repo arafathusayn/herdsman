@@ -311,7 +311,7 @@ func TestTrackOutputClosersOutOfOrderUntrack(t *testing.T) {
 }
 
 func TestSignalGateClosesTwice(t *testing.T) {
-	g := newSignalGate(nil, nil)
+	g := newSignalGate(nil, false, nil)
 	g.close()
 	g.close()
 }

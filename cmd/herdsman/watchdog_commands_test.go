@@ -23,8 +23,9 @@ import (
 
 // watchedCase is one watched command in its long-running state.
 type watchedCase struct {
-	name string
-	args []string
+	locks bool // of an inbox
+	name  string
+	args  []string
 	// setup gives the settings, and says when the command runs.
 	setup func(t *testing.T) (env []string, ready func(*watchedProc) bool)
 	// after checks what the command leaves behind.
@@ -40,12 +41,12 @@ func watchedCases() []watchedCase {
 		{name: "watch reviewer", args: []string{"watch", "reviewer"}, setup: setupWait},
 		{name: "watch prs", args: []string{"watch", "prs"}, setup: setupPRs},
 		{name: "run-check --publish", args: []string{"run-check", "--publish", "1"}, setup: setupPublish},
-		{name: "checkpointer", args: []string{"checkpointer"}, setup: setupCheckpointer},
+		{name: "checkpointer", args: []string{"checkpointer"}, setup: setupCheckpointer, locks: true},
 		{name: "notice wait", args: []string{"notice", "wait"}, setup: setupNotice},
 		{name: "message wait daemon", args: []string{"message", "wait"}, setup: setupMessageDaemon},
-		{name: "message wait", args: []string{"message", "wait"}, setup: setupMessages, after: noLocksLeft},
-		{name: "message courier", args: []string{"message", "courier"}, setup: setupMessages, after: noLocksLeft},
-		{name: "message card-watch", args: []string{"message", "card-watch"}, setup: setupMessages, after: noLocksLeft},
+		{name: "message wait", args: []string{"message", "wait"}, setup: setupMessages, after: noLocksLeft, locks: true},
+		{name: "message courier", args: []string{"message", "courier"}, setup: setupMessages, after: noLocksLeft, locks: true},
+		{name: "message card-watch", args: []string{"message", "card-watch"}, setup: setupMessages, after: noLocksLeft, locks: true},
 		{name: "mcp", args: []string{"mcp"}, setup: func(t *testing.T) ([]string, func(*watchedProc) bool) {
 			var once sync.Once
 			return nil, func(p *watchedProc) bool {

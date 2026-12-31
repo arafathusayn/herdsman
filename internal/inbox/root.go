@@ -124,7 +124,7 @@ func Open(o Options) (*Root, error) {
 		p := r.Path(d)
 		if Exists(p) {
 			if lst, err := os.Lstat(p); err != nil || !lst.IsDir() {
-				return nil, die("symlink or invalid administrative state")
+				return nil, die("symlink or invalid administrative state: %q is not a folder. Look what it is before you move it away", p)
 			}
 		}
 	}

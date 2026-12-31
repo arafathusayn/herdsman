@@ -453,6 +453,12 @@ func TestAPaneWithoutItsLabelIsNotAnotherServices(t *testing.T) {
 // A person closes the checkpointer's pane, as they are asked to, and gives its
 // label to one of their own. That pane is not used.
 func TestARetryLeavesAPaneThatGotTheLabel(t *testing.T) {
+	for name, stop := range map[string]bool{"then up again": false, "then stop": true} {
+		t.Run(name, func(t *testing.T) { retryLeavesAPane(t, stop) })
+	}
+}
+
+func retryLeavesAPane(t *testing.T, stop bool) {
 	r := newRig(t)
 	e, done := r.engine()
 	defer done()
@@ -486,6 +492,15 @@ func TestARetryLeavesAPaneThatGotTheLabel(t *testing.T) {
 			r.world.Destroy(own)
 			rename("checkpointer")
 		}
+	}
+	if stop {
+		if op = drive(t, e, control(t, op, route.VerbStop, 1).Spec); op.State != ops.OpDone {
+			t.Fatalf("the stop: %s: %s", op.State, lastError(op))
+		}
+		if got := r.world.PaneByLabel("checkpointer"); got != theirs {
+			t.Errorf("the stop closed the pane %s that up had refused", theirs)
+		}
+		return
 	}
 	rename("mine")
 	if op = drive(t, e, retried(t, p.Spec, op, 5)); op.State != ops.OpDone {

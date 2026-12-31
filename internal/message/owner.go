@@ -2,6 +2,9 @@ package message
 
 import (
 	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,6 +84,31 @@ func (e *Env) take(dir string, tries int, mutation bool, fold func() error) (*in
 		}
 		e.sleep(time.Second)
 	}
+}
+
+// leftLockPage says what to do about the lock of a service that is in the way.
+const leftLockPage = "https://github.com/arafathusayn/herdsman/blob/main/docs/left-locks.md"
+
+var pidRe = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+
+// takeService takes the lock that a service holds for its whole life. The
+// refusal claims no more than the folder shows: its owner can be alive.
+func (e *Env) takeService(name, service, refusal string) error {
+	dir := e.path(name)
+	l, err := e.take(dir, 1, false, nil)
+	if l != nil || err != nil {
+		return err
+	}
+	if !inbox.Exists(dir) {
+		return die("the lock %q could not be made. Run the command again; if it stays so, look whether the inbox can be written", dir)
+	}
+	owner := ""
+	if b, ok := inbox.ReadStrict(e.ch.Dir, filepath.Join(dir, "pid")); ok {
+		if pid := strings.TrimSuffix(string(b), "\n"); pidRe.MatchString(pid) {
+			owner = ", made by process " + pid
+		}
+	}
+	return die("%s: %q%s. Either another %s runs for this inbox, or one has ended and left its lock. Which one it is, and what to do: %s", refusal, dir, owner, service, leftLockPage)
 }
 
 // hold lists a lock taken outside take (an adopted lock folder).

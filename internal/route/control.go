@@ -87,6 +87,9 @@ type controlData struct {
 	// Start is the start the verb acts on, which owns the verb's records. A
 	// verb journaled before records had an owner has none.
 	Start string `json:"start,omitempty"`
+	// Paused is a resume of a paused route, in the step that it repeats. An
+	// earlier version ignores it.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // KindOf returns the operation kind of a verb.
@@ -487,7 +490,7 @@ func (b *controlBuilder) stop() {
 
 // restartEffects are the steps of a start that a stopped route runs again. The
 // prelude is left out on purpose: it already ran and may not be safe to repeat.
-var restartEffects = map[string]bool{effectAgent: true, effectTargets: true, effectAttach: true, effectPropose: true, effectApprove: true, effectService: true}
+var restartEffects = map[string]bool{effectWorkspace: true, effectAgent: true, effectTargets: true, effectAttach: true, effectPropose: true, effectApprove: true, effectService: true}
 
 // repeat adds a step of the start to the verb's own. Decoding names the owner
 // of the start's records in it, so that they stay the start's in another
@@ -506,6 +509,14 @@ func (b *controlBuilder) repeat(st ops.Step) error {
 		// A halt there names resume, not up, and a new agent leaves the
 		// records of the start's own texts alone.
 		d.Control = b.control()
+	case effectService:
+		d.Control = b.control()
+		d.Control.Paused = b.q.From == ControlPaused
+	case effectWorkspace:
+		d.Control = b.control()
+		if d.Label, err = b.firstLabel(); err != nil {
+			return err
+		}
 	}
 	raw, err := json.Marshal(d)
 	if err != nil {
@@ -514,6 +525,17 @@ func (b *controlBuilder) repeat(st ops.Step) error {
 	st.Spec = string(raw)
 	b.steps = append(b.steps, st.StepSpec)
 	return nil
+}
+
+// firstLabel is the label of the first agent's pane.
+func (b *controlBuilder) firstLabel() (string, error) {
+	for _, st := range b.q.Start.Steps {
+		if st.Effect == effectAgent {
+			d, err := decode(st)
+			return d.Label, err
+		}
+	}
+	return "", errors.New("the journaled start has no agent")
 }
 
 func (b *controlBuilder) resume() error {

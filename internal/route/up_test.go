@@ -97,7 +97,7 @@ func (r *rig) engine() (*ops.Engine, func()) {
 		if r.poll != nil {
 			r.poll()
 		}
-	}, AgentTimeout: 5 * time.Second, Keychain: r.keychain, Recovery: r.recovery, Down: r.down, Teardown: r.teardown, Channels: r.channels})
+	}, AgentTimeout: 5 * time.Second, ShellWait: 300 * time.Millisecond, Keychain: r.keychain, Recovery: r.recovery, Down: r.down, Teardown: r.teardown, Channels: r.channels})
 }
 
 // engineDeps is an engine over the rig's journal with deps.

@@ -456,6 +456,7 @@ func (s *WorktreeService) Clean(ctx context.Context, req WorktreeCleanRequest) (
 		return resp, err
 	}
 	defer r.close()
+	r.several = len(req.Trees) > 1
 	settings, err := loadSnapshotSettings(filepath.Dir(r.main))
 	if err != nil {
 		return resp, err

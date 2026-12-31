@@ -207,14 +207,17 @@ func exportBefore(folder string) string {
 type way struct{ why, before, lead, command, warning string }
 
 // say is p as a text.
-func (s *Supervisor) say(p way) string {
+func (s *Supervisor) say(p way) string { return sentences(s.parts(p)...) }
+
+// parts are the sentences of p, for a text that goes on behind them.
+func (s *Supervisor) parts(p way) []string {
 	if before, ok := strings.CutSuffix(p.before, " "+exportCommand); ok {
 		p.before = before + s.toCopy(exportCommand)
 	}
 	if p.command != "" {
 		p.command = p.lead + ":" + s.toCopy(p.command)
 	}
-	return sentences(p.why, p.before, p.command, p.warning)
+	return []string{p.why, p.before, p.command, p.warning}
 }
 
 // toCopy is a command behind a colon: in the same line, or whole in one of its own.
@@ -223,6 +226,22 @@ func (s *Supervisor) toCopy(command string) string {
 		return "\n  " + command + "\n"
 	}
 	return " " + command
+}
+
+// inSentence is a command that a sentence has without a colon, unless it gets a line of its own.
+func (s *Supervisor) inSentence(command string) string {
+	if s.rows {
+		return ":" + s.toCopy(command)
+	}
+	return s.toCopy(command)
+}
+
+// goingOn is inSentence for a sentence that has more to say behind the command.
+func (s *Supervisor) goingOn(command, more string) string {
+	if s.rows {
+		return s.inSentence(command) + more
+	}
+	return s.inSentence(command) + " " + more
 }
 
 // byHand is the way to run the daemon of folder without a service.
@@ -281,8 +300,9 @@ func (s *Supervisor) otherFolder(verb string) error {
 	if this, _ := u.runs(s.Binary, u.folder); this && s.decided() {
 		that.before, that.command = exportBefore(u.folder), s.commandFor(u.folder, verb)
 	}
-	return errors.New(sentences(fmt.Sprintf("the service file %s is for the private home %s and not for %s, so nothing was changed", s.UnitPath(), u.folder, s.PrivateHome),
-		s.say(that), s.say(way{before: exportFrom(s.PrivateHome), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})))
+	reason := fmt.Sprintf("the service file %s is for the private home %s and not for %s, so nothing was changed", s.UnitPath(), u.folder, s.PrivateHome)
+	this := way{before: exportFrom(s.PrivateHome), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"}
+	return errors.New(sentences(slices.Concat([]string{reason}, s.parts(that), s.parts(this))...))
 }
 
 // beforeChange goes before each command that puts this herdsman in the place of an older one.

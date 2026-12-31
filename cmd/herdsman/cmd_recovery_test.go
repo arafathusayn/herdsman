@@ -22,6 +22,7 @@ type fakeOps struct {
 	undo   *daemonv1.UndoRequest
 	export *daemonv1.ExportRequest
 	notes  []string
+	route  *daemonv1.RestoredRoute
 	lost   []*daemonv1.LostSnapshot
 	not    []*daemonv1.RepositoryNotExported
 	old    bool // a daemon that does not look for repositories
@@ -30,7 +31,7 @@ type fakeOps struct {
 
 func (f *fakeOps) Undo(_ context.Context, q *daemonv1.UndoRequest) (*daemonv1.UndoResponse, error) {
 	f.undo = q
-	return &daemonv1.UndoResponse{OperationId: "OP1", Target: "/x/tree", Original: true, Notes: f.notes}, f.fail
+	return &daemonv1.UndoResponse{OperationId: "OP1", Target: "/x/tree", Original: true, Notes: f.notes, Route: f.route}, f.fail
 }
 
 func (f *fakeOps) Export(_ context.Context, q *daemonv1.ExportRequest) (*daemonv1.ExportResponse, error) {
@@ -109,6 +110,27 @@ func TestUndoVerb(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &parsed) != nil || parsed["target"] != "/x/tree" ||
 		!reflect.DeepEqual(parsed["notes"], []any{"run git restore . in dep"}) {
 		t.Fatalf("%d %q", code, out)
+	}
+}
+
+// The undo of a deleted route names where its files are. Other undos say nothing about a route.
+func TestUndoVerbNamesTheRoute(t *testing.T) {
+	fake := withFakeOps(t, nil)
+	if out, _, _ := call(t, "undo", "OP1", "--json"); strings.Contains(out, "route") {
+		t.Errorf("without a route: %q", out)
+	}
+	for inbox, want := range map[string][2]string{
+		"":      {"", "{\"name\":\"r1\",\"folder\":\"/r/f\"}"},
+		"/in/x": {"  /in/x\n", "{\"name\":\"r1\",\"folder\":\"/r/f\",\"inbox\":\"/in/x\"}"},
+	} {
+		fake.route = &daemonv1.RestoredRoute{Name: "r1", Folder: "/r/f", Inbox: inbox}
+		fake.notes = []string{"a note"}
+		if out, _, code := call(t, "undo", "OP1"); code != 0 || out != "restored to /x/tree\nroute r1 is stopped, and its files are in their own places again:\n  /r/f\n"+want[0]+"  note: a note\n" {
+			t.Errorf("%d %q", code, out)
+		}
+		if out, _, _ := call(t, "undo", "OP1", "--json"); !strings.Contains(out, "\"route\":"+want[1]) {
+			t.Errorf("JSON: %q", out)
+		}
 	}
 }
 

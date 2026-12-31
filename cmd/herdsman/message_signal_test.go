@@ -102,7 +102,8 @@ func TestMessageSignalRemovesItsStagedEnvelope(t *testing.T) {
 	}
 }
 
-// The first signal waits for a publication in progress; the second does not.
+// The first signal waits for a publication in progress; an interrupt after it
+// does not.
 func TestMessageSecondSignalEndsAtOnce(t *testing.T) {
 	c := inboxtest.New(t)
 	c.Write(filepath.Join(c.Dir, "state", "exposure-pending", "1.json"), `{"agents":[],"time":1}`+"\n")
@@ -110,9 +111,55 @@ func TestMessageSecondSignalEndsAtOnce(t *testing.T) {
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	time.Sleep(300 * time.Millisecond)
 	_ = cmd.Process.Signal(syscall.SIGINT)
+	since := time.Now()
 	_ = waitSignalled(t, cmd)
-	if st, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !st.Signaled() || st.Signal() != syscall.SIGINT {
-		t.Errorf("the send ended with %v, want the second signal", cmd.ProcessState)
+	if code := cmd.ProcessState.ExitCode(); code != 128+int(syscall.SIGTERM) || time.Since(since) > signalFreeLimit/2 {
+		t.Errorf("the send ended with %v after %v", cmd.ProcessState, time.Since(since))
+	}
+}
+
+// A publication that hangs keeps the locks busy, but not the process for ever.
+func TestMessageSignalHasALimit(t *testing.T) {
+	c := inboxtest.New(t)
+	c.Write(filepath.Join(c.Dir, "state", "exposure-pending", "1.json"), `{"agents":[],"time":1}`+"\n")
+	cmd, _ := startHeldSend(t, c, "boundary-tainted", "side_agent_data")
+	since := time.Now()
+	_ = cmd.Process.Signal(syscall.SIGHUP)
+	time.Sleep(signalFreeLimit / 2)
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	_ = waitSignalled(t, cmd)
+	if took := time.Since(since); cmd.ProcessState.ExitCode() != 128+int(syscall.SIGHUP) || took < signalFreeLimit || took > 2*signalFreeLimit {
+		t.Errorf("the send ended with %v after %v", cmd.ProcessState, took)
+	}
+}
+
+// A terminal that closes sends a hangup twice and then a TERM. A service that
+// is still about to free its lock then goes on, and the next one can start.
+func TestFurtherSignalsLeaveNoLock(t *testing.T) {
+	for _, mode := range []string{"off", "exit"} {
+		for _, service := range []string{"courier", "card-watch"} {
+			for _, second := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM} {
+				t.Run(mode+"/"+service+"/"+second.String(), func(t *testing.T) {
+					env, ready := setupMessages(t)
+					gate := newStopGate(t)
+					p := newWatched(t, mode, []string{"message", service}, append(env, wdTestFreeGate+"="+string(gate))...).start()
+					p.until("start", func() bool { return ready(p) })
+					lock := filepath.Join(p.setting("HERDSMAN_INBOX"), map[string]string{"courier": "courier.lock", "card-watch": "watch.lock"}[service])
+					if !inbox.Exists(lock) {
+						t.Fatal("the service has no lock")
+					}
+					p.signal(syscall.SIGHUP)
+					p.untilFile(gate.started())
+					p.signal(second)
+					p.stays(200 * time.Millisecond)
+					p.touch(string(gate) + ".release")
+					p.ends(128+int(syscall.SIGHUP), signalFreeLimit/2)
+					if inbox.Exists(lock) {
+						t.Error("the lock is left behind")
+					}
+				})
+			}
+		}
 	}
 }
 

@@ -926,6 +926,8 @@ type Deps struct {
 	Poll func()
 	// AgentTimeout bounds one agent start.
 	AgentTimeout time.Duration
+	// ShellWait is how long an agent waits for the shell of its pane (default 10 s).
+	ShellWait time.Duration
 	// Keychain reads secrets; nil is the system keychain.
 	Keychain secrets.Keychain
 	// Recovery makes a delete undoable; without it a delete refuses.
@@ -1083,6 +1085,9 @@ func Effects(deps Deps) map[string]ops.Effect {
 	}
 	if deps.AgentTimeout == 0 {
 		deps.AgentTimeout = DefaultAgentTimeout
+	}
+	if deps.ShellWait == 0 {
+		deps.ShellWait = 10 * time.Second
 	}
 	if deps.Callers == nil {
 		deps.Callers = NewCallers()
@@ -1243,7 +1248,7 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 // started. The execution is then recorded.
 func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
 	rt := deps.provider(c)
-	got, err := rt.EnsureExecution(ctx, runtime.Intent{
+	got, err := startWhenReady(ctx, deps, rt, d, runtime.Intent{
 		ID: launchIntent(d), Name: d.Name, Kind: d.Kind, Role: d.Label, Cwd: d.paneFolder(), Timeout: deps.AgentTimeout,
 		Place: func(ctx context.Context) (string, []string, error) {
 			args, err := confinedArgs(d)
@@ -1261,6 +1266,53 @@ func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) err
 		return err
 	}
 	return recordExecution(ctx, deps, rt, d, got)
+}
+
+// startWhenReady starts an agent, and tries again for a while when Herdr says that the shell of
+// its pane is not ready, as that of a new pane is for some milliseconds. With this answer Herdr
+// has started nothing. No other answer says that so surely, so none of them is tried again.
+// Every try makes all checks anew: Herdr can have been restarted in between, or a file of the
+// route can be gone.
+func startWhenReady(ctx context.Context, deps Deps, rt runtime.Provider, d stepData, in runtime.Intent) (runtime.Ensured, error) {
+	began := time.Now()
+	for {
+		if d.Control != nil {
+			if err := inPlace(d); err != nil {
+				return runtime.Ensured{}, err
+			}
+		}
+		got, err := rt.EnsureExecution(ctx, in)
+		var he *herdr.Error
+		if !errors.As(err, &he) || he.Code != "agent_pane_busy" {
+			return got, err
+		}
+		select {
+		case <-ctx.Done():
+			return got, fmt.Errorf("%w; %w", err, ctx.Err())
+		case <-time.After(min(deps.PollEvery, deps.AgentTimeout-time.Since(began))):
+		}
+		if in.Timeout = deps.AgentTimeout - time.Since(began); in.Timeout < time.Millisecond || time.Since(began) >= deps.ShellWait {
+			look, cancel := context.WithTimeout(ctx, in.Timeout)
+			defer cancel()
+			return got, fmt.Errorf("%w. When the pane of the %s shows a prompt, %s", err, d.Label, againAfterBusy(look, rt, d))
+		}
+	}
+}
+
+// againAfterBusy is the way on after a shell that stayed busy. A resume is refused while another
+// agent of the route runs, so a stop has to end that one first. No answer counts as running.
+func againAfterBusy(ctx context.Context, rt runtime.Provider, d stepData) string {
+	if d.Control != nil {
+		for _, name := range d.Control.Agents {
+			if name == d.Name {
+				continue
+			}
+			if other, err := rt.Inspect(ctx, runtime.Target{Name: name}); err != nil || other.Exists {
+				return "run: herdsman stop " + d.Route + ", then resume again"
+			}
+		}
+	}
+	return "run the same command again"
 }
 
 // The tags of the texts that a start sends to an agent.
@@ -1322,6 +1374,11 @@ func recordExecution(ctx context.Context, deps Deps, rt runtime.Provider, d step
 }
 
 func probeAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
+	if d.Control != nil {
+		if err := inPlace(d); err != nil {
+			return ops.Absent, err.Error(), nil
+		}
+	}
 	got, err := deps.provider(c).Inspect(ctx, runtime.Target{Name: d.Name})
 	if err != nil {
 		return ops.Unknown, "", err

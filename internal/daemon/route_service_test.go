@@ -543,8 +543,12 @@ func TestDeleteThroughTheServiceIsUndoneByUndo(t *testing.T) {
 	if _, err := os.Stat(note); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the route folder stayed: %v", err)
 	}
-	if _, err := dialOps(t, h.ph).Undo(ctx, &daemonv1.UndoRequest{Snapshot: res.GetResult().GetOperation()}); err != nil {
+	undo, err := dialOps(t, h.ph).Undo(ctx, &daemonv1.UndoRequest{Snapshot: res.GetResult().GetOperation()})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if r := undo.GetRoute(); r.GetName() != "harbor" || r.GetFolder() != got.GetStart().GetFolder() || r.GetInbox() != got.GetStart().GetInbox() {
+		t.Fatalf("the undo names %v", r)
 	}
 	if raw, err := os.ReadFile(note); err != nil || string(raw) != "keep me" {
 		t.Fatalf("%q %v", raw, err)
@@ -723,6 +727,115 @@ func TestResumeOfAStoppedRouteThroughTheService(t *testing.T) {
 	}
 	if world.PaneByLabel("orchestrator") == "" {
 		t.Fatal("the orchestrator did not come back")
+	}
+}
+
+// The undo of an earlier delete brings files back, and the route stays deleted by the later one.
+func TestTheUndoOfAnEarlierDeleteNamesNoRoute(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	git(t, repo, "init", "-q")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
+	ctx, sdk, id := t.Context(), dialOps(t, h.ph), &corev1.RouteId{Value: "harbor"}
+	remove := func() string {
+		t.Helper()
+		res, err := c.Route.Delete(ctx, &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, Force: true, KeepWorktrees: true})
+		if err != nil || res.GetResult().GetState() != "done" {
+			t.Fatalf("%v %v", res, err)
+		}
+		return res.GetResult().GetOperation()
+	}
+	undo := func(snapshot, name string) *daemonv1.RestoredRoute {
+		t.Helper()
+		res, err := sdk.Undo(ctx, &daemonv1.UndoRequest{Snapshot: snapshot, Target: filepath.Join(h.ph, name)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.GetRoute()
+	}
+	first := remove()
+	folder := undo(first, "one").GetFolder()
+	if folder == "" {
+		t.Fatal("the first undo names no route")
+	}
+	second := remove()
+	if r := undo(first, "two"); r != nil {
+		t.Errorf("the route is deleted, and the undo names %v", r)
+	}
+	if got, err := c.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo}); err != nil || got.GetStart().GetControl() != route.ControlDeleted {
+		t.Errorf("%v %v", got.GetStart().GetControl(), err)
+	}
+	if err := os.Rename(folder, folder+".first"); err != nil {
+		t.Fatal(err)
+	}
+	if r := undo(second, "three"); r.GetFolder() != folder {
+		t.Errorf("the undo of the later delete names %v", r)
+	}
+}
+
+// The workspace has another name, so the stop finds no pane, and the agent runs on. A resume
+// would take it where no stop looks. It refuses before it is on record, and both ways out work.
+func TestAResumeRefusesAnAgentInARenamedWorkspace(t *testing.T) {
+	for _, way := range []string{"rename", "close"} {
+		t.Run(way, func(t *testing.T) {
+			h := newHarness(t)
+			c := routeClient(t, h)
+			repo, world := upNoAdjutant(t, h, c)
+			ctx := t.Context()
+			id := &corev1.RouteId{Value: "harbor"}
+			got, err := c.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			socket, name := h.srv.Socket, got.GetStart().GetWorkspace()
+			tui := herdr.New(socket)
+			snapshot, err := tui.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := func(method string, params map[string]any) {
+				t.Helper()
+				if err := tui.Call(ctx, method, params, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stop := func() {
+				t.Helper()
+				if _, err := c.Route.Stop(ctx, &daemonv1.RouteServiceStopRequest{Route: id, Repo: repo, GraceSeconds: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resume := func(dry bool) (*daemonv1.RouteControl, error) {
+				res, err := c.Route.Resume(ctx, &daemonv1.RouteServiceResumeRequest{Route: id, Repo: repo, DryRun: dry, Caller: &daemonv1.UpCaller{Pid: int64(os.Getpid())}})
+				return res.GetResult(), err
+			}
+			workspace, pane := snapshot.Workspaces[0].ID, world.PaneByLabel("orchestrator")
+			call("workspace.rename", map[string]any{"workspace_id": workspace, "label": "mine"})
+			stop()
+			for _, dry := range []bool{true, false, false} {
+				res, err := resume(dry)
+				if codeOf(err) != rpc.FailedPrecondition {
+					t.Fatalf("dry %v: %v %v", dry, res, err)
+				}
+				says(t, err.Error(), "still runs in the pane "+pane, "HERDR_SOCKET_PATH='"+h.srv.Socket+"' herdr workspace rename '"+workspace+"' '"+name+"', then resume again", "HERDR_SOCKET_PATH='"+h.srv.Socket+"' herdr pane close '"+pane+"', then", "not", "an earlier resume failed")
+			}
+			if way == "close" {
+				call("pane.close", map[string]any{"pane_id": pane})
+			} else {
+				call("workspace.rename", map[string]any{"workspace_id": workspace, "label": name})
+			}
+			if res, err := resume(false); err != nil || res.GetState() != "done" || res.GetControl() != "running" {
+				t.Fatalf("after the way out: %v %v", res, err)
+			}
+			if n := world.PaneByLabel("orchestrator"); n == "" || (n == pane) != (way == "rename") {
+				t.Errorf("the orchestrator is in %q, and was in %q", n, pane)
+			}
+			stop()
+			if n := world.PaneByLabel("orchestrator"); n != "" {
+				t.Errorf("the stop left the orchestrator in %s", n)
+			}
+		})
 	}
 }
 
