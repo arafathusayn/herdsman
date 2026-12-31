@@ -18,10 +18,13 @@ const maxHandovers = 3
 const (
 	// maxDrain is how many reports Drain hands over while messages and settings wait.
 	maxDrain = 10
-	// One Flush hands over reports, writes sessions and deletes them at most maxWork times
-	// in all, and begins none of it after maxFlush. The next one goes on.
+	// One Flush does at most maxWork pieces of work for all organisations, and begins none of
+	// them after maxFlush. A piece is a session with something open, or one stored report.
 	maxWork  = 100
 	maxFlush = 2 * time.Second
+	// MaxWaiting is how many reports of an organisation a Memory keeps at most: as many as
+	// the outbox keeps for one address.
+	MaxWaiting = 10_000
 )
 
 // budget is what one Flush may still do.
@@ -39,25 +42,7 @@ func newBudget(clock func() time.Time) *budget {
 	return &budget{maxWork, clock().Add(maxFlush), clock}
 }
 
-// half takes half of it away for work that comes first, of the count and of the time.
-func (b *budget) half() *budget {
-	now := b.clock()
-	first := &budget{b.left / 2, now.Add(b.until.Sub(now) / 2), b.clock}
-	b.left -= first.left
-	return first
-}
-
-// take takes one piece of work. Without a budget there is always one.
-func (b *budget) take() bool {
-	switch {
-	case b == nil:
-		return true
-	case b.left <= 0 || !b.clock().Before(b.until):
-		return false
-	}
-	b.left--
-	return true
-}
+func (b *budget) more() bool { return b.left > 0 && b.clock().Before(b.until) }
 
 var (
 	errChanging = errors.New("usage: the sign-in or the consent keeps changing")
@@ -88,6 +73,15 @@ type Tracker struct {
 	buried bool
 	behind atomic.Bool // one of the two is there
 	used   bool        // Use was called
+
+	// place is where the last Flush ended.
+	place struct {
+		sync.Mutex
+		rows    bool   // a stored report is next, and not a session
+		session string // the last one that was looked at
+		row     int64  // the last one that was tried
+		tries   int    // of rows, since the front
+	}
 
 	// Clock is for the limit of Flush; nil is the clock of the computer.
 	Clock func() time.Time
@@ -430,20 +424,17 @@ func (t *Tracker) restore(s *session) error {
 // and for the person that it is of. All else is deleted. While nobody is signed in it stays.
 // After an error what is left waits for the next call. Messages and settings wait for a few
 // reports at a time, and not for all.
-func (t *Tracker) Drain() error { return t.pages(nil) }
-
-// pages is Drain within a budget.
-func (t *Tracker) pages(b *budget) error {
+func (t *Tracker) Drain() error {
 	for after, more := int64(0), true; more; {
 		var err error
-		if after, more, err = t.drain(after, b); err != nil {
+		if after, more, err = t.drain(after); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *Tracker) drain(after int64, b *budget) (last int64, more bool, err error) {
+func (t *Tracker) drain(after int64) (last int64, more bool, err error) {
 	// No message may store or deliver a newer report meanwhile.
 	t.work.Lock()
 	defer t.work.Unlock()
@@ -458,73 +449,54 @@ func (t *Tracker) drain(after int64, b *budget) (last int64, more bool, err erro
 		return 0, false, err
 	}
 	for _, h := range waiting {
-		if !b.take() {
+		if err := t.hand(h); errors.Is(err, ErrNoSignIn) {
 			return 0, false, nil
-		}
-		if t.rules.fits(h) {
-			_, err := t.outbox.Deliver(t.rules, h)
-			if errors.Is(err, ErrNoSignIn) {
-				return 0, false, nil
-			}
-			if err != nil {
-				return 0, false, err
-			}
-		}
-		if err := t.memory.Clear(h); err != nil {
+		} else if err != nil {
 			return 0, false, err
 		}
 	}
 	return last, len(waiting) == maxDrain, nil
 }
 
+// hand gives a stored report to the outbox, or deletes one that may not go out any more. The
+// caller holds t.work for writing.
+func (t *Tracker) hand(h Handover) error {
+	if t.rules.fits(h) {
+		if _, err := t.outbox.Deliver(t.rules, h); err != nil {
+			return err
+		}
+	}
+	return t.memory.Clear(h)
+}
+
 // Flush tries again what could not be written or handed over, also of sessions that are
 // over. It looks at the clock too, so it is called now and then. Of a lot of work, one
-// call does a part.
-func (t *Tracker) Flush() error { return t.flushSome(newBudget(t.Clock)) }
+// call does a part, and the next one goes on.
+func (t *Tracker) Flush() error { return round(map[string]*Tracker{"": t}, new(string), t.Clock) }
 
-// flushSome begins with the sessions, in no order, and leaves half of the budget to the
-// reports that only the memory has.
-func (t *Tracker) flushSome(b *budget) error {
-	if err := t.follow(); err != nil {
-		return err
-	}
-	first := b.half()
-	for _, s := range t.all() {
-		t.flush(s, first)
-	}
-	b.left += first.left
-	return t.pages(b)
-}
-
-func (t *Tracker) follow() error {
-	t.work.Lock()
-	defer t.work.Unlock()
-	if t.closed {
-		return nil
-	}
-	return t.settle()
-}
-
-func (t *Tracker) flush(s *session, b *budget) {
+// flush says whether a session had anything open, and tries it again.
+func (t *Tracker) flush(s *session, b *budget) bool {
 	t.work.RLock()
 	defer t.work.RUnlock()
-	if t.closed || !t.here(s.Key) { // A purge can come between two visits.
-		return
+	t.mu.Lock()
+	here := t.sessions[s.Key] == s || t.ending[s.Key] == s // A purge can come between two visits.
+	t.mu.Unlock()
+	if t.closed || !here {
+		return false
 	}
 	s.mu.Lock()
-	if !s.over {
-		t.look(s)
-	}
 	work := s.over || s.begun && t.rules.reports(s.Service) && s.open()
-	if work && !b.take() {
+	if !work || !b.more() {
 		s.mu.Unlock()
-		return
+		return false
 	}
-	if work && !s.over {
+	b.left--
+	if !s.over {
 		_ = t.send(s, nil, nil)
 	}
 	s.mu.Unlock()
 	t.finish(s)
+	return true
 }
 
 // Lost is that of the memory.

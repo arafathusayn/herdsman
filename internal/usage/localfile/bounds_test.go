@@ -149,7 +149,7 @@ func (c *ticking) Deliver(rules usage.Rules, h usage.Handover) (bool, error) {
 	return c.Outbox.Deliver(rules, h)
 }
 
-// Sessions get half of the time at most, and nothing begins at its end.
+// Sessions and stored reports take turns, and nothing begins at the end of the time.
 func TestAFlushSharesItsTime(t *testing.T) {
 	r := newRig(t, "codex")
 	r.starts(0, 60)
