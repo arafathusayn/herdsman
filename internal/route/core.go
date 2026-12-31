@@ -416,7 +416,7 @@ func applyCoreRegister(ctx context.Context, deps Deps, _ *herdr.Client, d stepDa
 	if d.Control != nil {
 		return err // Up cannot start a route over that a resume has started again.
 	}
-	return AfterSetup(err, len(l.Descriptor.Prelude), "look at what it did and correct its command, because an unchanged one that failed is not run again. "+
+	return AfterSetup(err, len(l.Descriptor.Prelude), "look at what it did and correct its command, because an unchanged one can report the same failure without running again. "+
 		"Once the agents of this start have ended, repeat the full herdsman up command, without --continue")
 }
 
