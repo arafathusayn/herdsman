@@ -89,45 +89,55 @@ func TestUpStartsNoDaemonOverOlderData(t *testing.T) {
 	}
 }
 
-// A dry run starts nothing, and names no start that would convert the data. The form says that
-// Enter does not help either.
-func TestThePlanOfUpWithOlderData(t *testing.T) {
-	_, starts := upWithoutADaemon(t, 1)
-	var out, errs bytes.Buffer
-	if code := runUp(append([]string{"--dry-run"}, upArgs[1:]...), noInput{t}, &out, &errs); code == 0 {
-		t.Error("a plan without a daemon")
-	}
-	out.Reset()
-	errs.Reset()
-	code := runUp(append(append([]string{}, upArgs...), "--dry-run"), noInput{t}, &out, &errs)
-	if code != 1 || *starts != 0 || strings.Contains(errs.String(), rpc.NotRunning) || strings.Count(errs.String(), "make an export with it: herdsman export <new folder>") != 1 {
-		t.Errorf("exit %d, %d starts: %s", code, *starts, errs.String())
-	}
-	if got := withoutDaemon(errs.String()); !strings.Contains(got, "Enter cannot start the route: ") || !strings.Contains(got, "make an export") || strings.Contains(got, "Enter starts") || strings.Count(got, "is not running") != 1 {
-		t.Errorf("got %q", got)
-	}
-	// With data of this version the plan needs a daemon, and Enter tries to start it.
-	_, starts = upWithoutADaemon(t, 0)
-	errs.Reset()
-	code = runUp(append(append([]string{}, upArgs...), "--dry-run"), noInput{t}, &out, &errs)
-	if got := withoutDaemon(errs.String()); code != 1 || *starts != 0 || !strings.Contains(errs.String(), rpc.NotRunning) || !strings.Contains(got, "Enter tries to start the installed service") {
-		t.Errorf("data of this version: exit %d, %d starts: %s, and the form: %s", code, *starts, errs.String(), got)
+// dryRunHere makes the form ask up for its plan in this process.
+func dryRunHere(t *testing.T) {
+	old := planProgram
+	t.Cleanup(func() { planProgram = old })
+	planProgram = func(argv []string) (string, bool) {
+		var out, errs bytes.Buffer
+		code := runUp(argv, noInput{t}, &out, &errs)
+		return out.String() + errs.String(), code == 0
 	}
 }
 
-// When the start would refuse the service, neither the dry run nor the form promises one.
-func TestThePlanOfUpWithAServiceThatIsNotSure(t *testing.T) {
-	_, starts := upWithoutADaemon(t, 0)
-	real := upPreview
-	t.Cleanup(func() { upPreview = real })
-	upPreview = func() error { return errors.New("not running, " + notStarted + ": a stand-in") }
-	var out, errs bytes.Buffer
-	code := runUp(append(append([]string{}, upArgs...), "--dry-run"), noInput{t}, &out, &errs)
-	if code != 1 || *starts != 0 || !strings.Contains(errs.String(), "a stand-in") || strings.Contains(errs.String(), rpc.NotRunning) {
-		t.Errorf("exit %d, %d starts: %s", code, *starts, errs.String())
+// A dry run starts nothing, and names no start that would convert the data. The form says that
+// it cannot start the route either.
+func TestThePlanOfUpWithOlderData(t *testing.T) {
+	dryRunHere(t)
+	dry := append(append([]string{}, upArgs...), "--dry-run")
+	_, starts := upWithoutADaemon(t, 1)
+	said, planned := planProgram(dry)
+	if planned || *starts != 0 || strings.Contains(said, rpc.NotRunning) || strings.Count(said, "make an export with it: herdsman export <new folder>") != 1 {
+		t.Errorf("a plan is %v, %d starts: %s", planned, *starts, said)
 	}
-	if got := withoutDaemon(errs.String()); !strings.Contains(got, "Enter cannot start the route: ") || !strings.Contains(got, "a stand-in") || strings.Contains(got, "Enter tries") {
+	if got := upPlan(dry); !strings.Contains(got, "the route cannot start yet: the daemon is not running") || strings.Count(got, "make an export") != 1 || strings.Contains(got, "tries to start") {
 		t.Errorf("got %q", got)
+	}
+	// With data of this version the plan needs a daemon, and the form tries to start it.
+	_, starts = upWithoutADaemon(t, 0)
+	if said, planned = planProgram(dry); planned || !strings.Contains(said, rpc.NotRunning) {
+		t.Errorf("data of this version: a plan is %v: %s", planned, said)
+	}
+	if got := upPlan(dry); *starts != 0 || !strings.Contains(got, "tries to start the installed service") {
+		t.Errorf("data of this version: %d starts: %s", *starts, got)
+	}
+}
+
+// When the start would refuse the service, the form promises none. It asks once for each plan,
+// and the command asks again.
+func TestThePlanOfUpWithAServiceThatIsNotSure(t *testing.T) {
+	dryRunHere(t)
+	_, starts := upWithoutADaemon(t, 0)
+	real, asked := upPreview, 0
+	t.Cleanup(func() { upPreview = real })
+	upPreview = func() error { asked++; return errors.New("not running, " + notStarted + ": a stand-in") }
+	got := upPlan(append(append([]string{}, upArgs...), "--dry-run"))
+	if asked != 1 || *starts != 0 || !strings.Contains(got, "the route cannot start yet: not running, "+notStarted+": a stand-in\n") {
+		t.Errorf("%d questions, %d starts: %s", asked, *starts, got)
+	}
+	var out, errs bytes.Buffer
+	if runUp(upArgs, noInput{t}, &out, &errs); *starts != 1 {
+		t.Errorf("after the refusal is gone: %d starts: %s", *starts, errs.String())
 	}
 }
 
