@@ -27,9 +27,6 @@ type File struct {
 	rows int64
 }
 
-// maxRows is as many as the outbox keeps for one address.
-const maxRows = 10_000
-
 // Open opens the file at path, and creates a missing one. Its folder has mode 700.
 // program is the version of herdsman that writes. One that a newer herdsman wrote, or
 // that is no such file, is refused and not changed. Whoever gets an error can go on with
@@ -39,7 +36,7 @@ func Open(path, program string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &File{db: db, rows: maxRows}, nil
+	return &File{db: db, rows: usage.MaxWaiting}, nil
 }
 
 // Close closes the file. Nothing of it may be used after that.

@@ -22,6 +22,9 @@ type Group struct {
 	trackers map[string]*Tracker
 	sessions map[SessionKey]*joint
 
+	flushing sync.Mutex // one Flush at a time
+	last     string     // the organisation that it looked at last
+
 	Clock func() time.Time // as that of a Tracker
 }
 
@@ -127,14 +130,12 @@ func (g *Group) Use(rules map[string]Rules) error {
 
 // Flush tries again what waits at every organisation. Each tracker holds its own rules
 // meanwhile, and Use waits for no more than a step of one. They share the limit of one
-// Flush, in no order.
+// Flush and take turns. While they stay the same and each call has time for one turn, each
+// gets one within as many calls as there are organisations.
 func (g *Group) Flush() error {
-	b := newBudget(g.Clock)
-	var failed []error
-	for _, t := range g.all() {
-		failed = append(failed, t.flushSome(b))
-	}
-	return errors.Join(failed...)
+	g.flushing.Lock()
+	defer g.flushing.Unlock()
+	return round(g.all(), &g.last, g.Clock)
 }
 
 // Lost says since when counts can be missing, for each organisation with a loss.
