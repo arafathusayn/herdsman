@@ -343,6 +343,11 @@ func TestAStartOnItsWayIsNotStoppedByLaterLaunchOverrides(t *testing.T) {
 // overrides can read the same as the failed one.
 func TestAStartAfterAFailedOneHasTheOverridesInForce(t *testing.T) {
 	h := newHarness(t)
+	// The inbox's setup proof needs a sandbox policy file to prove.
+	if err := os.MkdirAll(filepath.Join(h.home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(h.home, ".claude", "settings.json"), "{}\n")
 	repo := coreRepo(t, h)
 	write := userSettings(t, repo)
 	c := routeClient(t, h)

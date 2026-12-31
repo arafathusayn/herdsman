@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/herdr"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrpin"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
@@ -19,6 +20,8 @@ import (
 	"github.com/arafathusayn/herdsman/internal/inbox/inboxtest"
 	"github.com/arafathusayn/herdsman/internal/machine"
 )
+
+func TestMain(m *testing.M) { os.Exit(agenttest.Main(m)) }
 
 // fakes are probes where every check passes; each test breaks one.
 func fakes(t *testing.T, env map[string]string) Probes {

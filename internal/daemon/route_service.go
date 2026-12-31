@@ -252,6 +252,9 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 		if err := unchanged(); err != nil {
 			return nil, err
 		}
+		if why := s.lacksPolicyFile(plan.Spec, latest, req.GetContinue()); why != "" {
+			plan.Text += "\nA real start would be refused: " + why + "\n"
+		}
 		return &daemonv1.UpResponse{Start: &daemonv1.RouteStart{
 			Route: &corev1.RouteId{Value: q.Route}, State: "planned", Folder: plan.Folder, Inbox: plan.Inbox, Workspace: plan.Workspace, Plan: plan.Text, Backend: sel.Backend,
 		}}, nil
@@ -280,6 +283,9 @@ func (s *routeService) upOnce(ctx context.Context, req *daemonv1.UpRequest) (*da
 	fault("up:submit")
 	if err := unchanged(); err != nil {
 		return nil, err
+	}
+	if why := s.lacksPolicyFile(plan.Spec, latest, req.GetContinue()); why != "" {
+		return nil, rpc.Errorf(rpc.FailedPrecondition, "%s No new route start was recorded.", why)
 	}
 	// Not before the last refusal: the route keeps the caller of its last start.
 	s.d.callers.Set(plan.Key, caller)
@@ -663,11 +669,40 @@ func orToday(date string, now time.Time) string {
 	return now.Format("2006-01-02")
 }
 
+// lacksPolicyFile says why up makes no new start that would fail for want of a sandbox policy
+// file, and what to do, or nothing. A start that is done or on its way is left alone. One that
+// goes on repeats its recorded plan, so it never gets a file that the plan does not have.
+func (s *routeService) lacksPolicyFile(spec ops.Spec, latest *ops.Operation, goesOn bool) string {
+	if latest != nil && !startedOver(latest) {
+		return ""
+	}
+	missing := "Herdsman could not find a regular file at " + strings.Join(policyPaths(s.d.cfg.Home), " or ") + "."
+	if !goesOn {
+		if !route.LacksPolicyFile(spec) {
+			return ""
+		}
+		return "This route needs a sandbox policy file for its adjutant setup. " + missing + " Create or restore the file your tool uses and repeat the full up command. To run without an adjutant, use --no-adjutant."
+	}
+	if latest == nil || !route.StoppedWithoutPolicyFile(latest) {
+		return ""
+	}
+	first := "There is one now."
+	if len(policyFiles(s.d.cfg.Home)) == 0 {
+		first = missing + " Create or restore the file your tool uses first."
+	}
+	return "This start was recorded without a sandbox policy file. --continue repeats that plan and cannot add a file. " + first +
+		" From the same repository, repeat your original full herdsman up command, with its prompt, commands and options, without --continue. This makes a new plan using current settings."
+}
+
+// policyPaths are the places of the sandbox policy files of this account.
+func policyPaths(home string) []string {
+	return []string{filepath.Join(home, ".codex", "config.toml"), filepath.Join(home, ".claude", "settings.json")}
+}
+
 // policyFiles lists the sandbox policy files that exist for this account.
 func policyFiles(home string) []string {
 	var out []string
-	for _, rel := range []string{".codex/config.toml", ".claude/settings.json"} {
-		path := filepath.Join(home, rel)
+	for _, path := range policyPaths(home) {
 		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
 			out = append(out, path)
 		}
