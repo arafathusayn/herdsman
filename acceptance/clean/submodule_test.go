@@ -93,7 +93,7 @@ func TestASubmoduleHidingUntrackedFilesRefusesDeletion(t *testing.T) {
 	g, sub := newSubmoduleGate(t)
 	run(t, sub, "config", "status.showUntrackedFiles", "no")
 	put(t, filepath.Join(sub, "only-copy.txt"), "nowhere else")
-	g.assertRefusedForSubmodule(g.clean(daemon.WorktreeCleanRequest{Force: true}), "uncommitted")
+	g.assertRefusedForSubmodule(g.clean(daemon.WorktreeCleanRequest{Force: true}), "it has untracked files")
 }
 
 func TestASubmoduleHidingAnEditRefusesDeletion(t *testing.T) {

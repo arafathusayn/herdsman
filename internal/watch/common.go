@@ -472,8 +472,11 @@ type target struct{ name, pane string }
 func statusRecheck(ctx context.Context, d Deps, st *state, targets []target, block, work, stalled *regexp.Regexp) []string {
 	var out []string
 	for _, t := range targets {
-		text := d.readPane(ctx, t.pane, 40)
-		reason, blocked := screenBlock(d.agentStatus(ctx, t.pane), text, block, work, stalled)
+		text, agent := d.readPane(ctx, t.pane, 40), d.agentStatus(ctx, t.pane)
+		if stopped(ctx) {
+			break // a screen that was not read is no empty one
+		}
+		reason, blocked := screenBlock(agent, text, block, work, stalled)
 		h := st.read("hash-" + t.name)
 		if newBlock(st, t.name, blocked, h, h) {
 			out = append(out, "BLOCKED "+t.name+" "+reason)
