@@ -16,6 +16,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -55,6 +56,19 @@ var ErrUnwanted = errors.New("the usage sessions are not wanted any more")
 
 // temporary begins the names of the folders in which a file is made or read. A number follows.
 const temporary = ".usage-"
+
+// snapshots are the names of the files, one for each run, and of what SQLite keeps beside them.
+var snapshots = regexp.MustCompile(`^usage-[0-9a-f-]{36}\.db(-wal|-shm|-journal)?$`)
+
+// Path is the place of the snapshot of one run. No other run has it, so whoever writes late
+// takes the place of nobody.
+func Path(dir, run string) string { return filepath.Join(dir, "usage-"+run+".db") }
+
+// Any says whether the snapshot of any run is there.
+func Any(dir string) bool {
+	all, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(all, func(one os.DirEntry) bool { return snapshots.MatchString(one.Name()) })
+}
 
 // tables are all of them with their columns, each in the order of the first two.
 var tables = [][]string{
@@ -349,19 +363,20 @@ func decode(raw []byte, v any) error {
 	return nil
 }
 
-// Remove deletes the file at path, all that SQLite keeps beside it, and the folders of a Write or
-// an Aside that did not end. After an error the file can still be there, also after a power cut.
-func Remove(path string) error {
-	dir := filepath.Dir(path)
+// Remove deletes the snapshots of all runs in a folder, all that SQLite keeps beside them, and the
+// folders of a Write or an Aside that did not end. After an error one can still be there, also
+// after a power cut.
+func Remove(dir string) error {
 	all, err := os.ReadDir(dir)
-	// The folders go first. A Write of the daemon before that still runs has its file in one, and
-	// cannot put it in this place any more.
 	for _, one := range all {
-		if one.IsDir() && own(one.Name()) {
-			err = errors.Join(err, os.RemoveAll(filepath.Join(dir, one.Name())))
+		switch path := filepath.Join(dir, one.Name()); {
+		case one.IsDir() && own(one.Name()):
+			err = errors.Join(err, os.RemoveAll(path))
+		case snapshots.MatchString(one.Name()):
+			err = errors.Join(err, removeFiles([]string{path}))
 		}
 	}
-	return errors.Join(err, removeFiles(append(beside(path), path)), syncPath(dir))
+	return errors.Join(err, syncPath(dir))
 }
 
 // own says whether a folder has a name that os.MkdirTemp made for this package.

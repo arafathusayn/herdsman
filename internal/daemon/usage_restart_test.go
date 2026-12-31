@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -120,10 +119,10 @@ func (l *lasting) lostSince() int64 {
 	return res.GetCountsMissingSince()
 }
 
-func (l *lasting) snapshot() bool {
-	_, err := os.Lstat(l.d.usageSnapshot())
-	return err == nil
-}
+func (l *lasting) snapshot() bool { return localfile.Any(l.d.runDir()) }
+
+// file is what the daemon that daemon.json names left, or will leave.
+func (l *lasting) file() string { return l.d.usageSnapshot(l.d.readInfo().UsageRun) }
 
 func (l *lasting) refuse() (allow func()) {
 	return (&usageHarness{harness: l.inner}).refuse("INSERT")
@@ -176,8 +175,15 @@ func TestWhatDoesNotGoOnAfterAStop(t *testing.T) {
 	}{
 		"a run of an older version": {func(l *lasting) { info(l, func(i *DaemonInfo) { i.UsageRun = "" }) }, true},
 		"another run":               {func(l *lasting) { info(l, func(i *DaemonInfo) { i.UsageRun = "another" }) }, true},
-		"no snapshot":               {func(l *lasting) { _ = os.Remove(l.d.usageSnapshot()) }, true},
-		"a broken one":              {func(l *lasting) { _ = os.WriteFile(l.d.usageSnapshot(), []byte("no database"), 0o600) }, true},
+		"one of another run in its place": {func(l *lasting) {
+			before := l.file()
+			info(l, func(i *DaemonInfo) { i.UsageRun = runtime.NewExecutionID() })
+			if err := os.Rename(before, l.file()); err != nil {
+				l.t.Fatal(err)
+			}
+		}, true},
+		"no snapshot":  {func(l *lasting) { _ = os.Remove(l.file()) }, true},
+		"a broken one": {func(l *lasting) { _ = os.WriteFile(l.file(), []byte("no database"), 0o600) }, true},
 		"another sign-in": {func(l *lasting) {
 			l.change("UPDATE usage_person SET sign_in = 'another'")
 		}, true},
@@ -225,7 +231,7 @@ func TestWhatDoesNotGoOnAfterAStop(t *testing.T) {
 			}
 			if before != 0 { // Counts are missing since the first of two times.
 				l.inner.stop()
-				_ = os.Remove(l.d.usageSnapshot())
+				_ = os.Remove(l.file())
 				l.inner.clock.Add(time.Hour)
 				if l.start(); l.lostSince() != before {
 					t.Error("another loss changes the note")
@@ -294,8 +300,10 @@ func TestADaemonThatNeverServesKeepsTheSnapshot(t *testing.T) {
 // Of the two steps that make a snapshot void one is enough. With neither, it can count at the
 // next start, so this daemon reports nothing.
 func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
-	for name, c := range map[string]struct{ file, name, reports bool }{
-		"the file stays": {true, false, true}, "the name stays": {false, true, true}, "both stay": {true, true, false},
+	// The first is that it cannot even be moved out of its place. Then it cannot be read there either.
+	for name, c := range map[string]struct{ place, file, name, reports bool }{
+		"the file stays": {false, true, false, true}, "the name stays": {false, false, true, true}, "both stay": {false, true, true, false},
+		"it stays in its place": {true, true, false, true}, "it stays in its place, and the name too": {true, true, true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newLasting(t)
@@ -317,7 +325,14 @@ func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 			}
 			l.inner.cfg.Crash = func(point string) {
 				switch point {
+				case "usage.taking":
+					if c.place {
+						mode(0o500)
+					}
 				case "usage.read":
+					if l.snapshot() != c.place {
+						t.Error("it is not where it should be")
+					}
 					mode(0o500)
 				case "usage.void":
 					mode(0o700)
@@ -325,19 +340,21 @@ func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 			}
 			l.start()
 			l.inner.cfg.Crash = nil
-			if l.known() != c.reports || l.open() != c.reports {
+			if l.known() != (c.reports && !c.place) || l.open() != c.reports {
 				t.Fatalf("known %v, open %v", l.known(), l.open())
 			}
-			if c.reports {
+			if l.known() {
 				l.uses(2)
 			}
 			l.restart()
-			// A daemon without a name leaves nothing, and the next one says so.
-			if l.known() == c.name || (l.lostSince() != 0) != c.name {
-				t.Errorf("the next one: known %v, lost since %d", l.known(), l.lostSince())
+			// A daemon without a name leaves nothing, and the next one says so. When nothing was
+			// done to the snapshot at all, that one has it.
+			goesOn := c.name == c.place
+			if l.known() != goesOn || (l.lostSince() == 0) != goesOn || l.snapshot() {
+				t.Errorf("the next one: known %v, lost since %d, snapshot %v", l.known(), l.lostSince(), l.snapshot())
 			}
 			n, _ := l.tokens("acme")
-			if want := map[bool]float64{true: 7, false: 5}[c.reports]; n != want {
+			if want := map[bool]float64{true: 7, false: 5}[c.reports && !c.place]; n != want {
 				t.Errorf("%v tokens, want %v", n, want)
 			}
 		})
@@ -351,14 +368,16 @@ func TestALateSnapshotIsNotPublished(t *testing.T) {
 	said := l.logs()
 	l.uses(5)
 	release := l.hangs("usage.leaving")
-	if !strings.Contains(said(), "do not go on") {
+	if !strings.Contains(said(), "something does not end") {
 		t.Errorf("it does not say so:\n%s", said())
 	}
 	l.start()
 	if l.known() || l.lostSince() == 0 {
 		t.Errorf("known %v, lost since %d", l.known(), l.lostSince())
 	}
-	release()
+	if release(); !strings.Contains(said(), "do not go on") {
+		t.Errorf("what comes late does not say so:\n%s", said())
+	}
 	files, err := os.ReadDir(l.d.runDir())
 	if err != nil || slices.ContainsFunc(files, func(f os.DirEntry) bool { return strings.Contains(f.Name(), "usage") }) {
 		t.Errorf("%v, %v", files, err)
@@ -420,8 +439,8 @@ func TestNoNoteWithoutUsage(t *testing.T) {
 	if info := u.d.readInfo(); info.UsageRun != "" || info.UsageLostSince != 0 {
 		t.Errorf("%+v", info)
 	}
-	if _, err := os.Lstat(u.d.usageSnapshot()); !errors.Is(err, os.ErrNotExist) {
-		t.Error(err)
+	if localfile.Any(u.d.runDir()) {
+		t.Error("there is a snapshot")
 	}
 }
 
@@ -474,7 +493,7 @@ func TestADaemonThatIsKilled(t *testing.T) {
 	l.start()
 	l.inner.cfg.Crash, l.d.cfg.Crash = nil, nil
 	l.inner.stop()
-	for point, goesOn := range map[string]bool{"while it counts": false, "usage.leaving": false, "usage.accepted": false, "usage.left": true, "usage.read": false, "usage.removed": false, "usage.void": false} {
+	for point, goesOn := range map[string]bool{"while it counts": false, "usage.leaving": false, "usage.accepted": false, "usage.left": true, "usage.taking": true, "usage.read": false, "usage.removed": false, "usage.void": false} {
 		if disks[point] == "" {
 			t.Errorf("%s never came", point)
 			continue
@@ -618,37 +637,64 @@ func (l *lasting) hangs(point string) (release func()) {
 	}
 }
 
-// A snapshot that hangs after its yes holds up no stop, and takes no place from the daemon after
-// the next one.
+// A snapshot that hangs after its yes holds up no stop, and takes nothing from the daemon after
+// the next one, also when its folder could not be deleted and it gets to its place in the end.
 func TestASnapshotThatHangsAfterItsYes(t *testing.T) {
-	l := newLasting(t)
-	said := l.logs()
-	l.uses(5)
-	release := l.hangs("usage.accepted")
-	if strings.Contains(said(), "do not go on") {
-		t.Errorf("nobody knows that yet:\n%s", said())
-	}
-	l.start()
-	if l.known() || l.lostSince() == 0 {
-		t.Errorf("known %v, lost since %d", l.known(), l.lostSince())
-	}
-	run := l.d.usage.run
-	if _, err := l.d.usage.reserve("another", "claude", "writer"); err != nil {
-		t.Fatal(err)
-	}
-	if err := l.d.usage.confirm("another", l.d.usage.url(), l.d.now()); err != nil {
-		t.Fatal(err)
-	}
-	run = cmp.Or(run, l.d.usage.run)
-	l.inner.stop()
-	release()
-	left, err := localfile.Read(l.d.usageSnapshot(), testVersion)
-	if err != nil || left.Run != run || len(left.Links) != 1 {
-		t.Errorf("the run %q and %d sessions instead of %q, %v", left.Run, len(left.Links), run, err)
-	}
-	l.start()
-	if n, _ := l.tokens("acme"); n != 5 {
-		t.Errorf("%v tokens", n)
+	for name, stays := range map[string]bool{"its folder is deleted": false, "its folder stays": true} {
+		t.Run(name, func(t *testing.T) {
+			l := newLasting(t)
+			said := l.logs()
+			l.uses(5)
+			release, late := l.hangs("usage.accepted"), l.file()
+			if strings.Contains(said(), "do not go on") {
+				t.Errorf("nobody knows that yet:\n%s", said())
+			}
+			folders, err := filepath.Glob(filepath.Join(l.d.runDir(), ".usage-*"))
+			if err != nil || len(folders) != 1 {
+				t.Fatalf("%v, %v", folders, err)
+			}
+			mode := func(m os.FileMode) {
+				if err := os.Chmod(folders[0], m); stays && err != nil {
+					t.Error(err)
+				}
+			}
+			if stays {
+				mode(0o500)
+			}
+			l.start()
+			mode(0o700)
+			lost := l.lostSince()
+			if l.known() || lost == 0 {
+				t.Errorf("known %v, lost since %d", l.known(), lost)
+			}
+			// Another agent starts now. Its process is one that is there.
+			process, err := core.Evidence(core.SystemProcs{}, os.Getppid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.execution.ID, l.execution.LaunchIntent = runtime.NewExecutionID(), "another launch"
+			l.execution.Evidence.PID, l.execution.Evidence.Start = process.PID, process.Start
+			l.put()
+			if l.secret, err = l.d.usage.reserve(l.execution.ID, "claude", "writer"); err == nil {
+				err = l.d.usage.confirm(l.execution.ID, l.d.usage.url(), l.d.now())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.uses(4)
+			l.inner.stop()
+			release()
+			if _, err := os.Lstat(late); (err == nil) != stays {
+				t.Errorf("the late one: %v", err)
+			}
+			if l.start(); !l.known() || l.lostSince() != lost || l.snapshot() {
+				t.Errorf("known %v, lost since %d and not %d, snapshot %v\n%s", l.known(), l.lostSince(), lost, l.snapshot(), said())
+			}
+			l.uses(3)
+			if n, _ := l.tokens("acme"); n != 12 {
+				t.Errorf("%v tokens", n)
+			}
+		})
 	}
 }
 

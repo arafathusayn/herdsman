@@ -135,19 +135,20 @@ func (d *Daemon) stopUsage() (clean bool) {
 	u := &d.usage
 	u.gate.close()
 	inside := endsWithin(u.gate.left()-u.gate.closing(), func() { <-u.gate.empty })
-	var file publication
 	ended := endsWithin(max(u.gate.left(), u.gate.closing()), func() {
 		var all sync.WaitGroup
 		all.Go(u.opening.close)
 		all.Go(d.usageApp.close)
 		all.Go(d.stopReports)
 		all.Wait()
-		d.leaveUsage(inside, &file)
+		d.leaveUsage(inside)
 	})
-	if accepted := file.drop(); accepted && !ended {
-		d.logf("usage: the sessions are not written to the end yet, so the daemon ends without waiting for it; the next start says whether they go on")
-	} else if !inside || !ended {
+	if !inside {
 		d.logf("usage: something does not end, so the daemon ends without it, and its sessions do not go on after the next start")
+	} else if !ended {
+		// Its snapshot can be on the way to its place. Nobody waits for it, and it is only for the
+		// daemon after this one.
+		d.logf("usage: something does not end, so the daemon ends without it; the next start says whether its sessions go on")
 	}
 	return inside && ended
 }

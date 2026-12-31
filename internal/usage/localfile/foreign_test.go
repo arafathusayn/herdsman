@@ -81,7 +81,7 @@ var whole = sync.OnceValues(func() ([]byte, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "usage.db")
+	path := Path(dir, "11111111-1111-4111-8111-111111111111")
 	if err := Write(path, "test", full(), wanted); err != nil {
 		return nil, err
 	}
@@ -127,6 +127,17 @@ func TestAFileIsReadAside(t *testing.T) {
 	if err := Write(path, "test", full(), wanted); err != nil {
 		t.Fatal(err)
 	}
+	mode := func(m os.FileMode) {
+		if err := os.Chmod(filepath.Dir(path), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode(0o500)
+	stays := Aside(path)
+	mode(0o700)
+	if s, err := Read(stays, "test"); stays != path || err != nil || s.Run != "the run" {
+		t.Errorf("one that cannot be moved: %s, %+v, %v", stays, s, err)
+	}
 	aside := Aside(path)
 	if _, err := os.Lstat(path); !os.IsNotExist(err) || aside == path {
 		t.Errorf("%s, %v", aside, err)
@@ -134,7 +145,7 @@ func TestAFileIsReadAside(t *testing.T) {
 	if s, err := Read(aside, "test"); err != nil || s.Run != "the run" {
 		t.Errorf("%+v, %v", s, err)
 	}
-	if err := Remove(path); err != nil {
+	if err := Remove(filepath.Dir(path)); err != nil {
 		t.Fatal(err)
 	}
 	if left, err := os.ReadDir(filepath.Dir(path)); err != nil || len(left) != 0 {
@@ -160,7 +171,7 @@ func FuzzRead(f *testing.F) {
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(dir, "usage.db")
+		path := Path(dir, "11111111-1111-4111-8111-111111111111")
 		foreign{org, reporter, member, session, from, tool, owner, state, event}.put(t, path)
 		if len(raw) > 0 { // The pages can be anything too.
 			file, err := os.OpenFile(path, os.O_WRONLY, 0)

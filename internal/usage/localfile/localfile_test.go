@@ -114,7 +114,7 @@ func (r *rig) another(service string) {
 	r.agree(service)
 }
 
-func (r *rig) path() string { return filepath.Join(r.dir, "usage.db") }
+func (r *rig) path() string { return Path(r.dir, "11111111-1111-4111-8111-111111111111") }
 
 // open makes a new tracker, as a daemon that starts.
 func (r *rig) open() {
@@ -148,7 +148,7 @@ func (r *rig) stop() {
 	r.must(Write(r.path(), "test", Snapshot{Run: "one", Orgs: map[string]Org{org: {SignIn: r.of, Part: part}}}, func() bool { return true }))
 	s, err := Read(r.path(), "test")
 	r.must(err)
-	r.must(Remove(r.path()))
+	r.must(Remove(r.dir))
 	r.left, r.clean = s.Orgs[org].Part, true
 }
 

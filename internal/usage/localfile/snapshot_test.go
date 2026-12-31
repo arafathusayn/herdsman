@@ -44,7 +44,7 @@ func place(t *testing.T) string {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(dir, "usage.db")
+	return Path(dir, "11111111-1111-4111-8111-111111111111")
 }
 
 func TestASnapshotComesBackAsItWas(t *testing.T) {
@@ -201,32 +201,36 @@ func TestASnapshotThatNobodyWantsAnyMore(t *testing.T) {
 
 func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 	dir := filepath.Join(filepath.Dir(place(t)), "[a]*")
-	path := filepath.Join(dir, "usage.db")
-	for _, name := range []string{"usage.db", "usage.db-wal", "usage.db-shm", "usage.db-journal", ".usage-1/usage.db", ".usage-notes", ".usage-old/x", ".usage-", "another"} {
+	one, other := filepath.Base(Path(dir, "00000000-0000-4000-8000-000000000000")), filepath.Base(Path(dir, "ffffffff-ffff-4fff-bfff-ffffffffffff"))
+	theirs := []string{".usage-notes", ".usage-old/x", ".usage-", "another", "usage-.db", "usage-notes.db", one + ".bak", "x" + one}
+	for _, name := range append([]string{one, one + "-wal", one + "-shm", one + "-journal", other, ".usage-1/" + one}, theirs...) {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700), os.WriteFile(filepath.Join(dir, name), nil, 0o600)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if !Any(dir) {
+		t.Error("it does not find them")
+	}
 	for range 2 { // Also when there is nothing.
-		if err := Remove(path); err != nil {
+		if err := Remove(dir); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if files, err := os.ReadDir(dir); err != nil || len(files) != 4 {
+	if files, err := os.ReadDir(dir); err != nil || len(files) != len(theirs) || Any(dir) {
 		t.Errorf("%v, %v", files, err)
 	}
-	if err := os.MkdirAll(filepath.Join(path, "of somebody"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, one, "of somebody"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := Remove(path); err == nil {
+	if err := Remove(dir); err == nil {
 		t.Error("it says that a folder in the place is gone")
 	}
-	if err := errors.Join(os.Remove(filepath.Join(path, "of somebody")), os.Remove(path)); err != nil {
+	if err := errors.Join(os.Remove(filepath.Join(dir, one, "of somebody")), os.Remove(filepath.Join(dir, one))); err != nil {
 		t.Errorf("the folder in the place: %v", err)
 	}
 	defer func(before func(*os.File) error) { fsync = before }(fsync)
 	fsync = func(*os.File) error { return errors.New("the disk does not answer") }
-	if Remove(path) == nil {
+	if Remove(dir) == nil {
 		t.Error("nobody knows whether it is gone, and it says so to nobody")
 	}
 }

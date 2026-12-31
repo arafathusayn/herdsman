@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -26,8 +25,8 @@ import (
 // its organisations. A variable for the tests.
 var usageAnswer = 30 * time.Second
 
-// usageSnapshot is where a daemon that stops leaves its usage sessions to the next one.
-func (d *Daemon) usageSnapshot() string { return filepath.Join(d.runDir(), "usage.db") }
+// usageSnapshot is where the daemon of a run leaves its usage sessions to the next one.
+func (d *Daemon) usageSnapshot(run string) string { return localfile.Path(d.runDir(), run) }
 
 // usageDB is the account database, or nil when it is closed already.
 func (d *Daemon) usageDB() store.Conn {
@@ -86,7 +85,7 @@ func (d *Daemon) newTracker(db store.Conn, org string, memory usage.Memory, rule
 // takeUsage takes over what the last daemon left when it stopped. That counts only once, and
 // only while daemon.json has the run that wrote it: one that was written by a daemon before
 // the last would count again what was reported since. So it is gone from the disk before any of
-// it is used. A daemon that stops already leaves it as it is.
+// it is used, and those of all other runs with it. A daemon that stops already leaves it as it is.
 func (d *Daemon) takeUsage() {
 	u := &d.usage
 	if d.cfg.Usage == nil || !u.gate.enter() {
@@ -95,22 +94,27 @@ func (d *Daemon) takeUsage() {
 	defer u.gate.leave()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	left, err := localfile.Read(localfile.Aside(d.usageSnapshot()), d.cfg.Version)
+	before := d.info
+	d.crash("usage.taking")
+	left, err := localfile.Read(localfile.Aside(d.usageSnapshot(before.UsageRun)), d.cfg.Version)
 	d.crash("usage.read")
-	before, none := d.info, errors.Is(err, os.ErrNotExist)
-	if none && before.UsageRun == "" {
+	none := errors.Is(err, os.ErrNotExist)
+	if none && before.UsageRun == "" && !localfile.Any(d.runDir()) {
 		return // Nobody reported anything.
 	}
 	why := err
-	if err == nil && (before.UsageRun == "" || left.Run != before.UsageRun) {
+	switch {
+	case before.UsageRun == "" || err == nil && left.Run != before.UsageRun:
 		why = errors.New("another daemon ran after the one that wrote it")
+	case none:
+		why = errors.New("it did not end properly")
 	}
 	if why != nil {
 		left = localfile.Snapshot{}
 	}
 	db := d.usageDB()
 	whole := keepPeople(db, left.Orgs) && why == nil
-	gone := localfile.Remove(d.usageSnapshot())
+	gone := localfile.Remove(d.runDir())
 	d.crash("usage.removed")
 	run := ""
 	if len(left.Orgs) > 0 {
@@ -135,9 +139,6 @@ func (d *Daemon) takeUsage() {
 		d.logf("usage: the sessions of the last daemon do not count any more, but their file is still there: %v", gone)
 	}
 	if !whole {
-		if none {
-			why = errors.New("it did not end properly")
-		}
 		d.logf("usage: counts may be missing since the last contact with the daemon before, %s: %v", time.Unix(since, 0).UTC().Format(time.RFC3339), why)
 	}
 	if len(left.Orgs) > 0 {
@@ -252,32 +253,9 @@ func (d *Daemon) nameRun() {
 	}
 }
 
-// publication is the one answer to whether a snapshot may still take its place. Nobody waits for
-// it: one that got a yes and hangs after that belongs to the daemon that ends. The next start
-// deletes the folder with its file first, and so it cannot come later.
-type publication struct {
-	mu                sync.Mutex
-	accepted, dropped bool
-}
-
-func (p *publication) wanted() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.accepted = !p.dropped
-	return p.accepted
-}
-
-// drop says whether there was a yes before.
-func (p *publication) drop() (accepted bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.dropped = true
-	return p.accepted
-}
-
 // leaveUsage gives up the sessions, and leaves them to the next daemon if everything else has
 // ended. It says what is lost with them.
-func (d *Daemon) leaveUsage(ended bool, file *publication) {
+func (d *Daemon) leaveUsage(ended bool) {
 	u := &d.usage
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -288,7 +266,7 @@ func (d *Daemon) leaveUsage(ended bool, file *publication) {
 	waiting := strings.Join(u.group.Waiting(), ", ")
 	kept := false
 	if ended && u.run != "" {
-		err := d.writeUsage(u, file)
+		err := d.writeUsage(u)
 		if kept = err == nil; !kept {
 			d.logf("usage: the sessions do not go on after the next start: %v", err)
 		}
@@ -308,7 +286,7 @@ func (d *Daemon) leaveUsage(ended bool, file *publication) {
 
 // writeUsage writes the snapshot. The caller holds u.mu, so that the sessions of the group and
 // the executions that they are of fit each other.
-func (d *Daemon) writeUsage(u *usageReceiver, file *publication) error {
+func (d *Daemon) writeUsage(u *usageReceiver) error {
 	if len(u.passed) > 0 {
 		return errors.New("they do not follow the settings yet")
 	}
@@ -343,8 +321,8 @@ func (d *Daemon) writeUsage(u *usageReceiver, file *publication) error {
 		}
 	}
 	d.crash("usage.leaving")
-	err = localfile.Write(d.usageSnapshot(), d.cfg.Version, s, func() bool {
-		if late() || !file.wanted() {
+	err = localfile.Write(d.usageSnapshot(u.run), d.cfg.Version, s, func() bool {
+		if late() {
 			return false
 		}
 		d.crash("usage.accepted")

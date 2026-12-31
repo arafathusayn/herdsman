@@ -125,7 +125,7 @@ func TestExportLeavesTheUsageSessions(t *testing.T) {
 	if err := os.MkdirAll(run, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := localfile.Write(filepath.Join(run, "usage.db"), "test", localfile.Snapshot{}, func() bool { return true }); err != nil {
+	if err := localfile.Write(localfile.Path(run, "11111111-1111-4111-8111-111111111111"), "test", localfile.Snapshot{}, func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(t.TempDir(), "export")
