@@ -280,7 +280,7 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 				advice := "To start it with the service file that is there: herdsman daemon start"
 				switch name {
 				case "another program":
-					advice = "for another program, /opt/old/herdsman. " + exportFirst + ". To have a service for this one: herdsman daemon install. It replaces the service file"
+					advice = "for another program, /opt/old/herdsman. " + exportFirst + ". To have a service for this one: herdsman daemon --private-home " + c.ph + " install. It replaces the service file"
 				case "a relative program":
 					advice = "Look at the daemon with: herdsman daemon status"
 				case "another folder":
@@ -291,7 +291,7 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 					advice = ""
 				}
 				if err == nil || !strings.Contains(err.Error(), c.s.UnitPath()) || !strings.Contains(err.Error(), advice) ||
-					!strings.Contains(advice, "install") && strings.Contains(err.Error(), "herdsman daemon install.") {
+					!strings.Contains(advice, "install") && strings.Contains(err.Error(), " install. It replaces") {
 					t.Errorf("got %v", err)
 				}
 				after, _ := os.Lstat(c.s.UnitPath())
@@ -704,7 +704,7 @@ func TestEnsureStartsNothingWithDataThatIsNotSurelyFine(t *testing.T) {
 		for _, installed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, installed %v", name, installed), func(t *testing.T) {
 				onBoth(t, func(t *testing.T, c *ensureCase) {
-					explicit := "herdsman daemon install"
+					explicit := "herdsman daemon --private-home " + c.ph + " install"
 					if installed {
 						c.stopped()
 						explicit = "herdsman daemon start"
@@ -1023,7 +1023,7 @@ func TestEnsureWithoutASystemdSession(t *testing.T) {
 	c.s.Query = func(string, ...string) (string, error) {
 		return "", errors.New("systemctl --user: exit status 1: Failed to connect to bus: No medium found")
 	}
-	if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") || exists(c.s.UnitPath()) {
+	if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "herdsman daemon --private-home "+c.ph+" run") || exists(c.s.UnitPath()) {
 		t.Errorf("got %v", err)
 	}
 	c.wantAnnounced()

@@ -36,7 +36,7 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 		command string
 		says    func(*ensureCase) string
 	}{
-		"a daemon command, another program": {another, "daemon install", func(c *ensureCase) string {
+		"a daemon command, another program": {another, "-private install", func(c *ensureCase) string {
 			_, errs, _ := c.daemon("ops", "list")
 			return errs
 		}},
@@ -47,25 +47,25 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 			}
 			return errs
 		}},
-		"its JSON": {another, "daemon install", func(c *ensureCase) string {
+		"its JSON": {another, "-private install", func(c *ensureCase) string {
 			out, _, _ := c.daemon("--json", "ops", "list")
 			return out
 		}},
-		"a daemon command, no service": {nothing, "daemon install", func(c *ensureCase) string {
+		"a daemon command, no service": {nothing, "-private install", func(c *ensureCase) string {
 			_, errs, _ := c.daemon("ops", "list")
 			return errs
 		}},
-		"the usage doctor": {another, "daemon install", func(c *ensureCase) string {
+		"the usage doctor": {another, "-private install", func(c *ensureCase) string {
 			status, start, note := c.advice().Commands()
 			if status != "herdsman daemon status" || !strings.Contains(note, ". The command replaces the service file "+c.s.UnitPath()) {
 				c.t.Errorf("status %s, note %s", status, note)
 			}
 			return note + " next: " + start // The order in which a person reads them.
 		}},
-		"an export that warned": {another, "daemon install", func(c *ensureCase) string {
+		"an export that warned": {another, "-private install", func(c *ensureCase) string {
 			return c.advice().Missing("first make an export with it", SocketPath(c.ph), true)
 		}},
-		"a state folder": {nothing, "daemon run", func(c *ensureCase) string {
+		"a state folder": {nothing, "-private run", func(c *ensureCase) string {
 			a := c.advice()
 			a.dir.Overridden = true
 			return a.Explain(missing(c))
@@ -79,11 +79,11 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 			said, _, _ := strings.Cut(errs.String(), "\n") // The help follows.
 			return said
 		}},
-		"a sign-in, another program": {another, "daemon install", func(c *ensureCase) string { return fmt.Sprint(c.ensure()) }},
-		"a sign-in, older data": {func(c *ensureCase) { another(c); oldAccount(c.t, c.ph) }, "daemon install", func(c *ensureCase) string {
+		"a sign-in, another program": {another, "-private install", func(c *ensureCase) string { return fmt.Sprint(c.ensure()) }},
+		"a sign-in, older data": {func(c *ensureCase) { another(c); oldAccount(c.t, c.ph) }, "-private install", func(c *ensureCase) string {
 			return fmt.Sprint(c.s.checkAccount())
 		}},
-		"a start without a service": {nothing, "daemon install", func(c *ensureCase) string { return c.s.notInstalled().Error() }},
+		"a start without a service": {nothing, "-private install", func(c *ensureCase) string { return c.s.notInstalled().Error() }},
 		"a start in another folder": {func(c *ensureCase) {
 			ours := c.s.PrivateHome
 			c.s.PrivateHome = "/srv/another"
@@ -92,11 +92,11 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 				c.t.Fatal(err)
 			}
 			writeUnit(c.t, c.s, text)
-		}, "daemon install", func(c *ensureCase) string {
+		}, "-private install", func(c *ensureCase) string {
 			_, errs, _ := c.daemon("start")
 			return errs
 		}},
-		"no service manager": {nothing, "daemon run", func(c *ensureCase) string {
+		"no service manager": {nothing, " run", func(c *ensureCase) string {
 			return c.s.runItYourself(errors.New("there is none")).Error()
 		}},
 		"status, another program": {func(c *ensureCase) {
@@ -107,7 +107,7 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 				c.t.Fatal(err)
 			}
 			c.s.Binary, c.s.Version = now, testVersion
-		}, "daemon install", func(c *ensureCase) string {
+		}, "-private install", func(c *ensureCase) string {
 			_, errs, _ := c.daemon("status")
 			return errs
 		}},

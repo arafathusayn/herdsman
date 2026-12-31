@@ -93,7 +93,7 @@ type Supervisor struct {
 	GOOS        string
 	// Plain is the usual private home, for the advice, when neither a variable
 	// nor --private-home named a folder ("": each command that is advised
-	// names its folder).
+	// names its folder, as install, run and restart always do).
 	Plain string
 	// State is the folder of HERDSMAN_STATE_DIR, for the advice, and StateSet
 	// that the variable is there, also when it is empty.

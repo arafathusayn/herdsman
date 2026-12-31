@@ -43,14 +43,19 @@ func firstOnPath(path string) string {
 // commandFor is `herdsman daemon <verb>` for the private home folder, as a person types it. A
 // copy of it must reach that folder in the shell of this process, which can have other values
 // than an assignment before this one command, and in a shell without the variables. So it names
-// the folder, and clears what wins over that.
+// the folder, and clears what wins over that. Without variables and options the usual folder is
+// not named, except by install, run and restart: those three can write or convert something in a
+// folder that nobody meant, and a variable that was taken away from this process alone is not seen.
 func (s *Supervisor) commandFor(folder, verb string) string {
 	program := programWord(s.Binary, s.OnPath) + " daemon "
 	switch at := filepath.Clean(folder); {
 	case s.State != "" && at == filepath.Clean(s.State):
 		return statedir.Env + "=" + shellWord(folder) + " " + program + verb
-	case s.Plain != "" && at == filepath.Clean(s.Plain):
+	case s.Plain != "" && at == filepath.Clean(s.Plain) && !slices.Contains([]string{"install", "run", "restart"}, verb):
 		return program + verb
+	}
+	if whole, err := filepath.Abs(folder); err == nil && !filepath.IsAbs(folder) {
+		folder = whole
 	}
 	return s.noState() + program + "--private-home " + shellWord(folder) + " " + verb
 }

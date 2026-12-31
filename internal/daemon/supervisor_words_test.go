@@ -40,8 +40,8 @@ func says(t *testing.T, got string, texts ...string) {
 
 const (
 	older, newer = "0.9.0", "2.0.0"
-	restartIt    = "run: herdsman daemon restart"
-	installIt    = "run: herdsman daemon install"
+	restartIt    = ".herdsman-private restart"
+	installIt    = ".herdsman-private install"
 	export       = "make an export with the herdsman that runs now"
 	lookAtIt     = "herdsman daemon status"
 )
@@ -170,7 +170,7 @@ func TestTheAdviceLooksOnce(t *testing.T) {
 // Without a service manager the reason is said, and to run the daemon in the foreground is
 // advice only where a daemon is missing and nothing else can run one.
 func TestWithoutAServiceManager(t *testing.T) {
-	const reach, session, find, runIt = "could not be reached", "XDG_RUNTIME_DIR is not set", "systemctl was not found", "herdsman daemon run"
+	const reach, session, find, runIt = "could not be reached", "XDG_RUNTIME_DIR is not set", "systemctl was not found", ".herdsman-private run"
 	noBus := errors.New("systemctl --user: exit status 1: Failed to connect to bus: No medium found")
 	noFile := errors.New(`systemctl --user: exec: "systemctl": executable file not found in $PATH: `)
 	for name, k := range map[string]struct {
@@ -429,7 +429,7 @@ func TestRestartKnowsTheFolderOfTheService(t *testing.T) {
 				t.Errorf("the service runs: %v, exit %d", runs, code)
 			}
 			says(t, errb, "is for the private home "+other.PrivateHome+" and not for "+c.ph,
-				"herdsman daemon --private-home '"+other.PrivateHome+"' restart", "To have a service for this folder in its place: herdsman daemon install", "not", "disabled")
+				"herdsman daemon --private-home '"+other.PrivateHome+"' restart", "To have a service for this folder in its place: herdsman daemon --private-home "+c.ph+" install", "not", "disabled")
 			c.onlyLooked()
 		}
 
@@ -492,7 +492,8 @@ func TestTheWayBackIsForThisProgram(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		const start, install = "then herdsman daemon start", "run herdsman daemon stop, then herdsman daemon install. It replaces the service file"
+		const start = "then herdsman daemon start"
+		install := "run herdsman daemon stop, then herdsman daemon --private-home " + c.ph + " install. It replaces the service file"
 		for name, k := range map[string]struct {
 			text string
 			says []string
@@ -543,7 +544,7 @@ func TestTheAdviceKeepsTheFolder(t *testing.T) {
 				}
 				said, _ := run("--private-home", folder, asks)
 				advice := "herdsman daemon --private-home '" + folder + "' install"
-				says(t, said, advice, "not", "herdsman daemon install", "herdsman daemon restart")
+				says(t, said, advice, "not", "herdsman daemon install", "' restart")
 				// As a shell reads it.
 				if _, code := run("--private-home", folder, "install"); code != 0 {
 					t.Errorf("exit %d", code)

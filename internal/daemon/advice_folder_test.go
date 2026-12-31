@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/statedir"
 )
@@ -21,19 +22,19 @@ var copied = func() *regexp.Regexp {
 	return regexp.MustCompile(`(?:[A-Z_]+=(?:` + word + `)? )*` + word + ` (?:cloud login|daemon (?:--private-home ` + word + ` )?(?:run|install|uninstall|start|stop|restart|status))\b`)
 }()
 
-// copyShell makes a herdsman that says what it gets, and returns it with a function that runs a
-// command in a shell with these variables, and resolves the folder as herdsman does.
-func copyShell(t *testing.T, dir, home string) (string, func(command string, vars map[string]string) statedir.Dir) {
+// copyShell makes a herdsman that says what it gets. typed runs a command in a shell with these
+// variables, and returns the two that name a folder, and the arguments.
+func copyShell(t *testing.T, dir, home string) (program string, typed func(command string, vars map[string]string) (map[string]string, []string)) {
 	t.Helper()
 	t.Setenv("HOME", home)
-	program := filepath.Join(dir, "bin", "herdsman")
+	program = filepath.Join(dir, "bin", "herdsman")
 	if err := os.Mkdir(filepath.Dir(program), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(program, []byte("#!/bin/sh\nprintf '%s\\n' \"$HERDSMAN_STATE_DIR\" \"$HERDSMAN_PRIVATE_HOME\" \"$@\"\n"), 0o700); err != nil {
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nprintf '%s\\n' \"$HERDSMAN_STATE_DIR\" \"$HERDSMAN_PRIVATE_HOME\" \"$@\"\necho \"$*\" >> \"$0.ran\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return program, func(command string, vars map[string]string) statedir.Dir {
+	return program, func(command string, vars map[string]string) (map[string]string, []string) {
 		t.Helper()
 		sh := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
 		sh.Env = []string{"PATH=" + filepath.Dir(program) + ":/usr/bin:/bin", "HOME=" + home}
@@ -42,21 +43,20 @@ func copyShell(t *testing.T, dir, home string) (string, func(command string, var
 		}
 		out, err := sh.Output()
 		words := strings.Split(string(out), "\n")
-		if err != nil || len(words) < 4 {
+		if err != nil || len(words) < 5 {
 			t.Fatalf("%s: %v, %q", command, err, out)
 		}
-		option := ""
-		if at := slices.Index(words, "--private-home"); at >= 0 {
-			option = words[at+1]
-		}
-		got, err := statedir.Resolve(option, func(name string) string {
-			return map[string]string{statedir.Env: words[0], statedir.PrivateHomeEnv: words[1]}[name]
-		})
-		if err != nil {
-			t.Errorf("%s with %q: %v", command, vars, err)
-		}
-		return got
+		return map[string]string{statedir.Env: words[0], statedir.PrivateHomeEnv: words[1]}, words[2 : len(words)-1]
 	}
+}
+
+// folderOf is the folder that herdsman takes from these variables and arguments.
+func folderOf(vars map[string]string, args []string) (statedir.Dir, error) {
+	option := ""
+	if at := slices.Index(args, "--private-home"); at >= 0 {
+		option = args[at+1]
+	}
+	return statedir.Resolve(option, func(name string) string { return vars[name] })
 }
 
 // A person copies the command to a shell that has the variables of this one, or to a shell that
@@ -136,7 +136,7 @@ func TestACopiedCommandReachesItsFolder(t *testing.T) {
 			t.Run(name+", "+variable, func(t *testing.T) {
 				c := asked{ensureCase: newEnsureCase(t, "linux"), errs: &bytes.Buffer{}}
 				c.usual, c.ph = c.ph, filepath.Join(c.dir, "a b's")
-				program, reach := copyShell(t, c.dir, c.home)
+				program, typed := copyShell(t, c.dir, c.home)
 				c.s.Binary, c.s.PrivateHome = program, c.ph
 				c.cfg.Executable, c.cfg.PrivateHome = program, c.ph
 				if variable == state {
@@ -156,8 +156,8 @@ func TestACopiedCommandReachesItsFolder(t *testing.T) {
 						want.Root = folders[i]
 					}
 					for _, vars := range []map[string]string{nil, {variable: c.ph}} {
-						if got := reach(command, vars); got != want {
-							t.Errorf("%s with %q reaches %+v, want %+v", command, vars, got, want)
+						if got, err := folderOf(typed(command, vars)); err != nil || got != want {
+							t.Errorf("%s with %q reaches %+v, want %+v: %v", command, vars, got, want, err)
 						}
 					}
 				}
@@ -171,7 +171,7 @@ func TestACopiedCommandReachesItsFolder(t *testing.T) {
 func TestACopiedCommandInTheShellOfTheFirst(t *testing.T) {
 	const state, private = statedir.Env, statedir.PrivateHomeEnv
 	home := shortDir(t)
-	program, reach := copyShell(t, home, home)
+	program, typed := copyShell(t, home, home)
 	usual, other, own := filepath.Join(home, ".herdsman-private"), filepath.Join(home, "o'ther one"), filepath.Join(home, "a st'ate")
 	type vars = map[string]string
 	shells := []vars{}
@@ -220,10 +220,10 @@ func TestACopiedCommandInTheShellOfTheFirst(t *testing.T) {
 				if command == "" {
 					t.Fatalf("no command: %s", text)
 				}
-				if got := reach(command, shell); got != want || got.LockHome(home) != want.LockHome(home) {
-					t.Errorf("the shell has %q, the first command %q and %q: %s reaches %+v, want %+v", shell, first.before, first.option, command, got, want)
+				if got, err := folderOf(typed(command, shell)); err != nil || got != want || got.LockHome(home) != want.LockHome(home) {
+					t.Errorf("the shell has %q, the first command %q and %q: %s reaches %+v, want %+v: %v", shell, first.before, first.option, command, got, want, err)
 				}
-				if bare := strings.HasPrefix(command, "herdsman ") && !strings.Contains(command, "--private-home"); bare != short {
+				if bare := strings.HasPrefix(command, "herdsman ") && !strings.Contains(command, "--private-home"); bare != (short && !strings.HasSuffix(command, " install") && !strings.HasSuffix(command, " run")) {
 					t.Errorf("the shell has %q, the first command %q and %q: %s", shell, first.before, first.option, command)
 				}
 			}
@@ -231,5 +231,127 @@ func TestACopiedCommandInTheShellOfTheFirst(t *testing.T) {
 	}
 	if len(seen) != 5 {
 		t.Errorf("not each kind of folder: %v", seen)
+	}
+}
+
+// What was taken away from the first command alone, as env -u does, is not seen. A copy of what
+// it advises then runs with the folder of the shell, and must not move the service to that one.
+func TestACopiedCommandMovesNoService(t *testing.T) {
+	another := func(c *ensureCase) {
+		now := c.s.Binary
+		c.s.Binary = "/opt/old/herdsman"
+		c.stopped()
+		c.s.Binary = now
+	}
+	for verb, k := range map[string]struct {
+		before func(*ensureCase)
+		first  []string
+		code   int // That of the copy where the shell has a private home.
+	}{
+		"install": {another, []string{"ops", "list"}, 0},
+		"start":   {(*ensureCase).stopped, []string{"ops", "list"}, 1},
+		"restart": {func(c *ensureCase) {
+			if _, err := c.s.Install(); err != nil {
+				c.t.Fatal(err)
+			}
+			c.answersAs(older)
+			c.f.calls = nil
+		}, []string{"status"}, 0},
+	} {
+		for _, variable := range []string{statedir.Env, statedir.PrivateHomeEnv} {
+			t.Run(verb+", "+variable, func(t *testing.T) {
+				onBoth(t, func(t *testing.T, c *ensureCase) {
+					program, typed := copyShell(t, c.dir, c.home)
+					c.s.Binary = program
+					k.before(c)
+					path := filepath.Dir(program)
+					var errs bytes.Buffer
+					first := &AdminEnv{Getenv: func(name string) string { return map[string]string{"PATH": path}[name] }, Stdout: &bytes.Buffer{}, Stderr: &errs, Version: testVersion, Supervisor: c.s}
+					RunDaemon(first, k.first)
+					command := copied.FindString(errs.String())
+					if !strings.HasSuffix(command, " "+verb) {
+						t.Fatalf("no %s: %s", verb, errs.String())
+					}
+					had := c.unit()
+					c.f.calls = nil
+					c.cfg.Version = testVersion
+
+					shell := map[string]string{variable: filepath.Join(c.dir, "b")}
+					vars, args := typed(command, shell)
+					errs.Reset()
+					sup := *c.s
+					want := k.code
+					if folder, err := folderOf(vars, args); err != nil || folder.Overridden {
+						want = -1 // Refused, by one of two exit codes.
+					} else {
+						sup.PrivateHome = folder.Root
+					}
+					second := &AdminEnv{Getenv: func(name string) string { return vars[name] }, Stdout: &bytes.Buffer{}, Stderr: &errs, Version: testVersion, Supervisor: &sup}
+					code := RunDaemon(second, args[1:])
+					if want >= 0 && code != want || want < 0 && code == 0 {
+						t.Errorf("%s: exit %d: %s", command, code, errs.String())
+					}
+					unit := c.unit()
+					if u := c.s.installedUnit(); u.folder != c.ph || code != 0 && unit != had {
+						t.Errorf("%s: the service is for %s, want %s", command, u.folder, c.ph)
+					}
+					if code != 0 && (c.f.index("enable") >= 0 || c.f.index("restart") >= 0 || c.f.index("kickstart") >= 0) {
+						t.Errorf("%s: %q", command, c.f.calls)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Without a service file nothing refuses the folder of the shell. A daemon that starts there can
+// convert the data for good.
+func TestACopiedCommandStartsNoOtherDaemon(t *testing.T) {
+	for _, verb := range []string{"run", "restart"} {
+		for _, variable := range []string{statedir.Env, statedir.PrivateHomeEnv} {
+			t.Run(verb+", "+variable, func(t *testing.T) {
+				c := newEnsureCase(t, "linux")
+				program, typed := copyShell(t, c.dir, c.home)
+				c.s.Binary = program
+				a := &AdminEnv{Getenv: func(name string) string { return map[string]string{"PATH": filepath.Dir(program)}[name] }, Supervisor: c.s}
+				s := a.supervisor(c.home, c.ph, "")
+				said := s.runItYourself(errors.New("there is none")).Error()
+				if verb == "restart" {
+					c.start()
+					l, ok := ReadAccountLock(c.home)
+					if !ok {
+						t.Fatal("no record")
+					}
+					said = s.checkIdentity(l).Error()
+					c.stop() // As the text says to do first.
+				}
+				command := copied.FindString(said)
+				if !strings.HasSuffix(command, " "+verb) {
+					t.Fatalf("no %s: %s", verb, said)
+				}
+				vars, args := typed(command, map[string]string{variable: filepath.Join(c.dir, "b")})
+				folder, err := folderOf(vars, args)
+				if err != nil {
+					if variable != statedir.Env {
+						t.Error(err)
+					}
+					return // Two folders are named, so herdsman refuses.
+				}
+				if folder.Root != c.ph {
+					t.Errorf("%s reaches %s, want %s", command, folder.Root, c.ph)
+				}
+				if verb == "run" {
+					return
+				}
+				c.s.PrivateHome, c.s.Wait = folder.Root, time.Second
+				if err := os.Remove(program + ".ran"); err != nil {
+					t.Fatal(err)
+				}
+				_, _ = c.s.Restart() // The program here only says how it was started.
+				if ran, err := os.ReadFile(program + ".ran"); string(ran) != "daemon run --private-home "+c.ph+"\n" {
+					t.Errorf("it started %q, %v", ran, err)
+				}
+			})
+		}
 	}
 }

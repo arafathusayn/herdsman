@@ -89,7 +89,7 @@ func TestStatusOfAnOlderDaemonWithoutAService(t *testing.T) {
 		}
 		writeUnit(t, c.s, "[Service]\nExecStart=/bin/true\n")
 		_, errs, _ = c.status("HERDSMAN_PRIVATE_HOME")
-		says(t, errs, "("+older+")", "The service file "+c.s.UnitPath()+" does not surely run", "not", "daemon restart", "daemon install")
+		says(t, errs, "("+older+")", "The service file "+c.s.UnitPath()+" does not surely run", "not", c.ph+" restart", " install")
 	})
 }
 
@@ -115,7 +115,7 @@ func TestAServiceFileWithAVersionedFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.s.Binary, c.s.Version = now, testVersion
-		install := []string{"herdsman daemon install", "It replaces the service file " + c.s.UnitPath(), "not", "daemon restart", "daemon start"}
+		install := []string{"herdsman daemon --private-home " + c.ph + " install", "It replaces the service file " + c.s.UnitPath(), "not", c.ph + " restart", "daemon start"}
 		_, errs, code := c.status("no variable")
 		if says(t, errs, append([]string{"(" + older + ") is older", "make an export"}, install...)...); code != 2 {
 			t.Errorf("exit %d", code)

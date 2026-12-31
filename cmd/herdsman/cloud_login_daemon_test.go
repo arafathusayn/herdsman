@@ -166,7 +166,7 @@ func TestTheCloudCommandsSayHowToGetADaemon(t *testing.T) {
 		return ". If you want to sign in, do that first, and then: " + folder + " " + herdsman + " cloud login --url <url>\n"
 	}
 	for name, k := range map[string]struct{ state, private, folder, says, whoami string }{
-		"the usual folder":          {none, none, usual, service + herdsman + " daemon install", login(herdsman)},
+		"the usual folder":          {none, none, usual, service + herdsman + " daemon --private-home " + usual + " install", login(herdsman)},
 		"the usual folder, by name": {none, usual, usual, service + herdsman + " daemon --private-home " + usual + " install", login("HERDSMAN_PRIVATE_HOME=" + usual + " " + herdsman)},
 		"an empty private home":     {none, "", usual, service + herdsman + " daemon --private-home " + usual + " install", login("HERDSMAN_PRIVATE_HOME=" + usual + " " + herdsman)},
 		"an empty state folder": {"", none, usual, service + "HERDSMAN_STATE_DIR= " + herdsman + " daemon --private-home " + usual + " install",
@@ -198,10 +198,10 @@ func TestAMessageCommandNamesTheFolder(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "p2")
 	for _, named := range []bool{false, true} {
 		if named {
-			t.Setenv("HERDSMAN_PRIVATE_HOME", "")
+			t.Setenv("HERDSMAN_STATE_DIR", "")
 		}
 		var out, errs bytes.Buffer
-		if code := runMessage([]string{"--route", "r", "enroll", "me", "orchestrator"}, nil, &out, &errs); code != 75 || strings.Contains(errs.String(), " daemon --private-home ") != named {
+		if code := runMessage([]string{"--route", "r", "enroll", "me", "orchestrator"}, nil, &out, &errs); code != 75 || strings.Contains(errs.String(), ": HERDSMAN_STATE_DIR= ") != named {
 			t.Errorf("exit %d, %v: %s", code, named, errs.String())
 		}
 	}

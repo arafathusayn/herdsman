@@ -241,7 +241,7 @@ func TestEnsureJudgesTheDropIns(t *testing.T) {
 						}
 						return
 					}
-					next := exportFirst + ". To install and start it: herdsman daemon install"
+					next := exportFirst + ". To install and start it: herdsman daemon --private-home " + c.ph + " install"
 					if installed || late {
 						next = "To start it with the service file that is there: herdsman daemon start"
 					}
@@ -298,7 +298,7 @@ func TestEnsureSaysWhatHelpsWithAFileThatIsNoFile(t *testing.T) {
 			}
 			linkTo(t, target, c.s.UnitPath())
 			err := c.ensure()
-			if err == nil || !strings.Contains(err.Error(), says) || strings.Contains(err.Error(), "install replaces") || says == "is not a regular file" && !strings.Contains(err.Error(), "herdsman daemon install refuses it too") {
+			if err == nil || !strings.Contains(err.Error(), says) || strings.Contains(err.Error(), "install replaces") || says == "is not a regular file" && !strings.Contains(err.Error(), " install refuses it too") {
 				t.Errorf("a link to %s: %v", target, err)
 			}
 			if _, installErr := c.s.Install(); installErr == nil {

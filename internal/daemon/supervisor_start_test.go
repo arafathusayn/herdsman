@@ -422,7 +422,7 @@ func TestStartKnowsTheFolderOfTheService(t *testing.T) {
 			switch err := c.s.Start(); {
 			case good && err != nil:
 				t.Errorf("a unit for %q: %v", folder, err)
-			case !good && (err == nil || !strings.Contains(err.Error(), "is for the private home "+folder+" and not for "+c.ph) || !strings.Contains(err.Error(), "--private-home "+shellWord(folder)+" start") || !strings.Contains(err.Error(), "herdsman daemon install. It replaces the service file")):
+			case !good && (err == nil || !strings.Contains(err.Error(), "is for the private home "+folder+" and not for "+c.ph) || !strings.Contains(err.Error(), "--private-home "+shellWord(folder)+" start") || !strings.Contains(err.Error(), "herdsman daemon --private-home "+c.ph+" install. It replaces the service file")):
 				t.Errorf("a unit for %q: %v", folder, err)
 			case !good:
 				c.onlyLooked()

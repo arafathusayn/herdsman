@@ -437,7 +437,7 @@ func TestStatusOfAnOlderDaemonOnlyReads(t *testing.T) {
 		}
 		return errb.String()
 	}
-	if got := status(); !strings.Contains(got, "herdsman daemon restart") || strings.Contains(got, "cannot replace it") || strings.Contains(got, "kill") {
+	if got := status(); !strings.Contains(got, "herdsman daemon --private-home "+h.ph+" restart") || strings.Contains(got, "cannot replace it") || strings.Contains(got, "kill") {
 		t.Fatalf("status: %s", got)
 	}
 	time.Sleep(300 * time.Millisecond)

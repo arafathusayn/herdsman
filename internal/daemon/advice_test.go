@@ -39,7 +39,7 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 			t.Log(goos, name)
 			says(t, a.Missing(what, SocketPath(folder), false), texts...)
 		}
-		check("the usual folder", advise("", nil), usual, what+". To install and start it: herdsman daemon install", "not", "daemon run")
+		check("the usual folder", advise("", nil), usual, what+". To install and start it: herdsman daemon --private-home "+usual+" install", "not", "private run")
 		check("the usual folder, by option", advise(usual, nil), usual, "herdsman daemon --private-home "+usual+" install")
 		check("the usual folder, by name", advise("", private(usual+"/")), usual, "herdsman daemon --private-home "+usual+"/ install")
 		check("another folder", advise("", private("/srv/own")), "/srv/own", "To start it there: herdsman daemon --private-home /srv/own run", "with the same environment", "not", "install")
@@ -188,7 +188,7 @@ func TestTheMessageCommandsExplainADaemonThatDoesNotAnswer(t *testing.T) {
 		err  error
 		says []string
 	}{
-		"not there": {&DownError{Err: &rpc.NotRunningError{Socket: SocketPath(filepath.Join(home, ".herdsman-private")), Err: os.ErrNotExist}}, []string{"make an export with it, because this one can convert its data for good. To install and start it: /opt/herdsman daemon install", "not", "daemon start"}},
+		"not there": {&DownError{Err: &rpc.NotRunningError{Socket: SocketPath(filepath.Join(home, ".herdsman-private")), Err: os.ErrNotExist}}, []string{"make an export with it, because this one can convert its data for good. To install and start it: /opt/herdsman daemon --private-home " + filepath.Join(home, ".herdsman-private") + " install", "not", "daemon start"}},
 		"no answer": {&DownError{Err: context.DeadlineExceeded}, []string{"does not answer", "/opt/herdsman daemon status", "not", "install", "start"}},
 	} {
 		var errs bytes.Buffer
