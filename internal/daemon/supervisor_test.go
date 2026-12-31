@@ -107,7 +107,7 @@ func newSup(t *testing.T, goos string) (*harness, *fakeSupervisor, *Supervisor) 
 	f := &fakeSupervisor{h: h}
 	home := filepath.Join(h.dir, "uhome")
 	_ = os.MkdirAll(home, 0o700)
-	s := &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", Version: testVersion, GOOS: goos, Plain: h.ph,
+	s := &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", Version: testVersion, GOOS: goos, Plain: h.ph, OnPath: "/usr/local/bin/herdsman",
 		Run: f.run, Query: f.query, Wait: 3 * time.Second,
 		Identity: func(int) (ProcID, error) {
 			return ProcID{}, errors.New("no identity in this test")
@@ -238,6 +238,7 @@ func TestRestartStaleUnit(t *testing.T) {
 		t.Run(goos, func(t *testing.T) {
 			h, f, s := newSup(t, goos)
 			h.stop()
+			s.Binary = filepath.Join(h.dir, "gone", "herdsman")
 			if _, err := s.Install(); err != nil {
 				t.Fatal(err)
 			}
@@ -245,14 +246,26 @@ func TestRestartStaleUnit(t *testing.T) {
 			stale := func(when string) {
 				t.Helper()
 				_, err := s.Restart()
-				if err == nil || !strings.Contains(err.Error(), s.UnitPath()) || !strings.Contains(err.Error(), "herdsman daemon install") {
+				if err == nil || !strings.Contains(err.Error(), s.UnitPath()) || !strings.Contains(err.Error(), "/opt/next/herdsman daemon install") {
 					t.Fatalf("%s: %v", when, err)
 				}
 			}
 			stale("the unit starts the old version")
 			f.fail = map[string]error{"kickstart": errors.New("no such file"), "restart " + systemdUnit: errors.New("no such file")}
 			stale("the manager cannot start the old version")
-			f.fail, s.Version = nil, testVersion
+			// While its program is there, its version is not known, and can be newer.
+			_ = os.MkdirAll(filepath.Join(h.dir, "gone"), 0o700)
+			if err := os.WriteFile(filepath.Join(h.dir, "gone", "herdsman"), nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Restart(); err == nil || strings.Contains(err.Error(), "daemon install") || !strings.Contains(err.Error(), "/opt/next/herdsman daemon status") {
+				t.Fatalf("the program is there: %v", err)
+			}
+			f.fail, s.Version = nil, "0.1.0"
+			if _, err := s.Restart(); err == nil || strings.Contains(err.Error(), "daemon install") || !strings.Contains(err.Error(), "the newer herdsman "+testVersion) {
+				t.Fatalf("the daemon is newer: %v", err)
+			}
+			s.Version = testVersion
 			if _, err := s.Install(); err != nil {
 				t.Fatal(err)
 			}
@@ -805,7 +818,7 @@ func TestStatusNamesInstallForAUnitOfAnotherHerdsman(t *testing.T) {
 				t.Errorf("the unit names this herdsman: %s", got)
 			}
 			s.Binary = "/usr/local/bin/herdsman-1.0.1"
-			if got := status(); !strings.Contains(got, "herdsman daemon install") || strings.Contains(got, "daemon restart") {
+			if got := status(); !strings.Contains(got, "/usr/local/bin/herdsman-1.0.1 daemon install") || !strings.Contains(got, "make an export") || strings.Contains(got, "daemon restart") {
 				t.Errorf("the unit names another herdsman: %s", got)
 			}
 		})

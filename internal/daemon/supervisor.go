@@ -94,6 +94,9 @@ type Supervisor struct {
 	// Plain is the private home of a command without --private-home, for the
 	// advice ("": not known, so each command that is advised names its folder).
 	Plain string
+	// OnPath is the herdsman that a shell finds first, for the advice ("": none,
+	// so each command that is advised names the program by its path).
+	OnPath string
 	// Run runs a supervisor program (nil: exec, bounded by the
 	// operation's deadline).
 	Run func(name string, args ...string) error
@@ -399,12 +402,14 @@ func (s *Supervisor) holdsFolder(own int) (l AccountLock, path string, err error
 func (s *Supervisor) besideAccount(l AccountLock) error {
 	refused := &ErrRunning{Holder: l}
 	switch {
+	case l.PID == 0:
+		refused.words = fmt.Sprintf("a daemon holds %s, and its record does not say which one; the service is unchanged. See what answers: %s", AccountLockPath(s.Home), s.command("status"))
+	case !s.noOtherService(): // Stop would turn that one off too.
+		refused.words = l.runs() + "; the service is unchanged" + s.lookAt(l)
 	case s.checkIdentity(l) == nil: // Stop can signal it.
 		refused.words = l.runs() + "; the service is unchanged. Stop it with " + s.command("stop") + ", or use it"
 	case s.cannotAsk(l) == nil: // Stop asks it, and it can say no.
 		refused.words = l.runs() + "; the service is unchanged. To end it, try " + s.command("stop") + ", or use it"
-	case l.PID == 0:
-		refused.words = fmt.Sprintf("a daemon holds %s, and its record does not say which one; the service is unchanged. See what answers: %s", AccountLockPath(s.Home), s.command("status"))
 	default:
 		refused.words = l.runs() + "; the service is unchanged" + s.lookAt(l)
 	}
@@ -620,7 +625,11 @@ func (s *Supervisor) enableNow() (orders, error) {
 	both, err := s.order("systemctl", "--user", "enable", "--now", systemdUnit)
 	// systemd also reads units from folders that Installed does not know.
 	if err != nil && !s.Installed() {
-		err = fmt.Errorf("%w (%v)", s.notInstalled(), err)
+		if u, lookErr := s.loadedUnit(); lookErr == nil && u.state == "not-found" {
+			err = fmt.Errorf("%w (%v)", s.notInstalled(), err)
+		} else {
+			err = fmt.Errorf("%w. %s", err, s.lookHere())
+		}
 	}
 	return orders{enabled: both, started: both}, err
 }
@@ -769,7 +778,7 @@ func (s *Supervisor) checkIdentity(l AccountLock) error {
 	// A refusal leads on to what a person can do: only a person may decide
 	// that the process is the daemon after all.
 	refuse := func(why string) error {
-		return fmt.Errorf("pid %d of the account lock %s; inspect %s, nothing was signalled. See what the process is: ps -o lstart=,command= -p %d. Only if it is your herdsman daemon, end it: kill %d. Once it has ended, start this version: %s",
+		return fmt.Errorf("pid %d of the account lock %s; inspect %s, nothing was signalled. See what the process is: ps -o lstart=,command= -p %d. Only if it is your herdsman daemon, let running work finish, make an export with its version when that is older, and end it: kill %d. Once it has ended, start this version: %s",
 			l.PID, why, AccountLockPath(s.Home), l.PID, l.PID, s.command("restart"))
 	}
 	rec, ok := readDaemonIdentity(s.PrivateHome)
@@ -834,15 +843,20 @@ func (s *Supervisor) refusal(found running) error {
 }
 
 // staleUnit adds the way out to a supervised restart's failure when the
-// installed unit does not start this herdsman, such as one written with the
-// folder of an older version.
+// installed unit does not start this herdsman. The version of another one is
+// not known, and it can be newer, so only when its program is gone, as after
+// an upgrade in another folder, the way out is an install.
 func (s *Supervisor) staleUnit(err error) error {
 	want, textErr := s.UnitText()
-	have, readErr := os.ReadFile(s.UnitPath())
-	if textErr != nil || readErr != nil || string(have) == want {
+	have, readErr := readSmall(s.UnitPath(), maxUnit)
+	if textErr == nil && readErr == nil && string(have) == want {
 		return err
 	}
-	return fmt.Errorf("%w; %s was not written for this herdsman (%s). %s", err, s.UnitPath(), s.Binary, s.writeAgain())
+	u := s.installedUnit()
+	if _, another := u.runs(s.Binary, s.PrivateHome); another && !exists(u.program) {
+		return fmt.Errorf("%w; the program %s of the service file is not there. This herdsman can convert the data for good, so first make an export with that version when you still have it. To have a service for this one: %s. %s", err, u.program, s.command("install"), s.replaces())
+	}
+	return fmt.Errorf("%w; %s was not written for this herdsman (%s). %s", err, s.UnitPath(), s.Binary, s.lookHere())
 }
 
 // Restart restarts the daemon, also when the running daemon's version
@@ -902,7 +916,7 @@ func (s *Supervisor) Restart() (string, error) {
 		return "", explain(err)
 	}
 	if v != s.Version {
-		return v, explain(fmt.Errorf("the restarted daemon reports %s, not this client's %s; install one herdsman on PATH", v, s.Version))
+		return v, fmt.Errorf("the restarted daemon reports %s, not this client's %s. %s", v, s.Version, s.otherVersion(v))
 	}
 	return v, nil
 }

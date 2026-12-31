@@ -241,9 +241,12 @@ func TestEnsureJudgesTheDropIns(t *testing.T) {
 						}
 						return
 					}
-					next := "To install and start it with these settings: herdsman daemon install"
+					next := "To install and start it: herdsman daemon install"
 					if installed || late {
-						next = "To start it with these settings: herdsman daemon start"
+						next = "To start it with the service file that is there: herdsman daemon start"
+					}
+					if k.text != abort { // It can name another program or folder.
+						next = "Look at the daemon with: herdsman daemon status"
 					}
 					if err == nil || !strings.Contains(err.Error(), path) || !strings.HasSuffix(err.Error(), "look at it with: systemctl --user cat herdsman-daemon.service. "+next) {
 						t.Errorf("got %v", err)

@@ -276,17 +276,21 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 				before, _ := os.Lstat(c.s.UnitPath())
 				err = c.ensure()
 				// An install puts the service into this folder, so it is no advice for another one.
-				advice := "To write it for this herdsman: herdsman daemon install. It replaces the service file"
+				advice := "To start it with the service file that is there: herdsman daemon start"
 				switch name {
+				case "another program":
+					advice = "for another program, /opt/old/herdsman. To have a service for this one: herdsman daemon install. It replaces the service file"
+				case "a relative program":
+					advice = "Look at the daemon with: herdsman daemon status"
 				case "another folder":
-					advice = "for the private home /srv/other. Look at that daemon with: herdsman daemon --private-home /srv/other status"
+					advice = "is for the private home /srv/other. Look at that daemon with: herdsman daemon --private-home /srv/other status"
 				case "empty", "unreadable", "in a folder that cannot be read":
 					advice = "Look at the daemon with: herdsman daemon status"
 				case "a folder", "a link to a good one":
 					advice = ""
 				}
 				if err == nil || !strings.Contains(err.Error(), c.s.UnitPath()) || !strings.Contains(err.Error(), advice) ||
-					!strings.Contains(advice, "install") && strings.Contains(err.Error(), "this herdsman: herdsman daemon install") {
+					!strings.Contains(advice, "install") && strings.Contains(err.Error(), "herdsman daemon install.") {
 					t.Errorf("got %v", err)
 				}
 				after, _ := os.Lstat(c.s.UnitPath())
@@ -930,7 +934,11 @@ func TestEnsureChecksWhatSystemdHasLoaded(t *testing.T) {
 					return kept.String(), err
 				}
 				err := c.ensure()
-				if err == nil || k.value != "" && !strings.Contains(err.Error(), "systemctl --user cat herdsman-daemon.service. To start it with these settings: herdsman daemon start") {
+				next := "To start it with the service file that is there: herdsman daemon start"
+				if strings.HasPrefix(k.value, "/etc/") { // Another file, or a drop-in that cannot be read.
+					next = "Look at the daemon with: herdsman daemon status"
+				}
+				if err == nil || k.value != "" && !strings.Contains(err.Error(), "systemctl --user cat herdsman-daemon.service. "+next) {
 					t.Errorf("got %v", err)
 				}
 				if installed {
@@ -1059,7 +1067,7 @@ func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
 	h.ph = h.cfg.PrivateHome
 	h.setDefaultBackend("herdr-tui")
 	f := &fakeSupervisor{h: h}
-	c := &ensureCase{harness: h, f: f, s: &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", Version: testVersion, GOOS: "linux", Run: f.run, Query: f.query, Wait: 3 * time.Second}}
+	c := &ensureCase{harness: h, f: f, s: &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", OnPath: "/usr/local/bin/herdsman", Version: testVersion, GOOS: "linux", Run: f.run, Query: f.query, Wait: 3 * time.Second}}
 	f.unit = c.s.UnitPath()
 	h.route("a")
 	h.stop()

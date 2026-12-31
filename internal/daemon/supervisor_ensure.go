@@ -311,10 +311,10 @@ func (s *Supervisor) ownFile() (installed bool, err error) {
 	}
 	have, err := readSmall(path, maxUnit)
 	if err != nil {
-		return false, fmt.Errorf("the service file cannot be read (%v). %s", err, s.writeAgain())
+		return false, fmt.Errorf("the service file cannot be read (%v). %s", err, s.serviceAdvice("start"))
 	}
 	if !s.wouldWrite(string(have)) {
-		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone. %s", path, s.Binary, s.writeAgain())
+		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone. %s", path, s.Binary, s.serviceAdvice("start"))
 	}
 	return true, nil
 }
@@ -327,7 +327,7 @@ func (s *Supervisor) checkLoaded() error {
 	if text, err := readSmall(path, maxUnit); err != nil {
 		return fmt.Errorf("the service file cannot be read (%v)", err)
 	} else if !s.wouldWrite(string(text)) {
-		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more. %s", path, s.Binary, s.writeAgain())
+		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more. %s", path, s.Binary, s.serviceAdvice("start"))
 	}
 	u, err := s.loadedUnit()
 	if err != nil {
@@ -351,16 +351,17 @@ const unmask = "to undo that: systemctl --user unmask " + systemdUnit
 // take the settings of others as they are, but neither undoes a mask.
 func (s *Supervisor) notOurs(u loadedUnit) error {
 	next := "look at it with: systemctl --user cat " + systemdUnit
-	switch installed, err := s.ownFile(); {
+	switch {
 	case u.state == "masked" && u.enabled == "masked-runtime":
 		next = "to undo that: systemctl --user unmask --runtime " + systemdUnit
 	case u.state == "masked":
 		// The link of this user in the usual folder is found before. This one is somewhere else.
 		next = fmt.Sprintf("for a mask that stays after a restart of the computer, run systemctl --user unmask %s. For one that does not, run systemctl --user unmask --runtime %s. When neither helps, the mask is for every user, so ask the administrator of this computer", systemdUnit, systemdUnit)
-	case installed && err == nil:
-		next += ". To start it with these settings: " + s.command("start")
+	case u.file != "" && !sameExecutable(u.file, s.UnitPath()), !keepsProgram(u.dropIns):
+		// Another file can be for any folder, and a drop-in can name another program or folder.
+		next += ". " + s.lookHere()
 	default:
-		next += ". To install and start it with these settings: " + s.command("install")
+		next += ". " + s.serviceAdvice("start")
 	}
 	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes, so it was left alone; %s", systemdUnit, u.state, u.file, u.dropIns, u.stale, next)
 }
@@ -451,10 +452,6 @@ func (s *Supervisor) checkAccount() error {
 		}
 		return nil
 	}
-	anyway := s.command("install")
-	if this, _ := s.installedUnit().runs(s.Binary, s.PrivateHome); this {
-		anyway = s.command("start")
-	}
 	c, err := store.Open(path, store.Reader, store.KindAccount)
 	if err == nil {
 		err = c.Close()
@@ -463,11 +460,11 @@ func (s *Supervisor) checkAccount() error {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrSchemaOlder):
-		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. To convert it now: %s", path, anyway)
+		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can. %s", path, s.serviceAdvice("start"))
 	case errors.Is(err, store.ErrSchemaNewer):
 		return fmt.Errorf("the data is from a newer herdsman: %w", err)
 	}
-	return fmt.Errorf("the data cannot be checked: %w. To start the daemon all the same: %s", err, anyway)
+	return fmt.Errorf("the data cannot be checked: %w. A start can fail or convert it. %s", err, s.serviceAdvice("start"))
 }
 
 // EnsureRunning is for a command that found no daemon, and starts it. When it is not
@@ -485,14 +482,14 @@ func (a *AdminEnv) EnsureRunning(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if dir.Overridden || filepath.Clean(dir.Root) != usual.Root {
-		return fmt.Errorf("no daemon runs for the folder %s, and only the one for %s is started by itself. Start this one in another terminal, with the same environment: %s", dir.Root, usual.Root, daemonCommand(dir.Root, dir.Root, "run"))
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
+	home, homeErr := os.UserHomeDir()
 	s := a.supervisor(home, usual.Root)
+	if dir.Overridden || filepath.Clean(dir.Root) != usual.Root {
+		return fmt.Errorf("no daemon runs for the folder %s, and only the one for %s is started by itself. Start this one in another terminal, with the same environment: %s", dir.Root, usual.Root, daemonCommand(programWord(s.Binary, s.OnPath), dir.Root, dir.Root, "run"))
+	}
+	if homeErr != nil {
+		return homeErr
+	}
 	out, err := s.Ensure(ctx, func(what Ensured) { a.announce(what, s.command) })
 	for _, line := range out.Words(err, s.command) {
 		fmt.Fprintln(a.Stderr, "herdsman: "+line)

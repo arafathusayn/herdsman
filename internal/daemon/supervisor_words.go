@@ -96,7 +96,7 @@ func (s *Supervisor) otherVersion(v string) string {
 	if err != nil || next == "" {
 		return text + look
 	}
-	return text + " To change to this one, first let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then run: " + next
+	return text + beforeChange + next
 }
 
 // stillEnabled looks once more after a stop: another command can have enabled the service

@@ -42,6 +42,7 @@ func newEndedLogin(t *testing.T, goos, at string) *endedLogin {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("HOME", home)
+	t.Setenv("PATH", home) // No herdsman is there, so the advice has the path of this one.
 	l := &endedLogin{t: t, goos: goos, at: at}
 	l.s = &daemon.Supervisor{Home: home, PrivateHome: filepath.Join(home, ".herdsman-private"), Binary: "/usr/local/bin/herdsman",
 		Version: "1.0.0", GOOS: goos, Run: l.order, Query: l.query, Sleep: func(time.Duration) { l.reached(afterTheStart) }}
@@ -130,7 +131,7 @@ func (c *expiring) Err() error {
 // has done by then: whether a person or a limit ends it, and at whatever moment.
 func TestAnEndedCloudLoginSaysWhatItDid(t *testing.T) {
 	const announced = "herdsman: the daemon was not installed, so it is being installed as your service and started. It goes on with recorded work, and starts at each login from now on\n" +
-		"herdsman: if this command installs it, undo that with: herdsman daemon uninstall\n"
+		"herdsman: if this command installs it, undo that with: /usr/local/bin/herdsman daemon uninstall\n"
 	ends := map[string]struct {
 		err  error
 		says string

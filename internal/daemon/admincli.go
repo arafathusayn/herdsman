@@ -154,6 +154,9 @@ func (a *AdminEnv) supervisor(home, privateHome string) *Supervisor {
 	if plain, err := statedir.Resolve("", a.env); err == nil {
 		s.Plain = plain.Root
 	}
+	if path := a.env("PATH"); path != "" || a.Supervisor == nil {
+		s.OnPath = firstOnPath(path)
+	}
 	return s
 }
 

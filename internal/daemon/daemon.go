@@ -249,10 +249,7 @@ func (e *ErrRunning) Error() string {
 	if e.words != "" {
 		return e.words
 	}
-	if e.Holder.PrivateHome == "" {
-		return e.Holder.runs()
-	}
-	return e.Holder.runs() + ". Use it, or look at it with: " + daemonCommand(e.Holder.PrivateHome, "", "status")
+	return e.Holder.runs()
 }
 
 // ReadAccountLock reads the account lock's content (informative only), as
@@ -359,7 +356,12 @@ func (d *Daemon) takeLockFile(p string, holder func() AccountLock) (*os.File, er
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, &ErrRunning{Holder: holder()}
+		refused := &ErrRunning{Holder: holder()}
+		if home := refused.Holder.PrivateHome; home != "" {
+			program := programWord(d.cfg.Executable, firstOnPath(os.Getenv("PATH")))
+			refused.words = refused.Holder.runs() + ". Use it, or look at it with: " + daemonCommand(program, home, "", "status")
+		}
+		return nil, refused
 	}
 	return f, nil
 }

@@ -21,6 +21,15 @@ func recordInLock(t *testing.T, h *harness, edit func(*AccountLock)) {
 	writeLock(t, h.home, l)
 }
 
+func writeOwnUnit(t *testing.T, s *Supervisor) {
+	t.Helper()
+	text, err := s.UnitText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeUnit(t, s, text)
+}
+
 // A service that is started beside a daemon which somebody started by hand cannot take the
 // account lock, and its manager tries again and again. So start changes nothing then, and
 // names a next step that works.
@@ -43,7 +52,7 @@ func TestStartLeavesTheServiceAloneBesideAnotherDaemon(t *testing.T) {
 				onBoth(t, func(t *testing.T, c *ensureCase) {
 					c.start() // By hand: the service manager does not run it.
 					if installed {
-						writeUnit(t, c.s, "the service")
+						writeOwnUnit(t, c.s)
 					}
 					recordInLock(t, c.harness, k.edit)
 					c.f.calls = nil
@@ -79,7 +88,7 @@ func TestStartLeavesTheServiceAloneBesideAnotherDaemon(t *testing.T) {
 func TestStartAdvisesAStopThatWorks(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		c.start()
-		writeUnit(t, c.s, "the service")
+		writeOwnUnit(t, c.s)
 		l, _ := ReadAccountLock(c.home)
 		at := time.Unix(l.Start, 0)
 		writeIdentity(t, c.ph, l.PID, c.s.Binary, at)

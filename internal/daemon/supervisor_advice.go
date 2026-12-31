@@ -9,24 +9,52 @@ import (
 	"strings"
 )
 
-// The rule for advice: a command names the folder that it acts on, and is advised only when it
-// surely acts on the folder and the program that are meant. Otherwise the advice is to look.
+// The rule for advice: a command names the program and the folder that it acts on, and is advised
+// only when it surely acts on those that are meant. Otherwise the advice is to look.
 
 // daemonCommand is `herdsman daemon <verb>` for the private home folder, as a person types it.
-// plain is the folder of a command without --private-home in the same environment, or "" when
-// that is not known. A command must not move to another folder because the option is missing.
-func daemonCommand(folder, plain, verb string) string {
+// program is from programWord. plain is the folder of a command without --private-home in the
+// same environment, or "" when that is not known. A command must not move to another folder
+// because the option is missing.
+func daemonCommand(program, folder, plain, verb string) string {
 	if plain != "" && filepath.Clean(folder) == filepath.Clean(plain) {
-		return "herdsman daemon " + verb
+		return program + " daemon " + verb
 	}
-	return "herdsman daemon --private-home " + shellWord(folder) + " " + verb
+	return program + " daemon --private-home " + shellWord(folder) + " " + verb
+}
+
+// programWord is the word that starts executable in a shell: herdsman only when that is the file
+// onPath, which a shell finds first, because another one can be of another version.
+func programWord(executable, onPath string) string {
+	if executable == "" || sameExecutable(onPath, executable) {
+		return "herdsman"
+	}
+	return shellWord(executable)
+}
+
+// firstOnPath is the herdsman that a shell with this PATH starts, or "" when there is none or
+// when it depends on the folder that the shell is in.
+func firstOnPath(path string) string {
+	for _, dir := range filepath.SplitList(path) {
+		file := filepath.Join(dir, "herdsman")
+		if st, err := os.Stat(file); err != nil || st.IsDir() || st.Mode()&0o111 == 0 {
+			continue
+		}
+		if !filepath.IsAbs(dir) {
+			return ""
+		}
+		return file
+	}
+	return ""
 }
 
 func (s *Supervisor) commandFor(folder, verb string) string {
-	return daemonCommand(folder, s.Plain, verb)
+	return daemonCommand(programWord(s.Binary, s.OnPath), folder, s.Plain, verb)
 }
 
 func (s *Supervisor) command(verb string) string { return s.commandFor(s.PrivateHome, verb) }
+
+func (s *Supervisor) lookHere() string { return "Look at the daemon with: " + s.command("status") }
 
 // lookAt is the sentence with the command that looks at the daemon of l, in the folder that its
 // record names. Without a folder there is none.
@@ -39,23 +67,34 @@ func (s *Supervisor) lookAt(l AccountLock) string {
 
 // installedUnit is what the installed service file names, as far as it has the form in which
 // herdsman writes it. What a person wrote in another form is "", and so is all of a file that is
-// missing or cannot be read.
+// missing or cannot be read. A file without a folder has "" too: the daemon then takes it from
+// the environment of the service manager, which the file does not tell. HERDSMAN_STATE_DIR goes
+// before the folder of the file.
 type installedUnit struct{ program, folder string }
 
 func (s *Supervisor) installedUnit() (u installedUnit) {
 	text, err := readSmall(s.UnitPath(), maxUnit)
-	if err != nil {
+	if err != nil || strings.Contains(string(text), "HERDSMAN_STATE_DIR") {
 		return u
 	}
 	if s.goos() == "darwin" {
 		_, words, _ := strings.Cut(string(text), "<key>ProgramArguments</key>")
 		_, words, _ = strings.Cut(words, "<array>")
 		_, folder, _ := strings.Cut(words, "<string>--private-home</string>")
-		return installedUnit{plistWord(words), plistWord(folder)}
+		u.folder = plistWord(folder)
+		// Another program before herdsman, such as env, is not the one that runs.
+		if _, rest, _ := strings.Cut(words, "</string>"); strings.HasPrefix(strings.Join(strings.Fields(rest), ""), "<string>daemon</string><string>run</string>") && filepath.IsAbs(plistWord(words)) {
+			u.program = plistWord(words)
+		}
+		return u
 	}
 	line, _ := fieldText(string(text), "ExecStart=")
 	_, folder, _ := strings.Cut(line, " --private-home ")
-	return installedUnit{systemdWord(line), systemdWord(folder)}
+	u.folder = systemdWord(folder)
+	if word := systemdWord(line); strings.HasPrefix(line, systemdArg(word)+" daemon run ") && filepath.IsAbs(word) {
+		u.program = word
+	}
+	return u
 }
 
 // plistWord is the string element with which text begins, or "".
@@ -101,21 +140,40 @@ func (u installedUnit) runs(program, folder string) (this, another bool) {
 	return this, !this
 }
 
+// noOtherService reports whether there is no service file, or surely one for this folder. A stop
+// and a restart of a daemon by hand turn the service off, which must not be somebody else's.
+func (s *Supervisor) noOtherService() bool {
+	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	u := s.installedUnit()
+	return u.folder != "" && sameFolder(u.folder, s.PrivateHome)
+}
+
 // replaces says what an install does to the file that is there.
 func (s *Supervisor) replaces() string {
 	return fmt.Sprintf("It replaces the service file %s, also your own changes in it", s.UnitPath())
 }
 
-// writeAgain is the advice for a service file that this herdsman did not write. An install puts
-// the service into this folder, so it is named only when the file is surely for this one.
-func (s *Supervisor) writeAgain() string {
-	switch u := s.installedUnit(); {
-	case u.folder == "":
-		return "It is not known which folder the file is for, so look at it before you change anything. Look at the daemon with: " + s.command("status")
-	case !sameFolder(u.folder, s.PrivateHome):
-		return fmt.Sprintf("It is for the private home %s. Look at that daemon with: %s", u.folder, s.commandFor(u.folder, "status"))
+// serviceAdvice is what a person can do about a service that this herdsman did not start, by the
+// service file that is there. verb is for a file that is surely for this program and folder: it
+// keeps what a person changed in it. An install puts the service into this folder and writes the
+// file anew, so it is named only when there is none, or when it is surely another program's here.
+func (s *Supervisor) serviceAdvice(verb string) string {
+	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) {
+		return "To install and start it: " + s.command("install")
 	}
-	return "To write it for this herdsman: " + s.command("install") + ". " + s.replaces()
+	u := s.installedUnit()
+	this, another := u.runs(s.Binary, s.PrivateHome)
+	switch {
+	case this:
+		return "To " + verb + " it with the service file that is there: " + s.command(verb)
+	case another:
+		return fmt.Sprintf("The service file is for another program, %s. To have a service for this one: %s. %s, and restarts the daemon", u.program, s.command("install"), s.replaces())
+	case u.folder != "" && !sameFolder(u.folder, s.PrivateHome):
+		return fmt.Sprintf("The service file %s is for the private home %s. Look at that daemon with: %s", s.UnitPath(), u.folder, s.commandFor(u.folder, "status"))
+	}
+	return fmt.Sprintf("It is not known what the service file %s is for, so look at it before you change anything. %s", s.UnitPath(), s.lookHere())
 }
 
 // otherFolder is an error when the installed unit surely runs the daemon in another private home
@@ -129,9 +187,12 @@ func (s *Supervisor) otherFolder(verb string) error {
 	if this, _ := u.runs(s.Binary, u.folder); !this {
 		verb = "status"
 	}
-	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. To have a service for this folder in its place: %s. %s",
+	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. To have a service for this folder in its place: %s. %s, and ends what that service does now",
 		s.UnitPath(), u.folder, s.PrivateHome, s.commandFor(u.folder, verb), s.command("install"), s.replaces())
 }
+
+// beforeChange goes before each command that puts this herdsman in the place of an older one.
+const beforeChange = " To change to this one, first let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then run: "
 
 // changeOver says how to change the service that found runs to this program, or "" when no
 // command surely does that in this folder.
@@ -159,7 +220,7 @@ func (s *Supervisor) backToTheService(ok bool) string {
 	case ok && another:
 		return fmt.Sprintf("It is for another program, %s. To have a service for this one, run %s, then %s. %s", u.program, s.command("stop"), s.command("install"), s.replaces())
 	}
-	return "Look at the daemon with: " + s.command("status")
+	return s.lookHere()
 }
 
 // olderDaemon says in status what helps when the daemon is too old for this client. e is that
@@ -170,7 +231,7 @@ func (s *Supervisor) olderDaemon(e *APIError, l AccountLock, overridden bool) st
 		what = "The herdsman daemon sent an invalid version"
 	}
 	if overridden {
-		return what + ". End it where it was started, and start it there again with this herdsman: " + s.command("run")
+		return what + ". Let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then end the daemon where it was started, and start it there again with this herdsman: " + s.command("run")
 	}
 	s.begin()
 	found, err := s.look()
@@ -180,11 +241,11 @@ func (s *Supervisor) olderDaemon(e *APIError, l AccountLock, overridden bool) st
 	if err != nil {
 		return fmt.Sprintf("%s, and %s cannot replace it yet: %v", what, s.command("restart"), err)
 	}
-	if found.manual() && sameFolder(found.lock.PrivateHome, s.PrivateHome) && s.otherFolder("status") == nil {
-		return what + ". Restart it to load the installed binary: " + s.command("restart")
+	if found.manual() && sameFolder(found.lock.PrivateHome, s.PrivateHome) && s.noOtherService() {
+		return what + "." + beforeChange + s.command("restart")
 	}
 	if next := s.changeOver(found); next != "" {
-		return what + ". To change to this one: " + next
+		return what + "." + beforeChange + next
 	}
 	return fmt.Sprintf("%s. Its service file %s does not surely run this herdsman (%s) in the folder %s, so look at the file before you change anything", what, s.UnitPath(), s.Binary, s.PrivateHome)
 }

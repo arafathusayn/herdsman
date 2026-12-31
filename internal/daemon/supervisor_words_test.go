@@ -104,7 +104,7 @@ func TestTheStartCommandSaysWhatAnswers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			onBoth(t, func(t *testing.T, c *ensureCase) {
-				c.s.Binary = "/opt/herdsman" // Its name is in the unit.
+				c.s.Binary, c.s.OnPath = "/opt/herdsman", "/opt/herdsman" // Its name is in the unit.
 				text, err := c.s.UnitText()
 				if err != nil {
 					t.Fatal(err)
@@ -311,6 +311,7 @@ func TestTheRestartCommandSaysThatTheServiceIsOff(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		// The program that restart runs. The test starts the daemon in its place.
 		c.s.Binary = filepath.Join(c.dir, "herdsman")
+		c.s.OnPath = c.s.Binary
 		if err := os.WriteFile(c.s.Binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -355,6 +356,7 @@ func TestTheRestartCommandSaysThatTheServiceIsOff(t *testing.T) {
 func TestRestartAndStopSeeADaemonOfTheSameFolder(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		c.s.Binary = filepath.Join(c.dir, "no-such-program")
+		c.s.OnPath = c.s.Binary
 		writeUnit(t, c.s, "the service")
 		c.underAnotherLock()
 		out, errb, code := adminRun(c.harness, c.s, nil, nil, false, "--json", "restart")
@@ -382,6 +384,7 @@ func TestRestartAndStopSeeADaemonOfTheSameFolder(t *testing.T) {
 func TestRestartReplacesADaemonByHand(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		c.s.Binary = filepath.Join(c.dir, "herdsman")
+		c.s.OnPath = c.s.Binary
 		if err := os.WriteFile(c.s.Binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -411,6 +414,7 @@ func TestRestartKnowsTheFolderOfTheService(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		// Whatever restart does, it starts no program of this computer.
 		c.s.Binary = filepath.Join(c.dir, "no-such-program")
+		c.s.OnPath = c.s.Binary
 		other := *c.s
 		other.PrivateHome = filepath.Join(c.dir, "other folder")
 		text, err := other.UnitText()
@@ -447,6 +451,7 @@ func TestRestartKnowsTheFolderOfTheService(t *testing.T) {
 func TestRestartKnowsTheFolderOfTheHolder(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		c.s.Binary = filepath.Join(c.dir, "no-such-program")
+		c.s.OnPath = c.s.Binary
 		c.start()
 		empty := *c.s
 		empty.PrivateHome = filepath.Join(c.dir, "empty")
