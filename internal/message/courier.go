@@ -51,8 +51,8 @@ func (e *Env) courier(args []string) error {
 	if e.ch.HealthAfter <= sweep+10 {
 		return die("HEALTH_AFTER must exceed SWEEP plus scan allowance")
 	}
-	if l, _ := e.take(e.path("courier.lock"), 1, false, nil); l == nil {
-		return die("courier lock exists; inspect owner and heartbeat")
+	if err := e.takeService("courier.lock", "courier", "courier lock exists"); err != nil {
+		return err
 	}
 	if err := e.resolveAlert("setup-proof-stale"); err != nil {
 		return err

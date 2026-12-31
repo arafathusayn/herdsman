@@ -10,6 +10,7 @@ herdsman runs a team of coding agents, on herdr-core or in the Herdr TUI. Start 
 - [A server for usage reports](usage-collector.md): how an organisation receives them, with an example that was tested.
 - [SDK](sdk.md): talking to the daemon from Go or TypeScript, and reading the contracts.
 - [Plugins](plugins.md): the contract and the Go package for them. herdsman does not run plugins.
+- [A lock that stayed behind](left-locks.md): what to do when a courier or a card watch does not start.
 - [Compatibility](compatibility.md): the herdr-core coupling and runtime-reference contract rows.
 - [Experimental surfaces](experimental.md): what is exempt from the compatibility promise.
 - [Threat model](threat-model.md): what herdsman defends against and what it leaves to you.
