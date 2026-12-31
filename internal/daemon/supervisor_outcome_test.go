@@ -49,7 +49,7 @@ func TestEnsureSaysItOnceWhenTheFileAppears(t *testing.T) {
 		}
 		// The way back that was announced would take away the file of somebody else.
 		c.wantDid(EnsureOutcome{Announced: Installs, Enabled: FactYes, Started: FactYes},
-			"somebody else made the service file FILE meanwhile. This command enabled and started the service. To stop it again: herdsman daemon stop")
+			"somebody else made the service file FILE meanwhile. The service manager accepted this command's request to enable and start the service. To stop it, run herdsman daemon stop")
 	})
 }
 

@@ -241,27 +241,57 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		a.out(map[string]bool{"uninstalled": true}, "uninstalled")
 		return 0
 	case "start":
-		if err := sup.Start(); err != nil {
+		before, answered := sup.answers()
+		loaded, err := sup.startService()
+		if err != nil {
 			return a.fail(err)
 		}
 		v, err := sup.waitHello()
 		if err != nil {
 			return a.fail(err)
 		}
-		a.outWithStale(map[string]any{"started": true, "version": v}, "started herdsman "+v, ph, option)
+		did := map[string]any{"started": true, "version": v}
+		if answered {
+			did["already_running"] = true
+		}
+		a.outWithStale(did, startedWords(before, answered, v, loaded), ph, option)
+		if text := sup.otherVersion(v); text != "" {
+			fmt.Fprintln(a.Stderr, "herdsman daemon: "+text)
+		}
 		return 0
 	case "stop":
 		if err := sup.Stop(); err != nil {
 			return a.fail(err)
 		}
-		a.out(map[string]bool{"stopped": true}, "stopped")
+		did := map[string]bool{"stopped": true}
+		state := sup.stillEnabled()
+		if state != "" {
+			did["still_enabled"] = true
+		}
+		a.out(did, "stopped")
+		if state != "" {
+			fmt.Fprintf(a.Stderr, "herdsman daemon: At the last check the service was %s, but still enabled. It can start when you log in to this computer. To keep it stopped, wait until every other command that starts the daemon has ended, such as herdsman cloud login. Then run herdsman daemon stop again\n", state)
+		}
+		if _, path, err := sup.holdsFolder(0); err != nil {
+			fmt.Fprintf(a.Stderr, "herdsman daemon: The service is stopped, but %v\n", err)
+		} else if path != "" {
+			fmt.Fprintf(a.Stderr, "herdsman daemon: The service is stopped, but a daemon still holds %s. End it where it was started. See what it is: %s\n", path, sup.statusHere())
+		}
 		return 0
 	case "restart":
 		v, err := sup.Restart()
+		const back = "The installed service is disabled. To return to the service, run herdsman daemon stop, then herdsman daemon start"
 		if err != nil {
-			return a.fail(err)
+			code := a.fail(err)
+			if sup.off {
+				fmt.Fprintln(a.Stderr, "herdsman daemon: "+back)
+			}
+			return code
 		}
 		a.outWithStale(map[string]any{"restarted": true, "version": v}, "restarted herdsman "+v, ph, option)
+		if sup.off {
+			fmt.Fprintf(a.Stderr, "herdsman daemon: Restarted herdsman %s outside the service manager. %s\n", v, back)
+		}
 		return 0
 	case "status":
 		h, err := c.Health(ctx)

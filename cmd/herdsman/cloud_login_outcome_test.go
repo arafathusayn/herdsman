@@ -145,7 +145,7 @@ func TestAnEndedCloudLoginSaysWhatItDid(t *testing.T) {
 	}{
 		beforeTheFile:  {false, nil, "this command installed and started nothing"},
 		beforeTheStart: {true, nil, "this command made the service file FILE, which stays. It did not enable or start the service"},
-		afterTheStart:  {true, map[string]int{"darwin": 2, "linux": 1}, "this command made the service file FILE, which stays. It enabled and started the service"},
+		afterTheStart:  {true, map[string]int{"darwin": 2, "linux": 1}, "this command made the service file FILE, which stays. The service manager accepted this command's request to enable and start the service"},
 	}
 	for _, goos := range []string{"darwin", "linux"} {
 		for how, end := range ends {

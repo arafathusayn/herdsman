@@ -541,7 +541,7 @@ func TestEnsureWithALateHello(t *testing.T) {
 		if !c.s.Installed() {
 			t.Error("the service file is gone")
 		}
-		c.wantDid(EnsureOutcome{Announced: Installs, Made: true, Enabled: FactYes, Started: FactYes}, "this command made the service file FILE, which stays. It enabled and started the service")
+		c.wantDid(EnsureOutcome{Announced: Installs, Made: true, Enabled: FactYes, Started: FactYes}, "this command made the service file FILE, which stays. The service manager accepted this command's request to enable and start the service")
 	})
 }
 

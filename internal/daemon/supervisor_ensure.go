@@ -340,7 +340,10 @@ func (s *Supervisor) checkLoaded() error {
 }
 
 // loadedUnit is what systemd knows about the unit, which can be more than its file.
-type loadedUnit struct{ state, file, dropIns, stale string }
+type loadedUnit struct {
+	state, file, dropIns, stale string
+	enabled                     string // UnitFileState, which not every systemd says; then ""
+}
 
 const unmask = "to undo that: systemctl --user unmask " + systemdUnit
 
@@ -349,8 +352,11 @@ const unmask = "to undo that: systemctl --user unmask " + systemdUnit
 func (s *Supervisor) notOurs(u loadedUnit) error {
 	next := "look at it with: systemctl --user cat " + systemdUnit
 	switch installed, err := s.ownFile(); {
+	case u.state == "masked" && u.enabled == "masked-runtime":
+		next = "to undo that: systemctl --user unmask --runtime " + systemdUnit
 	case u.state == "masked":
-		next = unmask
+		// The link of this user in the usual folder is found before. This one is somewhere else.
+		next = fmt.Sprintf("for a mask that stays after a restart of the computer, run systemctl --user unmask %s. For one that does not, run systemctl --user unmask --runtime %s. When neither helps, the mask is for every user, so ask the administrator of this computer", systemdUnit, systemdUnit)
 	case installed && err == nil:
 		next += ". To start it with these settings: herdsman daemon start"
 	default:
@@ -362,7 +368,7 @@ func (s *Supervisor) notOurs(u loadedUnit) error {
 // loadedUnit asks systemd. An answer that leaves something out is an error.
 func (s *Supervisor) loadedUnit() (u loadedUnit, err error) {
 	// Without --all it leaves out what is empty.
-	out, err := s.query("systemctl", "--user", "show", "--all", "-p", "LoadState", "-p", "FragmentPath", "-p", "DropInPaths", "-p", "NeedDaemonReload", systemdUnit)
+	out, err := s.query("systemctl", "--user", "show", "--all", "-p", "LoadState", "-p", "FragmentPath", "-p", "DropInPaths", "-p", "NeedDaemonReload", "-p", "UnitFileState", systemdUnit)
 	if err != nil {
 		return u, fmt.Errorf("reading what systemd has loaded: %v", err)
 	}
@@ -372,6 +378,7 @@ func (s *Supervisor) loadedUnit() (u loadedUnit, err error) {
 			return u, fmt.Errorf("systemd did not say %s for %s", strings.TrimSuffix(key, "="), systemdUnit)
 		}
 	}
+	u.enabled, _ = fieldText(out, "UnitFileState=")
 	return u, nil
 }
 

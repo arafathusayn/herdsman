@@ -773,7 +773,7 @@ func TestLifecycleWithoutASystemdSession(t *testing.T) {
 	s.Query = func(string, ...string) (string, error) { return "", none }
 	_ = os.MkdirAll(filepath.Dir(s.UnitPath()), 0o755)
 	_ = os.WriteFile(s.UnitPath(), []byte("unit"), 0o644)
-	if err := s.Stop(); err == nil || !strings.Contains(err.Error(), "no systemd user session") || !lockHeld(h.home) {
+	if err := s.Stop(); err == nil || !strings.Contains(err.Error(), "could not be reached") || !lockHeld(h.home) {
 		t.Fatalf("stop with a unit: %v", err)
 	}
 }

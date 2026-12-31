@@ -309,7 +309,7 @@ func TestEnsureSaysWhatHelpsWithAFileThatIsNoFile(t *testing.T) {
 			}
 		}
 	})
-	// A mask for this session alone is in another folder.
+	// A mask for this session alone is in another folder, and an older systemd does not say so.
 	c := newEnsureCase(t, "linux")
 	c.s.Query = func(name string, args ...string) (string, error) {
 		if slices.Contains(args, "LoadState") {
@@ -317,7 +317,7 @@ func TestEnsureSaysWhatHelpsWithAFileThatIsNoFile(t *testing.T) {
 		}
 		return c.f.query(name, args...)
 	}
-	if err := c.ensure(); err == nil || !strings.HasSuffix(err.Error(), "systemctl --user unmask herdsman-daemon.service") || strings.Contains(err.Error(), "herdsman daemon") {
+	if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "systemctl --user unmask --runtime herdsman-daemon.service") || strings.Contains(err.Error(), "herdsman daemon") {
 		t.Errorf("got %v", err)
 	}
 }
