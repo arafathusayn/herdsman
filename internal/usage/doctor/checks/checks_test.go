@@ -175,6 +175,7 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"not compared":     {func(m *machine) { m.org().Unchecked = true }, "sign-in", doctor.Failed, "herdsman daemon status", "keychain"},
 		"it left the file": {func(m *machine) { m.org().SignIn = "not_set_up" }, "sign-in", doctor.Skipped, "herdsman auth logout --org acme", "any more"},
 		"it does not know": {func(m *machine) { m.gone = checks.ErrDown }, "sign-in", doctor.Skipped, "herdsman daemon start", "it gave no answer. It replaces the file"},
+		"it hangs":         {func(m *machine) { m.gone = checks.ErrStuck }, "sign-in", doctor.Skipped, "herdsman daemon status", "it gave no answer"},
 		"not reachable":    {func(m *machine) { m.away = errors.New("the address did not answer in time") }, "collector", doctor.Failed, "curl -sSv https://collector.example.org", "the address did not answer in time"},
 		"a certificate":    {func(m *machine) { m.away = checks.ErrCertificate }, "collector", doctor.Failed, "openssl s_client -connect collector.example.org:443 -servername collector.example.org </dev/null", "shows it"},
 		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman usage status --org acme", "did not accept your sign-in"},
