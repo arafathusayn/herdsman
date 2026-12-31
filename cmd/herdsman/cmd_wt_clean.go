@@ -138,7 +138,7 @@ func (o *cleanOptions) bulk() bool { return *o.route != "" || *o.all || *o.merge
 func callCleanPlan(request map[string]any, stderr io.Writer) ([]cleanPlan, []json.RawMessage, []string, error) {
 	raw, err := callWorktree("CleanPlan", request)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, daemonAdvice().Unread(err)
 	}
 	var typed struct {
 		Plans            []cleanPlan `json:"plans"`

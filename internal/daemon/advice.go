@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/statedir"
@@ -116,6 +118,25 @@ func (a Advice) Unasked() error {
 		what += ", because it is not sure that the data is of this version: " + strings.TrimSuffix(err.Error(), " (start the daemon)")
 	}
 	return errors.New(a.Missing(what, socket, false))
+}
+
+// Unread is err for a person when a command without a daemon could not read the agents on record,
+// and err itself in every other case. Unless the data is surely newer, a start can convert it. A
+// daemon that answers has read it, so its status says more.
+func (a Advice) Unread(err error) error {
+	if a.s == nil || !errors.Is(err, ErrAgentsUnread) || errors.Is(err, store.ErrSchemaNewer) {
+		return err
+	}
+	// The reader's own hint is a start without a word about an export.
+	what, socket := strings.TrimSuffix(err.Error(), " (start the daemon)"), SocketPath(a.dir.Root)
+	if errors.Is(err, store.ErrSchemaOlder) {
+		what = ErrAgentsUnread.Error() + ", because the data is from an earlier herdsman"
+	}
+	if conn, down := net.DialTimeout("unix", socket, time.Second); down == nil {
+		conn.Close()
+		return errors.New(a.Look(what))
+	}
+	return errors.New(a.Missing(what+". The daemon is not running (socket "+socket+")", socket, false))
 }
 
 // Preview is why StartUnasked would refuse, as far as a look can tell that changes nothing, or

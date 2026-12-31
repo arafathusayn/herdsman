@@ -216,6 +216,12 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 		return plan, safety, err
 	}
 	plan.Proof, plan.NeedsForce, plan.Reason = safety.Proof, safety.NeedsForce(), safety.Reason()
+	if req.Merged && safety.Proof == "" {
+		return plan, safety, nil // It is not chosen, whatever runs.
+	}
+	if plan.Blocked, err = r.liveAgent(row.Task, row.Path); err != nil || plan.Blocked != "" {
+		return plan, safety, err
+	}
 	if plan.NeedsForce {
 		if plan.HasSubmodules, err = wtree.HasSubmodules(ctx, r.git, row.Path); err != nil {
 			return plan, safety, err
@@ -286,15 +292,19 @@ func (s *WorktreeService) CleanPlan(ctx context.Context, req WorktreeCleanPlanRe
 	return resp, nil
 }
 
+func (s *WorktreeService) stateRoot() (string, error) {
+	if s.StateDir != "" {
+		return s.StateDir, nil
+	}
+	dir, err := statedir.Resolve("", os.Getenv)
+	return dir.Root, err
+}
+
 // recovery opens the account's snapshot store.
 func (s *WorktreeService) recovery() (*ops.Recovery, func(), error) {
-	root := s.StateDir
-	if root == "" {
-		dir, err := statedir.Resolve("", os.Getenv)
-		if err != nil {
-			return nil, nil, err
-		}
-		root = dir.Root
+	root, err := s.stateRoot()
+	if err != nil {
+		return nil, nil, err
 	}
 	folder := filepath.Join(root, "daemon")
 	if err := os.MkdirAll(folder, 0o700); err != nil {
@@ -371,6 +381,11 @@ func (r *repository) mayFree(ctx context.Context, tree WorktreeCleanTree) (wtree
 		return wtree.Row{}, fmt.Errorf("%s is no longer as it was planned: branch %q at %q is now %s on branch %q at %q", tree.Path, tree.Branch, tree.Head, row.Path, row.Branch, row.Head)
 	}
 	if reason := r.blockedReason(row, false); reason != "" {
+		return wtree.Row{}, errors.New(reason)
+	}
+	if reason, err := r.liveAgent(row.Task, row.Path); err != nil {
+		return wtree.Row{}, err
+	} else if reason != "" {
 		return wtree.Row{}, errors.New(reason)
 	}
 	return row, nil

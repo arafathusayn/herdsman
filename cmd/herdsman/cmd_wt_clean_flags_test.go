@@ -1,8 +1,16 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/daemon"
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 )
 
 func TestArchiveOnlyNeedsNoForceAndNoTerminal(t *testing.T) {
@@ -91,5 +99,49 @@ func TestTheFirstRebuildableSetIsPrintedApartFromTheDocument(t *testing.T) {
 	code, out, errText := runVerb(runClean, "a", "-y", "--json")
 	if code != 0 || !strings.Contains(errText, "node_modules, dist") || strings.Contains(out, "treated as rebuildable") {
 		t.Fatalf("%d %q %q", code, out, errText)
+	}
+}
+
+// The commands that remove worktrees plan without a daemon, so the older data of an
+// account can stop them. Each one says how to go on.
+func TestOlderDataStopsACleanWithAWayOn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HERDSMAN_STATE_DIR", "")
+	private := filepath.Join(t.TempDir(), "private")
+	t.Setenv("HERDSMAN_PRIVATE_HOME", private)
+	if err := os.MkdirAll(filepath.Join(private, "daemon"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(private, "daemon", "account.db"), store.Writer, store.KindAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", store.Newest(store.KindAccount)-1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	calls := stubWorktree(t, nil)
+	stub := worktreeCall
+	worktreeCall = func(ctx context.Context, method string, request []byte) ([]byte, error) {
+		_, _ = stub(ctx, method, request)
+		return nil, fmt.Errorf("%w: %w", daemon.ErrAgentsUnread, store.ErrSchemaOlder)
+	}
+	for name, run := range map[string]func([]string, io.Reader, io.Writer, io.Writer) int{"clean": runClean, "down": runDown, "prune": runPrune} {
+		*calls = nil
+		args := []string{"a", "-y"}
+		if name == "prune" {
+			args = nil
+		}
+		code, _, errText := runVerb(run, args...)
+		if code == 0 || !strings.Contains(errText, "from an earlier herdsman") || !strings.Contains(errText, "export") || !strings.Contains(errText, "The daemon is not running") {
+			t.Errorf("%s: %d %q", name, code, errText)
+		}
+		for _, call := range *calls {
+			if call.method == "Clean" {
+				t.Errorf("%s went on", name)
+			}
+		}
 	}
 }
