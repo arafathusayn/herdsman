@@ -8,9 +8,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -69,12 +69,13 @@ type usageReceiver struct {
 	// not held while either is asked for.
 	mu      sync.Mutex
 	stopped bool
-	orgs    map[string]usage.Person // those that get reports now, and from whom
-	// rules are what the queues of each organisation were last made to fit.
-	rules map[string]usage.Rules
-	// known are the organisations of the settings when the queues of all others
-	// were deleted last; nil before the first time.
-	known []string
+	orgs    map[string]usage.Person // those with a tracker, and whose it is; it can be paused
+	// changes are what the queues of the organisations have to fit before anything is sent.
+	changes outbox.Changes
+	// passed is what fits all the rules that the trackers did not get, because the sign-in
+	// could not be read while they counted.
+	passed map[string]usage.Rules
+	lost   map[string]time.Time // the losses that the log has already
 	// applied are the settings that all of this fits, or nil. read is the number of
 	// the read that they came from.
 	applied  *configv1.Usage
@@ -175,16 +176,20 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		u.close()
 		return "the settings cannot be read: " + err.Error()
 	}
-	orgs := map[string]*configv1.UsageOrg{}
-	if settings.GetEnabled() {
-		orgs = settings.GetOrgs()
+	orgs := settings.GetOrgs()
+	now := rulesOf(orgs) // They narrow what waits also while reporting is off.
+	var names []string
+	if settings != nil {
+		names = slices.AppendSeq([]string{}, maps.Keys(orgs))
 	}
-	now := rulesOf(orgs)
+	u.changes.Add(now, names) // They count from here on, also when a step after this fails.
 	for name := range u.orgs {
 		// Before the requests that are under way end, or they would be read under
 		// settings of before.
-		if _, there := now[name]; !there {
+		if _, there := now[name]; !there && settings != nil {
 			u.drop(name)
+		} else if !settings.GetEnabled() {
+			d.pauseUsage(u, name)
 		}
 	}
 	u.containers = settings.GetSandboxPrograms()
@@ -194,7 +199,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 	if db == nil {
 		return ""
 	}
-	people := map[string]usage.Person{}
+	people := map[string]usage.Person{} // those that get reports now
 	for name, rules := range now {
 		if !d.signInChecked(name) {
 			continue // checkUsage runs again after the comparison.
@@ -202,50 +207,48 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		held, found, err := store.ReadUsagePerson(db, name)
 		if err != nil {
 			u.close()
+			u.pass(now)
 			return "the sign-in cannot be read: " + err.Error()
 		}
+		who := usage.Person{Issuer: held.Issuer, Subject: held.Subject}
+		if before, there := u.orgs[name]; there && who != before {
+			u.drop(name) // It is nobody after a sign-out.
+		}
 		// A sign-in that ended, or one for other settings, reports nothing new.
-		if p, err := d.providerOf(orgs[name]); found && err == nil && recordOf(held).Holds(p.Client()) && len(rules.Endpoints) > 0 {
-			people[name] = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
+		if p, err := d.providerOf(orgs[name]); settings.GetEnabled() && found && err == nil && recordOf(held).Holds(p.Client()) && len(rules.Endpoints) > 0 {
+			people[name] = who
 		}
 	}
-	for name, before := range u.orgs {
-		if who, there := people[name]; !there || who != before {
-			u.drop(name)
+	for name := range u.orgs {
+		if _, there := people[name]; !there {
+			d.pauseUsage(u, name)
 		}
 	}
-	// Only those whose sign-in holds for the new rules are left to get them.
-	u.group.Use(now)
-	for name, rules := range now {
-		if before, there := u.rules[name]; there && reflect.DeepEqual(before, rules) {
-			continue
-		}
-		// Nothing is queued under the rules of before any more.
-		if err := outbox.New(db, name).Follow(rules); err != nil {
-			u.close()
-			return "the reports that wait cannot be checked: " + err.Error()
-		}
+	// Only those whose sign-in holds for the new rules still count.
+	_ = u.group.Use(u.passed) // What it cannot store, it owes, and the next call says so.
+	u.passed = nil
+	if err := u.group.Use(now); err != nil {
+		u.close()
+		return "the settings cannot be followed yet: " + err.Error()
+	}
+	// Nothing is queued under the rules of before any more.
+	changed, err := u.changes.Follow(db)
+	for _, name := range changed {
 		u.senders.Interrupt(name) // What it sends was read before that.
-		if u.rules == nil {
-			u.rules = map[string]usage.Rules{}
-		}
-		u.rules[name] = rules
 	}
-	if settings != nil {
-		if err := u.forgetOthers(db, settings.GetOrgs()); err != nil {
-			u.close()
-			return "the reports that wait cannot be checked: " + err.Error()
-		}
+	if err != nil {
+		u.close()
+		return "the reports that wait cannot be checked: " + err.Error()
 	}
 	for name, who := range people {
-		if _, there := u.orgs[name]; there {
+		if u.group.Open(name) {
 			continue
 		}
 		if u.orgs == nil {
 			u.orgs = map[string]usage.Person{}
 		}
 		u.orgs[name] = who
-		u.group.Put(name, usage.New(outbox.New(db, name), usage.NoMemory{}, tools.All(), now[name], d.now))
+		u.group.Put(name, usage.New(u.changes.Outbox(db, name), usage.InRAM(), tools.All(), now[name], d.now))
 	}
 	u.applied = proto.CloneOf(settings)
 	u.sending = map[send.Name]usage.Person{}
@@ -254,8 +257,9 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 			u.sending[send.Name{Org: name, Endpoint: endpoint}] = who
 		}
 	}
-	if len(u.orgs) == 0 {
-		u.forget()
+	if len(people) == 0 {
+		u.close()
+		clear(u.sessions)
 		return ""
 	}
 	port := config.DefaultUsageReceiverPort
@@ -275,30 +279,6 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 	return ""
 }
 
-// forgetOthers deletes the queues of organisations that the settings do not have
-// any more. While reporting is only switched off, they stay.
-func (u *usageReceiver) forgetOthers(db store.Conn, orgs map[string]*configv1.UsageOrg) error {
-	names := slices.AppendSeq([]string{}, maps.Keys(orgs))
-	slices.Sort(names)
-	if u.known != nil && slices.Equal(u.known, names) {
-		return nil
-	}
-	queued, err := store.UsageOutboxOrgs(db)
-	if err != nil {
-		return err
-	}
-	for _, name := range queued {
-		if orgs[name] == nil {
-			if err := outbox.New(db, name).Follow(usage.Rules{}); err != nil {
-				return err
-			}
-		}
-	}
-	maps.DeleteFunc(u.rules, func(name string, _ usage.Rules) bool { return orgs[name] == nil })
-	u.known = names
-	return nil
-}
-
 // close closes the port and keeps the sessions.
 func (u *usageReceiver) close() {
 	if u.server != nil {
@@ -307,21 +287,60 @@ func (u *usageReceiver) close() {
 	}
 }
 
-// forget closes the port and ends the sessions.
-func (u *usageReceiver) forget() {
-	u.close()
-	for name := range u.orgs {
-		u.drop(name)
+// pass narrows what the trackers have to follow later.
+func (u *usageReceiver) pass(now map[string]usage.Rules) {
+	if u.passed == nil {
+		u.passed = map[string]usage.Rules{}
 	}
-	clear(u.sessions)
+	for name, rules := range now {
+		if before, there := u.passed[name]; there {
+			rules = usage.Meet(before, rules)
+		}
+		u.passed[name] = rules
+	}
 }
 
-// drop ends the reports to one organisation, and the requests that are under way.
-// The others go on.
+// pauseUsage ends the sessions of an organisation that gets no reports for now, and keeps
+// what waits.
+func (d *Daemon) pauseUsage(u *usageReceiver, name string) {
+	if running := u.group.Pause(name); running > 0 {
+		d.logf("usage: reporting for %s stopped with %d sessions running; what they use from now on is not counted", name, running)
+	}
+	u.senders.Interrupt(name)
+}
+
+// retryUsage tries again what waits. While the settings are not known, nobody can tell what
+// may go out.
+func (d *Daemon) retryUsage() {
+	u := &d.usage
+	u.mu.Lock()
+	known := u.applied != nil
+	u.mu.Unlock()
+	if !known {
+		return
+	}
+	if err := u.group.Flush(); err != nil {
+		d.logf("usage: reports still wait: %v", err)
+	}
+	lost := u.group.Lost()
+	u.mu.Lock()
+	before := u.lost
+	u.lost = lost
+	u.mu.Unlock()
+	for org, since := range lost {
+		if !since.Equal(before[org]) {
+			d.logf("usage: some counts for %s are missing since %s", org, since.Format(time.RFC3339))
+		}
+	}
+}
+
+// drop ends the reports to one organisation, and the requests that are under way, and
+// deletes what waits. The others go on.
 func (u *usageReceiver) drop(name string) {
 	delete(u.orgs, name)
+	_ = u.group.Purge(name) // Its memory ends with it.
 	u.group.Remove(name)
-	u.senders.Interrupt(name)
+	u.senders.Interrupt(name) // Not before: it reads the queue again, which still has everything.
 }
 
 // usageReporting says where a launch could report, before it is registered.
@@ -540,9 +559,18 @@ func (u *usageReceiver) endIn(execution string) {
 	}
 }
 
-func (u *usageReceiver) stop() {
+func (u *usageReceiver) stop(logf func(format string, args ...any)) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.stopped = true
-	u.forget()
+	u.close()
+	if waiting := u.group.Waiting(); len(waiting) > 0 {
+		logf("usage: the daemon stops with reports that still wait, and they are lost: %s", strings.Join(waiting, ", "))
+	}
+	for name := range u.orgs {
+		u.group.Remove(name)
+		u.senders.Interrupt(name)
+	}
+	clear(u.orgs)
+	clear(u.sessions)
 }

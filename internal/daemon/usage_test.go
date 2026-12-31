@@ -513,11 +513,23 @@ func TestUsageRulesWaitForTheSignIn(t *testing.T) {
 		t.Fatalf("problem %q", u.d.usage.problem)
 	}
 	rename("away", "usage_person")
-	if err := u.limit(secret, "org"); err != nil {
-		t.Fatal(err)
+	if err := u.limit(secret, "org"); err == nil || !strings.Contains(err.Error(), "the queue could not follow the settings yet") {
+		t.Errorf("the queue takes a report before it followed the settings: %v", err)
 	}
-	if n, _ := u.queued("acme", "https://new.example"); n != 0 {
-		t.Errorf("%d events for settings that nobody signed in for", n)
+	for range 2 {
+		if n, _ := u.queued("acme", "https://new.example"); n != 0 {
+			t.Errorf("%d events for settings that nobody signed in for", n)
+		}
+		u.d.checkUsage()
+		u.d.retryUsage()
+	}
+	u.setOrgs(map[string]*configv1.UsageOrg{"acme": usageOrg("claude")})
+	u.d.checkUsage()
+	if err := u.limit(u.begin("claude"), "org"); err != nil {
+		t.Error(err)
+	}
+	if _, limits := u.queued("acme", "https://a.example"); limits != 1 || !u.open() {
+		t.Errorf("with the client of the sign-in again: %d limits, open: %v", limits, u.open())
 	}
 }
 

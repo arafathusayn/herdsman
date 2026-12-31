@@ -204,24 +204,25 @@ func TestReadingsAreThoseOfThePersonSignedIn(t *testing.T) {
 	}
 }
 
-// Whatever changes between the look at the sign-in and the delivery, nothing of before
-// goes out under it.
-func TestADeliveryUnderAnotherBindingTakesNothing(t *testing.T) {
+// Whatever changes between the look at the sign-in and the delivery, what is personal goes
+// out only under the same sign-in and yes. The rest needs only the same person.
+func TestADeliveryUnderAnotherBinding(t *testing.T) {
 	for name, c := range map[string]struct {
-		change func(o *office) error
-		taken  bool
-		noYes  bool
+		change     func(o *office) error
+		own, limit int
+		err        error
+		noYes      bool
 	}{
-		"nothing":                       {func(*office) error { return nil }, true, false},
-		"another service":               {func(o *office) error { return o.box.Agree("codex", o.rules.Endpoints, o.revision()) }, true, false},
-		"signed out":                    {func(o *office) error { return store.SignOutUsage(o.db, "acme") }, false, false},
-		"the sign-in ended":             {func(o *office) error { return store.EndUsage(o.db, "acme") }, false, false},
-		"another person":                {func(o *office) error { o.signIn("bob"); return nil }, false, false},
-		"the same person again":         {func(o *office) error { o.signIn("ada"); return nil }, false, false},
-		"the yes taken back":            {func(o *office) error { return o.box.Withdraw("claude") }, false, false},
-		"another person, no yes":        {func(o *office) error { o.signIn("bob"); return nil }, false, true},
-		"the same person again, no yes": {func(o *office) error { o.signIn("ada"); return nil }, false, true},
-		"another yes":                   {func(o *office) error { o.must(o.box.Withdraw("claude")); o.agree(); return nil }, false, false},
+		"nothing":                       {func(*office) error { return nil }, 1, 1, nil, false},
+		"another service":               {func(o *office) error { return o.box.Agree("codex", o.rules.Endpoints, o.revision()) }, 1, 1, nil, false},
+		"signed out":                    {func(o *office) error { return store.SignOutUsage(o.db, "acme") }, 0, 0, usage.ErrNoSignIn, false},
+		"the sign-in ended":             {func(o *office) error { return store.EndUsage(o.db, "acme") }, 0, 0, usage.ErrNoSignIn, false},
+		"another person":                {func(o *office) error { o.signIn("bob"); return nil }, 0, 0, nil, false},
+		"the same person again":         {func(o *office) error { o.signIn("ada"); return nil }, 0, 1, nil, false},
+		"the yes taken back":            {func(o *office) error { return o.box.Withdraw("claude") }, 0, 1, nil, false},
+		"another person, no yes":        {func(o *office) error { o.signIn("bob"); return nil }, 0, 0, nil, true},
+		"the same person again, no yes": {func(o *office) error { o.signIn("ada"); return nil }, 0, 1, nil, true},
+		"another yes":                   {func(o *office) error { o.must(o.box.Withdraw("claude")); o.agree(); return nil }, 0, 1, nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := open(t)
@@ -232,13 +233,13 @@ func TestADeliveryUnderAnotherBindingTakesNothing(t *testing.T) {
 			o.must(err)
 			o.must(c.change(o))
 			taken, err := o.box.Deliver(o.rules, usage.Handover{Service: "claude", Binding: by, Events: []usage.Event{
-				{ID: "own", Name: usage.EventTokens, Service: "claude", Personal: true}, {ID: "limit", Name: usage.EventLimit, Service: "claude"},
+				{ID: "own", Name: usage.EventTokens, Service: "claude", Personal: true, To: o.rules.Endpoints}, {ID: "limit", Name: usage.EventLimit, Service: "claude", To: o.rules.Endpoints},
 			}})
-			if err != nil || taken != c.taken {
+			if !errors.Is(err, c.err) || taken != (c.own == 1) {
 				t.Errorf("taken: %v, %v", taken, err)
 			}
-			if got := len(o.waits(first, usage.EventTokens)) + len(o.waits(first, usage.EventLimit)); got != 0 != c.taken {
-				t.Errorf("%d events wait", got)
+			if own, limits := len(o.waits(first, usage.EventTokens)), len(o.waits(first, usage.EventLimit)); own != c.own || limits != c.limit {
+				t.Errorf("%d totals and %d limits wait", own, limits)
 			}
 		})
 	}
@@ -248,8 +249,8 @@ func TestNobodyDeliversNothing(t *testing.T) {
 	for name, end := range map[string]func(store.Conn, string) error{"signed out": store.SignOutUsage, "the sign-in ended": store.EndUsage} {
 		o := open(t)
 		o.must(end(o.db, "acme"))
-		taken, err := o.box.Deliver(o.rules, usage.Handover{Service: "claude", Events: []usage.Event{{ID: "limit", Name: usage.EventLimit, Service: "claude"}}})
-		if err != nil || taken || len(o.waits(first, usage.EventLimit)) != 0 {
+		taken, err := o.box.Deliver(o.rules, usage.Handover{Service: "claude", Events: []usage.Event{{ID: "limit", Name: usage.EventLimit, Service: "claude", To: o.rules.Endpoints}}})
+		if !errors.Is(err, usage.ErrNoSignIn) || taken || len(o.waits(first, usage.EventLimit)) != 0 {
 			t.Errorf("%s: taken %v, %v", name, taken, err)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -20,6 +21,8 @@ type Group struct {
 	mu       sync.Mutex
 	trackers map[string]*Tracker
 	sessions map[SessionKey]*joint
+
+	Clock func() time.Time // as that of a Tracker
 }
 
 // joint is one session of every organisation that it is reported to.
@@ -47,6 +50,47 @@ func (g *Group) Remove(org string) {
 	g.mu.Lock()
 	t := g.trackers[org]
 	delete(g.trackers, org)
+	g.mu.Unlock()
+	if t != nil {
+		g.leave(t)
+		t.Close()
+	}
+}
+
+// Pause and Open are those of the tracker of an organisation. Nobody can open one that is
+// not there.
+func (g *Group) Pause(org string) (running int) {
+	t := g.all()[org]
+	if t == nil {
+		return 0
+	}
+	g.leave(t)
+	return t.Pause()
+}
+
+// Open is the end of Pause.
+func (g *Group) Open(org string) bool {
+	t := g.all()[org]
+	if t != nil {
+		t.Open()
+	}
+	return t != nil
+}
+
+// Purge is that of the tracker of an organisation, also while it is paused.
+func (g *Group) Purge(org string) error {
+	t := g.all()[org]
+	if t == nil {
+		return nil
+	}
+	g.leave(t)
+	return t.Purge()
+}
+
+// leave ends what the sessions have to do with a tracker.
+func (g *Group) leave(t *Tracker) {
+	ended := map[*Tracker][]SessionKey{}
+	g.mu.Lock()
 	for id, s := range g.sessions {
 		if _, there := s.members[t]; !there {
 			continue
@@ -54,27 +98,65 @@ func (g *Group) Remove(org string) {
 		if delete(s.members, t); len(s.members) == 0 || !s.begun {
 			delete(g.sessions, id)
 			for other, own := range s.members {
-				other.End(own)
+				ended[other] = append(ended[other], own)
 			}
 		}
 	}
 	g.mu.Unlock()
-	if t != nil {
-		t.Close()
+	for other, sessions := range ended { // An end can write to the memory.
+		for _, own := range sessions {
+			other.End(own)
+		}
 	}
 }
 
 // Use changes the rules of the organisations, all in one step: an account that
 // goes from one to another is never of both. After it returns, nothing goes out
-// under the rules of before.
-func (g *Group) Use(rules map[string]Rules) {
+// under the rules of before. An error is as that of Tracker.Use.
+func (g *Group) Use(rules map[string]Rules) error {
 	g.work.Lock()
 	defer g.work.Unlock()
+	var failed []error
 	for org, t := range g.all() {
 		if r, ok := rules[org]; ok {
-			t.Use(r)
+			failed = append(failed, t.Use(r))
 		}
 	}
+	return errors.Join(failed...)
+}
+
+// Flush tries again what waits at every organisation. Each tracker holds its own rules
+// meanwhile, and Use waits for no more than a step of one. They share the limit of one
+// Flush, in no order.
+func (g *Group) Flush() error {
+	b := newBudget(g.Clock)
+	var failed []error
+	for _, t := range g.all() {
+		failed = append(failed, t.flushSome(b))
+	}
+	return errors.Join(failed...)
+}
+
+// Lost says since when counts can be missing, for each organisation with a loss.
+func (g *Group) Lost() map[string]time.Time {
+	out := map[string]time.Time{}
+	for org, t := range g.all() {
+		if since, err := t.Lost(); err == nil && !since.IsZero() {
+			out[org] = since
+		}
+	}
+	return out
+}
+
+// Waiting names the organisations with something that their outbox does not have.
+func (g *Group) Waiting() (orgs []string) {
+	for org, t := range g.all() {
+		if t.Waits() {
+			orgs = append(orgs, org)
+		}
+	}
+	slices.Sort(orgs)
+	return orgs
 }
 
 func (g *Group) all() map[string]*Tracker {

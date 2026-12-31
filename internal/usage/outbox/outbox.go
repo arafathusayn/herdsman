@@ -4,6 +4,7 @@ package outbox
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,8 +14,9 @@ import (
 
 // Outbox is a usage.Outbox of one organisation in the account database.
 type Outbox struct {
-	db  store.Conn
-	org string
+	db     store.Conn
+	org    string
+	behind func() bool // see Changes; nil is never
 }
 
 // New returns the outbox of an organisation. Each of its addresses gets every
@@ -71,12 +73,25 @@ func (o *Outbox) binding(tx store.Conn, rules usage.Rules, service string) (by u
 
 // Deliver implements usage.Outbox in one transaction.
 func (o *Outbox) Deliver(rules usage.Rules, h usage.Handover) (taken bool, err error) {
+	if o.behind != nil && o.behind() {
+		return false, errBehind
+	}
 	err = o.db.Tx(func(tx store.Conn) error {
 		by, agreed, err := o.binding(tx, rules, h.Service)
-		if err != nil || by == (usage.Binding{}) || by != h.Binding {
+		switch {
+		case err != nil:
 			return err
+		case by == usage.Binding{}:
+			return usage.ErrNoSignIn
+		case !by.Person.Same(h.Binding.Person):
+			return nil
 		}
+		taken = true
 		for _, e := range h.Events {
+			if e.Personal && by != h.Binding {
+				taken = false
+				continue
+			}
 			body, err := json.Marshal(Body{Name: e.Name, Time: e.Time.UTC(), Attributes: e.Attributes})
 			if err != nil {
 				return err
@@ -87,12 +102,14 @@ func (o *Outbox) Deliver(rules usage.Rules, h usage.Handover) (taken bool, err e
 				to = agreed
 			}
 			for _, endpoint := range to {
+				if !slices.Contains(e.To, endpoint) {
+					continue
+				}
 				if err := store.PutUsageEventIn(tx, store.UsageQueue{Org: o.org, Endpoint: endpoint}, row); err != nil {
 					return err
 				}
 			}
 		}
-		taken = true
 		return nil
 	})
 	return taken && err == nil, err

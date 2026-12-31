@@ -17,6 +17,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/identity"
 	"github.com/arafathusayn/herdsman/internal/identity/oidctest"
 	"github.com/arafathusayn/herdsman/internal/usage"
+	"github.com/arafathusayn/herdsman/internal/usage/tools"
 )
 
 // The status is paused where it has the turn at the database, while a heartbeat
@@ -136,12 +137,28 @@ func (k stuckKeychain) Delete(ctx context.Context, name string) error {
 	return k.Keychain.Delete(ctx, name)
 }
 
+// waitingOutbox answers no look at the sign-in until end.
+type waitingOutbox struct {
+	usage.Outbox
+	asked, end chan struct{}
+}
+
+func (o waitingOutbox) Binding(usage.Rules, string) (usage.Binding, error) {
+	close(o.asked)
+	<-o.end
+	return usage.Binding{}, usage.ErrNoSignIn
+}
+
 // What was read before the sign-in changed goes nowhere after it, also while the
-// keychain is still being cleaned.
+// keychain is still being cleaned, and while a message holds up the memory.
 func TestARequestEndsWithItsSignIn(t *testing.T) {
 	for name, change := range map[string]func(s *authHarness, p *oidctest.Provider){
 		"the same person again": func(s *authHarness, p *oidctest.Provider) { s.mustLogIn(p, "acme") },
-		"signed out":            func(s *authHarness, _ *oidctest.Provider) { _, _ = s.Logout(context.Background(), nil) },
+		"another person": func(s *authHarness, p *oidctest.Provider) {
+			p.Be("bob@example.org", "example.org")
+			s.mustLogIn(p, "acme")
+		},
+		"signed out": func(s *authHarness, _ *oidctest.Provider) { _, _ = s.Logout(context.Background(), nil) },
 		"the sign-in ended": func(s *authHarness, p *oidctest.Provider) {
 			s.inner.clock.Add(2 * time.Hour)
 			p.End()
@@ -173,6 +190,10 @@ func TestARequestEndsWithItsSignIn(t *testing.T) {
 			s.report("acme", usage.Event{ID: "own", Name: usage.EventTokens, Service: "claude", Personal: true})
 			first.over <- time.Time{}
 			<-begun
+			asked := make(chan struct{})
+			s.d.usage.group.Put("acme", usage.New(waitingOutbox{nil, asked, end}, usage.InRAM(), tools.All(), usage.Rules{Services: []string{"claude"}}, s.d.now))
+			go func() { _, _ = s.d.usage.group.Reserve("claude") }()
+			<-asked
 			changed := make(chan struct{})
 			go func() { defer close(changed); change(s, p) }()
 			select {

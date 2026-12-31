@@ -4,6 +4,7 @@ package usagetest
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/usage"
@@ -26,6 +27,10 @@ func Queue(to usage.Outbox, rules usage.Rules, service string, events ...usage.E
 	by, err := to.Binding(rules, service)
 	if err != nil {
 		return err
+	}
+	events = slices.Clone(events)
+	for i := range events {
+		events[i].To = rules.Endpoints
 	}
 	_, err = to.Deliver(rules, usage.Handover{Service: service, Binding: by, Events: events})
 	return err
