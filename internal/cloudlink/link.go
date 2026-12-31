@@ -236,6 +236,20 @@ func (l *Link) adopt(lg *login) {
 	l.logins[lg.id] = lg
 }
 
+// reconnect gives a sign-in a new client, which knows only what the slot has.
+func (l *Link) reconnect(lg *login) {
+	again, err := l.connect(lg.client.Address(), lg.slot)
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.logins[lg.id] == lg { // Others can have it, so it stays as it is.
+		lg.cancel()
+		l.adopt(&login{id: lg.id, slot: lg.slot, client: again})
+	}
+}
+
 // open gives a sign-in of the note, and always the same one for an id: two clients would
 // use up each other's tokens. The caller has l.mu.
 func (l *Link) open(id string) (*login, error) {
@@ -555,14 +569,7 @@ func (l *Link) join(ctx context.Context, a *attempt) (Who, error) {
 	}
 	if err != nil {
 		// Its client does not know a session that could not be kept, but the slot does.
-		if again, fault := l.connect(address, lg.slot); fault == nil {
-			l.mu.Lock()
-			if l.logins[lg.id] == lg { // Others can have it, so it stays as it is.
-				lg.cancel()
-				l.adopt(&login{id: lg.id, slot: lg.slot, client: again})
-			}
-			l.mu.Unlock()
-		}
+		l.reconnect(lg)
 		return Who{}, err
 	}
 	l.drop(a)
@@ -786,6 +793,9 @@ func (l *Link) end(ctx context.Context, id string) error {
 		told := said(lg.client.SignOut(call))
 		cancel()
 		if told != nil && l.lives(session) {
+			// After a refusal its client tells the Cloud no more, and the next SignOut gives no
+			// error. The Cloud can take it later, so that has to be a new client.
+			l.reconnect(lg)
 			return errors.Join(told, kept)
 		}
 	}

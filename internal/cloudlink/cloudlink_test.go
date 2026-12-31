@@ -883,6 +883,41 @@ func TestASignOutIsFinished(t *testing.T) {
 			w.settled(0)
 		})
 	})
+	// The client of the SDK sends a refused sign-out only once, and says nothing after that.
+	for name, code := range map[string]cloud.Code{"for good": cloud.Invalid, "with a code that is not known here": "a_new_one"} {
+		t.Run("when the Cloud refused it "+name, func(t *testing.T) {
+			in(t, func(w *world) {
+				w.mustLogin("ann@example.org")
+				w.cloud.Say(code, "PLANTED")
+				for try := range 3 { // Whether by hand or by the scheduler.
+					left, err := w.Logout(w.Context())
+					if err != nil || left.Address != here || cloud.CodeOf(left.Unfinished) != code || left.StillKept {
+						t.Errorf("try %d: %v, %v", try, left, err)
+					}
+					w.pass(20 * time.Minute)
+				}
+				if got := w.who(SignedOut, ""); got.Doubt == nil || len(w.paper.note.Over) != 1 {
+					t.Errorf("nothing says that it is not finished: %+v, note %+v", got, w.paper.note)
+				}
+				w.open("ann@example.org")
+				w.cloud.Say("", "")
+				w.pass(20 * time.Minute)
+				w.open()
+				w.settled(0)
+			})
+		})
+		t.Run("without the Cloud after a day, refused "+name, func(t *testing.T) {
+			in(t, func(w *world) {
+				w.mustLogin("ann@example.org")
+				w.cloud.Say(code, "PLANTED")
+				if left, err := w.Logout(w.Context()); err != nil || left.Unfinished == nil {
+					t.Fatal(left, err)
+				}
+				w.pass(25 * time.Hour)
+				w.settled(0)
+			})
+		})
+	}
 	t.Run("with a keychain that fails", func(t *testing.T) {
 		in(t, func(w *world) {
 			w.mustLogin("ann@example.org")
