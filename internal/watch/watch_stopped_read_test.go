@@ -174,11 +174,12 @@ func (a *stoppedAgents) Status(ctx context.Context, id string) (herdr.Status, bo
 	return a.status[id], true
 }
 
-func (a *stoppedAgents) Read(ctx context.Context, id string, _ int) (string, bool) {
+func (a *stoppedAgents) Read(ctx context.Context, id string, lines int) (string, bool) {
 	if !a.reads(ctx, id+" screen") {
 		return "", false
 	}
-	return a.screen[id], true
+	all := strings.Split(strings.TrimSuffix(a.screen[id], "\n"), "\n")
+	return strings.Join(all[max(0, len(all)-lines):], "\n") + "\n", true
 }
 
 // waitRig runs `herdsman wait` for the implementer im-a and the reviewer rv-1.

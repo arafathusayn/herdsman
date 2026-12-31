@@ -156,12 +156,23 @@ func paneOf(env Env, name string) string {
 // through the runtime, "" when it cannot, without the trailing newlines (as
 // the scripts' command substitution drops them).
 func (d *Deps) readPane(ctx context.Context, pane string, lines int) string {
+	return strings.TrimRight(d.readLines(ctx, pane, lines), "\n")
+}
+
+// lastLines is what a read of n lines gives, from the text of a longer one.
+func lastLines(text string, n int) string {
+	all := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	return strings.TrimRight(strings.Join(all[max(0, len(all)-n):], "\n"), "\n")
+}
+
+// readLines is readPane with the trailing newlines.
+func (d *Deps) readLines(ctx context.Context, pane string, lines int) string {
 	if id, ok := strings.CutPrefix(pane, ExecPrefix); ok {
 		if d.Agents == nil {
 			return ""
 		}
 		t, _ := d.Agents.Read(ctx, id, lines)
-		return strings.TrimRight(t, "\n")
+		return t
 	}
 	c := d.Client
 	if c == nil || pane == "" {
@@ -171,7 +182,7 @@ func (d *Deps) readPane(ctx context.Context, pane string, lines int) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimRight(t, "\n")
+	return t
 }
 
 // hash is the screen's POSIX cksum CRC, as the scripts store it.
@@ -355,6 +366,9 @@ func (d *Deps) agentStatus(ctx context.Context, pane string) herdr.Status {
 	return a.Status
 }
 
+// noReason is the reason of a block that only Herdr's status shows.
+const noReason = "agent blocked"
+
 // blockReason decides BLOCKED from Herdr's agent status first (A25):
 // "blocked" is a block (with the screen's reason when one shows); the
 // screen patterns cover what the status cannot carry (a password, a model
@@ -365,7 +379,7 @@ func blockReason(st herdr.Status, text string, re *regexp.Regexp) (string, bool)
 		if r := first(re, text); r != "" {
 			return r, true
 		}
-		return "agent blocked", true
+		return noReason, true
 	}
 	if !re.MatchString(text) {
 		return "", false
@@ -394,22 +408,42 @@ func screenBlock(st herdr.Status, text string, block, work, stalled *regexp.Rege
 	return "", false
 }
 
+// blockedRE is the text of blocked-<name>.
+var blockedRE = regexp.MustCompile(`^([0-9]+) ([0-9]+) end$`)
+
 // newBlock records whether name is blocked and says whether to report it:
-// on each new blocked state, and again when its screen changes, so a
-// working -> blocked change from Herdr is reported even when the pane text
-// stays the same (review 5, finding 2).
-func newBlock(st *state, name string, blocked bool, h, prev string) bool {
-	was := st.has("blocked-" + name)
+// on each new blocked state, and again when its screen is not the one that was
+// reported, so a working -> blocked change from Herdr is reported even when the
+// pane text stays the same (review 5, finding 2). h is the screen, prev the
+// last scheduled sample before it, and sample the one that is saved now.
+//
+// blocked-<name> holds the reported screen, the sample at that time and "end".
+// An earlier version leaves it empty or as it was, and reports each blocked
+// screen that it samples. So where the file is empty or the sample is another
+// one, prev is what was reported. Any other text was cut off or damaged: then
+// the screen is reported, maybe again.
+func newBlock(st *state, name string, blocked bool, h, prev, sample string) bool {
+	file := "blocked-" + name
+	was := st.has(file)
 	if !blocked {
 		if was {
-			st.remove("blocked-" + name)
+			st.remove(file)
 		}
 		return false
 	}
-	if !was {
-		st.touch("blocked-" + name)
+	saved := st.read(file)
+	told := prev
+	if saved != "" {
+		if m := blockedRE.FindStringSubmatch(saved); m == nil {
+			told = ""
+		} else if m[2] == prev {
+			told = m[1]
+		}
 	}
-	return h != prev || !was
+	if now := h + " " + sample + " end"; !was || saved != now {
+		st.write(file, now)
+	}
+	return h != told || !was
 }
 
 // wakeOn subscribes to Herdr's agent status events for panes (A24.1): an
@@ -462,23 +496,44 @@ func (d *Deps) wakeOn(ctx context.Context, panes []string) {
 	}()
 }
 
-// target is one watched agent: its name and pane.
-type target struct{ name, pane string }
+// target is one watched agent: its name, its pane and how many of its last
+// lines the scheduled read takes.
+type target struct {
+	name, pane string
+	lines      int
+}
+
+// The lines that the scheduled read takes of an implementer and of a reviewer,
+// and those in which a wake looks for a prompt.
+const (
+	implLines = 40
+	revLines  = 30
+	wakeLines = 40
+)
 
 // statusRecheck is the event-driven pass (review 6, finding 1): only the
 // blocked state of each target, from Herdr's status and the screen's block
 // patterns. It never samples the screen for STALL or IDLE and never moves
-// the screen hash, so another pane's events cannot age a healthy pane.
+// the screen hash, so another pane's events cannot age a healthy pane. A
+// blocked screen that changes is left to the next scheduled read, so what is
+// saved of the screen are only the lines that this read takes.
 func statusRecheck(ctx context.Context, d Deps, st *state, targets []target, block, work, stalled *regexp.Regexp) []string {
 	var out []string
 	for _, t := range targets {
-		text, agent := d.readPane(ctx, t.pane, 40), d.agentStatus(ctx, t.pane)
+		screen, agent := d.readLines(ctx, t.pane, wakeLines), d.agentStatus(ctx, t.pane)
 		if stopped(ctx) {
 			break // a screen that was not read is no empty one
 		}
+		text := lastLines(screen, t.lines)
 		reason, blocked := screenBlock(agent, text, block, work, stalled)
-		h := st.read("hash-" + t.name)
-		if newBlock(st, t.name, blocked, h, h) {
+		if !blocked || reason == noReason { // the lines above can name one
+			reason, blocked = screenBlock(agent, strings.TrimRight(screen, "\n"), block, work, stalled)
+		}
+		if blocked && st.has("blocked-"+t.name) {
+			continue
+		}
+		sample := st.read("hash-" + t.name)
+		if newBlock(st, t.name, blocked, hash(text), sample, sample) {
 			out = append(out, "BLOCKED "+t.name+" "+reason)
 		}
 	}
