@@ -357,8 +357,8 @@ func TestEachCommandOfARefusalArrivesWhole(t *testing.T) {
 					for line := range strings.SplitSeq(err.Error(), "\n") {
 						if command, ok := strings.CutPrefix(line, "  "); ok {
 							got = append(got, command)
-						} else if strings.Contains(line, " daemon --private-home ") || strings.Contains(line, "herdsman export") || line == "" {
-							t.Errorf("%s: a command in the text: %q", what, line)
+						} else if strings.Contains(line, " daemon --private-home ") || strings.Contains(line, "herdsman export") || line == "" || strings.HasPrefix(line, ".") {
+							t.Errorf("%s: a command or a lost full stop in the text: %q", what, line)
 						}
 					}
 					if !slices.Equal(got, want) {
