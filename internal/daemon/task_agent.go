@@ -141,7 +141,7 @@ func (r *repository) terminalOf(ctx context.Context, e runtime.Execution) (t hc.
 		}
 		r.silent[e.App.Socket] = true
 	}
-	return t, err == nil && t.Local() && t.Live() && t.PID != nil && t.Labels[herdrapp.LabelExecution] == e.ID
+	return t, err == nil && t.Local() && t.Live() && t.PID != nil && t.Address == e.TerminalAddress && t.Labels[herdrapp.LabelExecution] == e.ID
 }
 
 // refuseOldAgent refuses a new worktree while an agent of an earlier one of the
@@ -185,6 +185,9 @@ func (r *repository) shellOf(ctx context.Context, task, path string, running []s
 		}
 		if i >= own {
 			return fmt.Sprintf("%s, and its terminal %s runs process %d here\nLook into that terminal before you end anything there", otherAgent(e), t.Address, *t.PID), nil
+		}
+		if row.PID == 0 || row.ProcessStart == "" { // The agent registers after its setup.
+			return fmt.Sprintf("the setup of the agent of task %s can still run (terminal %s, process %d)\nWait for its end and try again. When it does not end, look into that terminal before you end anything there", e.Agent, t.Address, *t.PID), nil
 		}
 		return fmt.Sprintf("the agent of task %s does not run, but its terminal %s still runs process %d, such as a shell\nLook into the terminal first. When nothing there is needed, end it with this command, and try again:\n  %s", e.Agent, t.Address, *t.PID, killTerminal(e)), nil
 	}

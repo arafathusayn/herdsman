@@ -348,6 +348,24 @@ func TestNewRefusesWhileAnAgentOfAnEarlierWorktreeLives(t *testing.T) {
 	}
 }
 
+// shellFor starts a shell that has left the worktree. What it started is there. The
+// shell that starts it ends at once, so nobody has to wait for its end.
+func shellFor(t *testing.T, tree string) (shell int, end func()) {
+	t.Helper()
+	start := exec.Command("/bin/sh", "-c", `/bin/sh -c '(cd "$1" && exec /bin/sleep 600) & wait' sh "$1" > /dev/null 2>&1 & echo $!`, "sh", tree)
+	start.Dir, start.SysProcAttr = "/", &syscall.SysProcAttr{Setpgid: true}
+	out, err := start.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shell, err = strconv.Atoi(strings.TrimSpace(string(out))); err != nil {
+		t.Fatal(err)
+	}
+	end = func() { _ = syscall.Kill(-start.Process.Pid, syscall.SIGKILL) }
+	t.Cleanup(end)
+	return shell, end
+}
+
 // After a kill by a signal and after its own restart, herdr-core opens a shell in
 // the terminal of the agent. Teardown and down do not know that shell.
 func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
@@ -357,20 +375,7 @@ func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
 	ledgerService = NewLedgerService() // It looks at the machine. The fixture puts it back.
 	a := newOldAgent(t, f, "one", tree)
 	a.end()
-	// The shell has left the worktree. What it started is there. The shell
-	// that starts it ends at once, so nobody has to wait for its end.
-	start := exec.Command("/bin/sh", "-c", `/bin/sh -c '(cd "$1" && exec /bin/sleep 600) & wait' sh "$1" > /dev/null 2>&1 & echo $!`, "sh", tree)
-	start.Dir, start.SysProcAttr = "/", &syscall.SysProcAttr{Setpgid: true}
-	out, err := start.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	shell, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	end := func() { _ = syscall.Kill(-start.Process.Pid, syscall.SIGKILL) }
-	t.Cleanup(end)
+	shell, end := shellFor(t, tree)
 	fake := a.onCore(uint32(shell))
 	a.save(a.row)
 	plan := func() WorktreeCleanPlan {
@@ -394,6 +399,11 @@ func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
 	there.Agent = "other"
 	f.svc.Executions = func() ([]store.Execution, error) { return []store.Execution{there}, nil }
 	says(t, plan().Blocked, "the agent of another task, other of ", "its terminal "+a.row.TerminalAddress+" runs process "+strconv.Itoa(shell), "Look into that terminal", "not", "hc kill")
+	// A setup has no agent on record yet, and its end would be the end of the start.
+	setup := a.row
+	setup.PID, setup.ProcessStart = 0, ""
+	f.svc.Executions = func() ([]store.Execution, error) { return []store.Execution{setup}, nil }
+	says(t, plan().Blocked, "the setup of the agent of task one can still run (terminal "+a.row.TerminalAddress+", process "+strconv.Itoa(shell)+")", "Wait for its end", "not", "hc kill")
 	f.svc.Executions = nil
 	// What runs in the worktree is not of this terminal, so the usual advice stays.
 	fake.Mutate(a.row.TerminalAddress, func(t map[string]any) { t["pid"] = uint32(1) })
@@ -469,6 +479,9 @@ func TestOnlyTheAgentsOwnTerminalIsNamedForAnEnd(t *testing.T) {
 		}, "does not confirm its terminal"},
 		"another execution": {func(a *oldAgent, fake *hctest.Core) {
 			fake.Mutate("t1", func(t map[string]any) { t["labels"] = map[string]string{} })
+		}, "does not confirm its terminal"},
+		"another address": {func(a *oldAgent, fake *hctest.Core) {
+			fake.Mutate("t1", func(t map[string]any) { t["address"] = "t9" })
 		}, "does not confirm its terminal"},
 		"no core":               {func(a *oldAgent, _ *hctest.Core) { a.row.AppBinding = `{"socket":"/nowhere.sock"}` }, "does not confirm its terminal"},
 		"no core on record":     {func(a *oldAgent, _ *hctest.Core) { a.row.EndpointID = "" }, "does not confirm its terminal"},
