@@ -559,23 +559,20 @@ func TestTheAdviceKeepsTheFolder(t *testing.T) {
 // Every advised command is written by daemonCommand, which names the folder. This finds one that
 // a text writes by itself.
 func TestNoTextWritesACommandByItself(t *testing.T) {
-	command := regexp.MustCompile(`herdsman daemon (--private-home \S+ )?(run|install|uninstall|start|stop|restart|status)\b`)
+	command := regexp.MustCompile("(herdsman |`)daemon (--private-home \\S+ )?(run|install|uninstall|start|stop|restart|status)\\b")
 	allowed := map[string]string{
 		"does not match: not herdsman daemon run": "says what a process is",
 	}
 	var files []string
-	for _, pattern := range []string{"supervisor*.go", "../usage/doctor/checks/*.go"} {
+	for _, pattern := range []string{"*.go", "../usage/doctor/checks/*.go", "../../cmd/herdsman/*.go"} {
 		found, err := filepath.Glob(pattern)
 		if err != nil || len(found) == 0 {
 			t.Fatal(pattern, err)
 		}
 		files = append(files, found...)
 	}
-	for _, name := range []string{"cmd_cloud_link", "cmd_export", "form_up", "usage_doctor"} {
-		files = append(files, "../../cmd/herdsman/"+name+".go")
-	}
 	used := map[string]bool{}
-	for _, file := range append(files, "advice.go", "msgcli.go", "route.go", "admincli.go", "daemon.go", "version.go", "client.go", "stale_setup.go") {
+	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}

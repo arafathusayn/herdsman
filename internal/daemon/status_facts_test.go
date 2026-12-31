@@ -162,7 +162,7 @@ func TestStatusOfADaemonThatNeverAnswers(t *testing.T) {
 	if code != 75 || out != "" || time.Since(began) > 5*time.Second {
 		t.Errorf("exit %d after %s: %q", code, time.Since(began), out)
 	}
-	says(t, errs, "does not answer", "longer than 300ms", "not", "daemon down", "is not running", "herdsman daemon status", "daemon start", "deadline")
+	says(t, errs, "does not answer", "longer than 300ms", "not", "daemon down", "is not running", "herdsman daemon status", "daemon start", "restart", "deadline")
 	out, _, code = c.daemon("--json", "status")
 	if says(t, out, `"code":"daemon_down"`, "longer than 300ms", "not", `"status":"down"`); code != 75 {
 		t.Errorf("exit %d", code)

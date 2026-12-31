@@ -1055,6 +1055,18 @@ func TestEnsureRunningOnlyForTheUsualFolder(t *testing.T) {
 			t.Errorf("%v: %q, %v", env, said, err)
 		}
 	}
+	// Only the data of the folder that was asked decides about the export.
+	old := filepath.Join(c.dir, "old")
+	oldAccount(t, old)
+	for _, name := range []string{"HERDSMAN_PRIVATE_HOME", "HERDSMAN_STATE_DIR"} {
+		_, err := c.ensureRunning(map[string]string{name: old})
+		if before, _, found := strings.Cut(err.Error(), "herdsman daemon run"); !found || strings.Count(before, exportFirst) != 1 {
+			t.Errorf("%s: no export before the command: %v", name, err)
+		}
+		if _, err = c.ensureRunning(map[string]string{name: "/srv/x"}); strings.Contains(err.Error(), "export") {
+			t.Errorf("%s: an export from an empty folder: %v", name, err)
+		}
+	}
 	if len(c.f.calls) != 0 || exists(c.s.UnitPath()) || exists(user) {
 		t.Errorf("it did something: %v", c.f.calls)
 	}

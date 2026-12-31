@@ -160,9 +160,9 @@ func (s *Supervisor) replaces() string {
 // that does not run. Another path does not say which of the two is older.
 const exportFirst = "If an earlier herdsman ran here last, first start that one again and make an export with it, because this one can convert its data for good"
 
-// exportFirst is that sentence, or "" when no daemon has left anything in this folder.
-func (s *Supervisor) exportFirst() string {
-	if _, err := os.Lstat(filepath.Join(s.PrivateHome, "daemon")); errors.Is(err, os.ErrNotExist) {
+// exportFrom is that sentence, or "" when no daemon has left anything in folder.
+func exportFrom(folder string) string {
+	if _, err := os.Lstat(filepath.Join(folder, "daemon")); errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
 	return exportFirst
@@ -177,6 +177,11 @@ func (p way) String() string {
 		p.command = p.lead + ": " + p.command
 	}
 	return sentences(p.why, p.before, p.command, p.warning)
+}
+
+// byHand is the way to run the daemon of folder without a service.
+func (s *Supervisor) byHand(folder, why, lead string) way {
+	return way{why: why, before: exportFrom(folder), lead: lead, command: s.commandFor(folder, "run")}
 }
 
 // warned is p for a text that already has what to do before it.
@@ -196,7 +201,7 @@ func sentences(texts ...string) string {
 // file anew, so it is named only when there is none, or when it is surely another program's here.
 func (s *Supervisor) serviceAdvice(verb string) way {
 	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) {
-		return way{before: s.exportFirst(), lead: "To install and start it", command: s.command("install")}
+		return way{before: exportFrom(s.PrivateHome), lead: "To install and start it", command: s.command("install")}
 	}
 	u := s.installedUnit()
 	this, another := u.runs(s.Binary, s.PrivateHome)
@@ -224,7 +229,7 @@ func (s *Supervisor) otherFolder(verb string) error {
 	}
 	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: %s. %s",
 		s.UnitPath(), u.folder, s.PrivateHome, s.commandFor(u.folder, verb),
-		way{before: s.exportFirst(), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})
+		way{before: exportFrom(s.PrivateHome), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})
 }
 
 // beforeChange goes before each command that puts this herdsman in the place of an older one.

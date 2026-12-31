@@ -229,7 +229,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		// The supervisor's unit is the account's only one; a daemon on an
 		// overridden state directory must never replace it.
 		if dir.Overridden {
-			return a.usage(cmd + " manages the account's supervised daemon; unset " + statedir.Env + " or run this one with `daemon run`")
+			return a.usage(cmd + " manages the account's supervised daemon; unset " + statedir.Env + " for that one. " + sup.byHand(ph, "", "To run the daemon of this folder in the foreground").String())
 		}
 	}
 	lockHome := dir.LockHome(sup.Home)
@@ -327,7 +327,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 				return a.fail(e)
 			}
 			if IsDown(err) && ctx.Err() != nil {
-				err = &DownError{Err: fmt.Errorf("it took longer than %s. It can be busy, so try again later. If that does not help, restart it", limit)}
+				err = &DownError{Err: fmt.Errorf("it took longer than %s. It can be busy, so try again later", limit)}
 			}
 			return a.fail(err)
 		}

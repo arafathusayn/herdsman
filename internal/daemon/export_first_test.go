@@ -1,10 +1,17 @@
 package daemon
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,6 +63,15 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 			a.dir.Overridden = true
 			return a.Explain(missing(c))
 		}},
+		"an install for a state folder": {nothing, "daemon run", func(c *ensureCase) string {
+			var errs bytes.Buffer
+			a := &AdminEnv{Getenv: func(name string) string { return map[string]string{"HERDSMAN_STATE_DIR": c.ph}[name] }, Stderr: &errs, Supervisor: c.s}
+			if code := RunDaemon(a, []string{"install"}); code != 2 {
+				c.t.Errorf("exit code %d", code)
+			}
+			said, _, _ := strings.Cut(errs.String(), "\n") // The help follows.
+			return said
+		}},
 		"a sign-in, another program": {another, "daemon install", func(c *ensureCase) string { return fmt.Sprint(c.ensure()) }},
 		"a sign-in, older data": {func(c *ensureCase) { another(c); oldAccount(c.t, c.ph) }, "daemon install", func(c *ensureCase) string {
 			return fmt.Sprint(c.s.checkAccount())
@@ -98,6 +114,39 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 					t.Errorf("the export is at %d and the command at %d: %s", export, command, said)
 				}
 			})
+		})
+	}
+}
+
+// A command that can start this herdsman is written in supervisor_advice.go, where the export
+// comes before it. The functions that are named here say what comes first themselves.
+func TestOnlyTheAdviceNamesAStart(t *testing.T) {
+	allowed := []string{`checkIdentity "restart"`, `staleUnit "install"`, `ownFile "install"`}
+	command := regexp.MustCompile(`(^|\.)(command|commandFor|daemonCommand)$`)
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") || file == "supervisor_advice.go" {
+			continue
+		}
+		tree, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := ""
+		ast.Inspect(tree, func(n ast.Node) bool {
+			if f, ok := n.(*ast.FuncDecl); ok {
+				in = f.Name.Name
+			}
+			if call, ok := n.(*ast.CallExpr); ok && command.MatchString(types.ExprString(call.Fun)) {
+				verb := types.ExprString(call.Args[len(call.Args)-1])
+				if !slices.Contains([]string{`"status"`, `"stop"`, `"uninstall"`}, verb) && !slices.Contains(allowed, in+" "+verb) {
+					t.Errorf("%s, %s: %s", file, in, types.ExprString(call))
+				}
+			}
+			return true
 		})
 	}
 }
