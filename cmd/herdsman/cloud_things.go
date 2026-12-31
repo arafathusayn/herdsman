@@ -144,7 +144,7 @@ func (d cloudDoor) begin(ctx context.Context, at client.Cloud, order orderName) 
 	me = got.GetLink()
 	switch {
 	case err != nil:
-		return nil, order, err
+		return nil, order, hintOlderDaemon(err) // This call ends at the daemon.
 	case me.GetState() != daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN:
 		return nil, order, errors.New(signInFirst)
 	case order.of != "" && order.of != me.GetOrdersOf():

@@ -10,10 +10,12 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/origin"
+	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/sdk/client"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
@@ -190,6 +192,10 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 		fmt.Fprintf(stderr, "herdsman cloud %s: unknown or missing options; see herdsman cloud %s --help\n", verb, verb)
 		return 2
 	}
+	if err := namedFiles(fs, "client-file"); err != nil {
+		fmt.Fprintf(stderr, "herdsman cloud %s: %v\n", verb, err)
+		return 2
+	}
 	fmt.Fprint(stderr, cloudLinkBeta)
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "herdsman cloud %s: %s\n", verb, daemonWords(err))
@@ -235,7 +241,7 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	case "whoami":
 		got, err := service.WhoAmI(ctx, &daemonv1beta1.WhoAmIRequest{})
 		if err != nil {
-			return fail(err)
+			return fail(hintDaemon(err, true))
 		}
 		if asJSON {
 			return encodeCloudLink(got.GetLink(), stdout)
@@ -245,7 +251,7 @@ func (c cloudLinkCLI) run(ctx context.Context, verb string, args []string, stdou
 	got, err := service.Logout(ctx, &daemonv1beta1.LogoutRequest{})
 	switch {
 	case err != nil:
-		return fail(err)
+		return fail(hintDaemon(err, false))
 	case got.GetStillKept():
 		return fail(fmt.Errorf("the sign-in at %s is not used any more, but it is not deleted from this computer yet; the daemon tries again: %s", got.GetAddress(), got.GetUnfinished()))
 	case got.GetAddress() == "":
@@ -271,12 +277,59 @@ func (c cloudLinkCLI) reach(ctx context.Context, stderr io.Writer) error {
 	return hintOlderDaemon(err)
 }
 
-// hintOlderDaemon says what to do about a daemon that does not have a call.
-func hintOlderDaemon(err error) error {
-	if failure, ok := errors.AsType[*rpc.Error](err); ok && failure.Code == rpc.Unimplemented {
-		return errors.New("the daemon that runs is older than this command and cannot do this. It was left alone, because it can have work under way. Restart it with herdsman daemon restart, or with herdsman daemon install when its service is of an older herdsman")
+// daemonPlace says which daemon the environment names. The one of HERDSMAN_STATE_DIR is ownRun:
+// the service commands refuse it. Only that of the usual folder is started by a sign-in, see
+// daemon.AdminEnv.EnsureRunning.
+func daemonPlace() (ownRun, usual bool) {
+	if os.Getenv(statedir.Env) != "" {
+		return true, false
 	}
-	return err
+	dir, err := statedir.Resolve("", os.Getenv)
+	if err != nil {
+		return false, false
+	}
+	home, err := statedir.Resolve("", func(string) string { return "" })
+	return false, err == nil && filepath.Clean(dir.Root) == home.Root
+}
+
+// runItYourself is the way to a daemon that no service runs.
+const runItYourself = "in another terminal, with the same environment: herdsman daemon run"
+
+// hintOlderDaemon says what to do about a daemon that does not take a call. Its age is the
+// likely cause and not a proven one.
+func hintOlderDaemon(err error) error {
+	failure, ok := errors.AsType[*rpc.Error](err)
+	if !ok || failure.Code != rpc.Unimplemented {
+		return err
+	}
+	restart := "restart it with herdsman daemon restart, or with herdsman daemon install when its service is of an older herdsman"
+	if ownRun, _ := daemonPlace(); ownRun {
+		restart = "stop it where it runs, and start it again " + runItYourself
+	}
+	return errors.New("the daemon does not support this request. It may be older than this command. It was left alone, because it can have work under way. If it is older, " + restart)
+}
+
+// hintDaemon is for a command that starts no daemon. It cannot tell a stopped one from one
+// that is not installed, so it names the way out of both. With signIn it also names the
+// sign-in, for somebody who wants one.
+func hintDaemon(err error, signIn bool) error {
+	down, missing := errors.AsType[*rpc.NotRunningError](err)
+	if !missing {
+		return hintOlderDaemon(err)
+	}
+	ownRun, usual := daemonPlace()
+	text := down.Error() + ". If it is not installed: herdsman daemon install"
+	if ownRun {
+		text = "the daemon is not running (socket " + down.Socket + "). Start it " + runItYourself
+	}
+	switch {
+	case !signIn:
+	case usual:
+		text += ". If you want to sign in: herdsman cloud login --url <url>, which starts it, or installs it first"
+	default:
+		text += ". If you want to sign in, do that first, and then: herdsman cloud login --url <url>"
+	}
+	return errors.New(text)
 }
 
 func (c cloudLinkCLI) login(ctx context.Context, service daemonv1beta1.CloudLinkService, begin *daemonv1beta1.BeginLoginRequest, stdout io.Writer) (link *daemonv1beta1.CloudLink, err error) {

@@ -690,7 +690,8 @@ take reports and orders, and nothing joins them again.
       disk needs room for twice the backup and 128 MiB more. If the program is
       killed, a folder .herdsman-cloud-restore-* stays beside it, with the data
       without encryption. The next restore there names such a folder and
-      removes nothing: do that when no restore uses it
+      removes nothing. Delete it only when it is from your own restore, and
+      no restore uses it any more
   --admin <email>
       who can sign in while it is closed. It has to be somebody who was an
       admin of the whole Cloud when the backup was made, and still may be one

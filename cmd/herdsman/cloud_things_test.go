@@ -9,6 +9,8 @@ import (
 
 	"github.com/arafathusayn/herdsman/sdk/client"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
+	daemonv1beta1 "github.com/arafathusayn/herdsman/sdk/daemon/v1beta1"
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // interrupted lets something happen before the orders of a command go out.
@@ -81,5 +83,28 @@ func TestACloudCommandKeepsToOneSignIn(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// olderLink stands for a daemon that has no sign-in at a Cloud.
+type olderLink struct {
+	daemonv1beta1.CloudLinkService // nil: only WhoAmI is called
+}
+
+func (olderLink) WhoAmI(context.Context, *daemonv1beta1.WhoAmIRequest) (*daemonv1beta1.WhoAmIResponse, error) {
+	return nil, rpc.Errorf(rpc.Unimplemented, "no such procedure: x")
+}
+
+// Every order begins with a question to the daemon alone, so what is missing there is not
+// missing at the Cloud.
+func TestAnOrderSaysThatTheDaemonIsOlder(t *testing.T) {
+	inUsualFolder(t)
+	door := cloudDoor{dial: func() (client.Cloud, func(), error) {
+		return client.Cloud{Link: olderLink{}}, func() {}, nil
+	}}
+	var out, errs bytes.Buffer
+	code := cloudThings["projects"].run(t.Context(), door, []string{"create", "New"}, &out, &errs)
+	if code != 1 || !strings.Contains(errs.String(), "herdsman daemon restart") || strings.Contains(errs.String(), "no such procedure") {
+		t.Errorf("%d, %s%s", code, &out, &errs)
 	}
 }
