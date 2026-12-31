@@ -553,6 +553,24 @@ func TestAnAgentWaitsForTheShellOfItsPane(t *testing.T) {
 		s.ends(s.resume(), ops.OpDone)
 		s.wantLabels(1, routeLabels...)
 	})
+	t.Run("the route file goes away between two tries", func(t *testing.T) {
+		s := newStoppedRoute(t, alone)
+		file := filepath.Join(s.p.Folder, "00-route.md")
+		asked := s.busyShell(s.p.OrchestratorName, 1, busy, func(int) {
+			if err := os.Rename(file, file+".moved"); err != nil {
+				t.Error(err)
+			}
+		})
+		if op := s.resume(); op.State != ops.OpFailed || !strings.Contains(op.Reason, file) {
+			t.Errorf("%s: %s", op.State, op.Reason)
+		}
+		if panes, _ := asked(); len(panes) != 1 {
+			t.Errorf("%d starts, though the route file was gone", len(panes))
+		}
+		if running, err := route.RunningAgents(t.Context(), s.start); err != nil || len(running) != 0 {
+			t.Errorf("%q run: %v", running, err)
+		}
+	})
 	t.Run("the context ends", func(t *testing.T) {
 		s := newStoppedRoute(t)
 		ctx, leave := context.WithCancel(t.Context())

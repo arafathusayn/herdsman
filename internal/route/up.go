@@ -1247,11 +1247,6 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 // agent already there is adopted, otherwise its pane is readied and the agent
 // started. The execution is then recorded.
 func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
-	if d.Control != nil {
-		if err := inPlace(d); err != nil {
-			return err
-		}
-	}
 	rt := deps.provider(c)
 	got, err := startWhenReady(ctx, deps, rt, d, runtime.Intent{
 		ID: launchIntent(d), Name: d.Name, Kind: d.Kind, Role: d.Label, Cwd: d.paneFolder(), Timeout: deps.AgentTimeout,
@@ -1276,10 +1271,16 @@ func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) err
 // startWhenReady starts an agent, and tries again for a while when Herdr says that the shell of
 // its pane is not ready, as that of a new pane is for some milliseconds. With this answer Herdr
 // has started nothing. No other answer says that so surely, so none of them is tried again.
-// Every try looks for the pane anew: Herdr can have been restarted in between.
+// Every try makes all checks anew: Herdr can have been restarted in between, or a file of the
+// route can be gone.
 func startWhenReady(ctx context.Context, deps Deps, rt runtime.Provider, d stepData, in runtime.Intent) (runtime.Ensured, error) {
 	began := time.Now()
 	for {
+		if d.Control != nil {
+			if err := inPlace(d); err != nil {
+				return runtime.Ensured{}, err
+			}
+		}
 		got, err := rt.EnsureExecution(ctx, in)
 		var he *herdr.Error
 		if !errors.As(err, &he) || he.Code != "agent_pane_busy" {
@@ -1288,20 +1289,25 @@ func startWhenReady(ctx context.Context, deps Deps, rt runtime.Provider, d stepD
 		select {
 		case <-ctx.Done():
 			return got, fmt.Errorf("%w; %w", err, ctx.Err())
-		case <-time.After(deps.PollEvery):
+		case <-time.After(min(deps.PollEvery, deps.AgentTimeout-time.Since(began))):
 		}
 		if in.Timeout = deps.AgentTimeout - time.Since(began); in.Timeout < time.Millisecond || time.Since(began) >= deps.ShellWait {
-			return got, fmt.Errorf("%w. When the pane of the %s shows a prompt, %s", err, d.Label, againAfterBusy(ctx, rt, d))
+			look, cancel := context.WithTimeout(ctx, in.Timeout)
+			defer cancel()
+			return got, fmt.Errorf("%w. When the pane of the %s shows a prompt, %s", err, d.Label, againAfterBusy(look, rt, d))
 		}
 	}
 }
 
 // againAfterBusy is the way on after a shell that stayed busy. A resume is refused while another
-// agent of the route runs, so a stop has to end that one first.
+// agent of the route runs, so a stop has to end that one first. No answer counts as running.
 func againAfterBusy(ctx context.Context, rt runtime.Provider, d stepData) string {
 	if d.Control != nil {
 		for _, name := range d.Control.Agents {
-			if other, err := rt.Inspect(ctx, runtime.Target{Name: name}); name != d.Name && (err != nil || other.Exists) {
+			if name == d.Name {
+				continue
+			}
+			if other, err := rt.Inspect(ctx, runtime.Target{Name: name}); err != nil || other.Exists {
 				return "run: herdsman stop " + d.Route + ", then resume again"
 			}
 		}
