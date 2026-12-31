@@ -117,9 +117,26 @@ func (w *World) AddPane(label, tty string) string {
 // Destroy removes a pane and its agent, as closing it in herdr would.
 func (w *World) Destroy(pane string) {
 	w.mu.Lock()
-	delete(w.panes, pane)
+	w.drop(pane)
 	w.mu.Unlock()
 	w.f.SetAgent(pane, nil)
+}
+
+// drop ends a pane, and with the last one its workspace, as Herdr does. The caller holds mu.
+func (w *World) drop(pane string) {
+	gone := w.panes[pane]
+	if gone == nil {
+		return
+	}
+	delete(w.panes, pane)
+	for _, p := range w.panes {
+		if p.workspace == gone.workspace {
+			return
+		}
+	}
+	within := func(m map[string]any) bool { return m["workspace_id"] == gone.workspace }
+	w.workspaces = slices.DeleteFunc(w.workspaces, within)
+	w.tabs = slices.DeleteFunc(w.tabs, within)
 }
 
 // SetProcess sets what pane.process_info answers for a pane.
