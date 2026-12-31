@@ -219,8 +219,8 @@ func stuckDaemon(t *testing.T) *watchedProc {
 	return p
 }
 
-// A second signal ends the process at once with its own code, wherever the
-// watchdog's end stands.
+// A second signal ends the process at once, wherever the watchdog's end
+// stands. For a command with locks only an interrupt does.
 func TestSecondSignalEndsAtOnce(t *testing.T) {
 	const want = 128 + int(syscall.SIGTERM)
 	// prompting is a checkpointer that does not end when it is asked.
@@ -242,9 +242,19 @@ func TestSecondSignalEndsAtOnce(t *testing.T) {
 		p, marks := prompting(t)
 		p.signal(syscall.SIGTERM)
 		p.untilFile(filepath.Join(marks, "cancelled"))
-		p.stays(200 * time.Millisecond)
 		p.signal(syscall.SIGTERM)
-		p.ends(want, 3*time.Second)
+		p.signal(syscall.SIGHUP)
+		p.stays(200 * time.Millisecond)
+		p.signal(syscall.SIGINT)
+		p.ends(want, signalFreeLimit/2)
+	})
+	t.Run("a prompt that goes on", func(t *testing.T) {
+		p, marks := prompting(t)
+		p.signal(syscall.SIGTERM)
+		p.untilFile(filepath.Join(marks, "cancelled"))
+		p.signal(syscall.SIGTERM)
+		p.stays(signalFreeLimit / 2)
+		p.ends(want, signalFreeLimit)
 	})
 	t.Run("across the decision", func(t *testing.T) {
 		gate := newStopGate(t)
@@ -254,7 +264,7 @@ func TestSecondSignalEndsAtOnce(t *testing.T) {
 		p.breach()
 		p.untilFile(gate.started())
 		p.stays(200 * time.Millisecond)
-		p.signal(syscall.SIGTERM)
+		p.signal(syscall.SIGINT)
 		p.ends(want, 3*time.Second)
 	})
 	t.Run("both during the end", func(t *testing.T) {
@@ -264,7 +274,7 @@ func TestSecondSignalEndsAtOnce(t *testing.T) {
 		p.untilFile(gate.started())
 		p.signal(syscall.SIGTERM)
 		p.stays(200 * time.Millisecond)
-		p.signal(syscall.SIGTERM)
+		p.signal(syscall.SIGINT)
 		p.ends(want, 3*time.Second)
 	})
 	// These leave signals to the system until the decision.
@@ -278,7 +288,11 @@ func TestSecondSignalEndsAtOnce(t *testing.T) {
 			p.untilFile(gate.started())
 			p.signal(syscall.SIGTERM)
 			p.stays(200 * time.Millisecond)
-			p.signal(syscall.SIGTERM)
+			if tc.locks {
+				p.signal(syscall.SIGINT)
+			} else {
+				p.signal(syscall.SIGTERM)
+			}
 			p.ends(want, 3*time.Second)
 		})
 	}

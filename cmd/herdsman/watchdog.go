@@ -44,6 +44,9 @@ type watched struct {
 	limit time.Duration
 	// signals are those that the command handles itself.
 	signals []os.Signal
+	// locks says that the command holds locks of an inbox, which outlive a
+	// process that ends before it has freed them.
+	locks bool
 	// stop asks the command to end.
 	stop func()
 	// second runs before a second signal ends the process.
@@ -96,7 +99,7 @@ func startWatchdog(w watched) (*watchRun, int) {
 	}
 	run := &watchRun{}
 	if mode == watchdog.ModeExit {
-		run.signals = newSignalGate(w.signals, w.second)
+		run.signals = newSignalGate(w.signals, w.locks, w.second)
 	}
 	run.Handle = watchdog.Start(watchdog.Options{
 		Mode: mode, Command: w.command, Dir: watchdog.ResolveDir(os.Getenv, w.privateHome), Stderr: w.stderr,
@@ -122,20 +125,52 @@ func startWatchdog(w watched) (*watchRun, int) {
 	return run, 0
 }
 
+// signalFreeLimit is how long a command may free its locks after a signal.
+const signalFreeLimit = 3 * time.Second
+
+func signalCode(s os.Signal) int { return 128 + int(s.(syscall.Signal)) }
+
+// untilFreed watches over a command that frees its locks after the signal
+// first. A terminal that closes sends more than one signal, so another hangup
+// or TERM changes nothing; it would leave a lock behind. An interrupt, or the
+// end of the time, ends the process at once with the code of the first signal.
+// It returns when done or more is closed.
+func untilFreed(first os.Signal, more <-chan os.Signal, done <-chan struct{}, exit func(code int)) {
+	limit := time.After(signalFreeLimit)
+	for {
+		select {
+		case s, ok := <-more:
+			if !ok {
+				return
+			}
+			if s != os.Interrupt {
+				continue
+			}
+		case <-limit:
+		case <-done:
+			return
+		}
+		exit(signalCode(first))
+		return
+	}
+}
+
 // signalGate lets a second signal end the process at once, also while the
-// watchdog ends the command. The first one is left to the command, and one
-// that comes after the watchdog's decision changes nothing.
+// watchdog ends the command; for a command with locks, untilFreed says which.
+// The first one is left to the command, and one that comes after the
+// watchdog's decision changes nothing.
 type signalGate struct {
 	got    chan os.Signal
 	done   chan struct{}
 	end    sync.Once
+	locks  bool
 	second func()
 }
 
 // newSignalGate counts the signals that the command handles itself. Any other
 // one ends the process as before.
-func newSignalGate(own []os.Signal, second func()) *signalGate {
-	g := &signalGate{got: make(chan os.Signal, 8), done: make(chan struct{}), second: second}
+func newSignalGate(own []os.Signal, locks bool, second func()) *signalGate {
+	g := &signalGate{got: make(chan os.Signal, 8), done: make(chan struct{}), locks: locks, second: second}
 	if len(own) > 0 {
 		sys.Notify(g.got, own...)
 	}
@@ -147,13 +182,17 @@ func (g *signalGate) count() {
 	for n := 1; ; n++ {
 		select {
 		case s := <-g.got:
+			if n < 2 && g.locks {
+				untilFreed(s, g.got, g.done, watchdogKill)
+				return
+			}
 			if n < 2 {
 				continue
 			}
 			if g.second != nil {
 				g.second()
 			}
-			watchdogKill(128 + int(s.(syscall.Signal)))
+			watchdogKill(signalCode(s))
 			return
 		case <-g.done:
 			return

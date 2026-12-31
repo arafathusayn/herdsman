@@ -22,6 +22,7 @@ import (
 const (
 	wdTestInterval  = "HERDSMAN_TEST_WATCHDOG_MS"          // the time between samples; turns the rest on
 	wdTestGate      = "HERDSMAN_TEST_WATCHDOG_GATE"        // a file: once it is there, the process takes too much
+	wdTestFreeGate  = "HERDSMAN_TEST_FREE_GATE"            // holds up a message command before it frees its locks
 	wdTestStopGate  = "HERDSMAN_TEST_WATCHDOG_STOP_GATE"   // holds up the stop until <file>.release is there
 	wdTestNoFlags   = "HERDSMAN_TEST_WATCHDOG_STUCK_FLAGS" // a flag folder that never answers
 	wdTestPromptDir = "HERDSMAN_TEST_CHECKPOINTER_PROMPT_DIR"
@@ -74,6 +75,12 @@ func configureWatchdogTestHooks() {
 			}()
 			waitForFile(filepath.Join(dir, "release"))
 			return ctx.Err()
+		}
+	}
+	if gate := os.Getenv(wdTestFreeGate); gate != "" {
+		messageTestFree = func() {
+			_ = os.WriteFile(gate+".started", nil, 0o600)
+			waitForFile(gate + ".release")
 		}
 	}
 	ms, err := strconv.Atoi(os.Getenv(wdTestInterval))
