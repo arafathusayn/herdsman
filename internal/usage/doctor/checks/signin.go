@@ -42,7 +42,7 @@ func signIn(o *daemonv1.UsageOrgStatus, account string) doctor.Finding {
 	case o.GetSignIn() == "signed_out":
 		return failed(again, "nobody is signed in")
 	case o.GetOtherSettings():
-		return costly(failed(again, "the sign-in is for another provider, client or domain than the settings have; sign in with an account of %s", account), o)
+		return costly(failed(again, "the sign-in does not match the provider, client or required claims, such as the domain, in the settings; sign in with an account of %s", account), o)
 	case o.GetSignIn() != "signed_in":
 		return costly(failed(again, "the sign-in has ended"), o)
 	case o.GetUnchecked():

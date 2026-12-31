@@ -60,7 +60,7 @@ func taken(s Settings, a address, d *daemonv1.UsageServiceStatusResponse) doctor
 	case o.GetSignIn() == "signed_out":
 		return failed(logIn(a.org), "it answers, but nobody is signed in, so it gets no reports")
 	case o.GetOtherSettings():
-		return costly(failed(logIn(a.org), "it answers, but the sign-in is for another provider, client or domain than the settings have, so it gets no reports"), o)
+		return costly(failed(logIn(a.org), "it answers, but the sign-in does not match the provider, client or required claims, such as the domain, in the settings, so it gets no reports"), o)
 	case o.GetSignIn() == "ended":
 		return costly(failed(logIn(a.org), "it answers, but the sign-in has ended, so it gets no reports"), o)
 	case o.GetUnchecked():
