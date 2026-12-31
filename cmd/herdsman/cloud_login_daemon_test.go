@@ -168,7 +168,7 @@ func TestTheCloudCommandsSayHowToGetADaemon(t *testing.T) {
 		socket := filepath.Join(k.folder, "run", "daemon.sock")
 		for verb, end := range map[string]string{"whoami": k.whoami, "logout": "\n"} {
 			_, said := (&loginDesk{asked: &rpc.NotRunningError{Socket: socket, Err: os.ErrNotExist}}).run(t.Context(), verb)
-			if !strings.Contains(said, "the daemon is not running (socket "+socket+"). ") || !strings.HasSuffix(said, k.says+end) || strings.Count(said, " daemon ") != 2 {
+			if !strings.Contains(said, "the daemon is not running (socket "+socket+"). ") || !strings.HasSuffix(said, k.says+end) || strings.Contains(said, "daemon start") {
 				t.Errorf("%s, %s:\n%s", name, verb, said)
 			}
 		}
