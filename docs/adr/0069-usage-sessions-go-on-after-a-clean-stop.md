@@ -18,7 +18,7 @@ A count must never be too high, and a person who signed out or switched somethin
 
 **A session goes on only for the same sign-in and the same process.** Its organisation has to have the sign-in that the file names, and the keychain has to agree. The record of the agent has to name a process that still runs, and the port has to be the same. Until the sign-ins of all its organisations are checked, its messages get 503, and the tools send them again. After 30 seconds, or when a check fails, the others go on without the one that is late. A session whose process ended is over for all of them at once, before any of them takes it up. Each notes at its own check that something is missing. That it is over is in the file too, so it stays over when an organisation still waits at the next stop and the tool could be counted again after that.
 
-**What is lost is said.** After a crash, a kill, a stop that took too long, or a file that cannot be used, the sessions are not counted any more. `herdsman usage status` then says since when counts may be missing. That is the last contact with the daemon that did not end properly. The note stays.
+**What is lost is said.** After a crash, a kill, a stop that took too long, or a file that cannot be used, the sessions are not counted any more. `herdsman usage status` then says since when counts may be missing. That is the last contact with the daemon that did not end properly. A `daemon.json` that is there and cannot be read is a loss too, and the write that replaces it has the note. The note stays.
 
 ## What lost
 

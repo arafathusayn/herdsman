@@ -32,11 +32,23 @@ func (d *Daemon) usageDB() store.Conn {
 	return d.acctDB
 }
 
-// readInfo reads daemon.json as the last daemon left it. Nothing is in it when it cannot be
-// read.
+// readInfo reads daemon.json as the last daemon left it. When it is there and cannot be read,
+// nobody knows whether that daemon counted. Then counts can be missing, and the first write of
+// this daemon says so in place of the file.
 func (d *Daemon) readInfo() (info DaemonInfo) {
-	if b, err := readSmall(filepath.Join(d.daemonDir(), "daemon.json"), 4096); err == nil {
-		_ = json.Unmarshal(b, &info)
+	b, err := readSmall(filepath.Join(d.daemonDir(), "daemon.json"), 4096)
+	if errors.Is(err, os.ErrNotExist) {
+		return info
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &info)
+	}
+	if err == nil && info.Version == "" { // Every daemon wrote one.
+		err = errors.New("it has no version")
+	}
+	if err != nil {
+		info = DaemonInfo{UsageLostSince: d.lastContact().Unix()}
+		d.logf("usage: counts may be missing since the last contact with the daemon before, because daemon.json cannot be read: %v", err)
 	}
 	return info
 }
@@ -59,7 +71,7 @@ func (d *Daemon) writeInfo(change func(*DaemonInfo)) error {
 // lastContact is when a daemon last said that it runs.
 func (d *Daemon) lastContact() time.Time {
 	st, err := os.Lstat(filepath.Join(d.daemonDir(), "heartbeat"))
-	if err != nil {
+	if err != nil || st.ModTime().Unix() <= 0 { // 0 is no note.
 		return d.now()
 	}
 	return st.ModTime()
@@ -106,8 +118,9 @@ func (d *Daemon) takeUsage() {
 	}
 	d.crash("usage.read")
 	db := d.usageDB()
-	whole := keepPeople(db, left.Orgs) && why == nil
-	if u.unused = len(left.Orgs) == 0; u.unused {
+	people := keepPeople(db, left.Orgs)
+	whole := len(people) == len(left.Orgs) && why == nil
+	if u.unused = len(people) == 0; u.unused {
 		// Until this run counts something, the next one finds that nothing is left of it.
 		if err := localfile.Write(localfile.Path(dir, run), d.cfg.Version, localfile.Snapshot{Run: run}, func() bool { return true }); err != nil {
 			d.logf("usage: the next start can say that counts are missing although none are: %v", err)
@@ -119,7 +132,10 @@ func (d *Daemon) takeUsage() {
 	}
 	written := d.writeInfo(func(i *DaemonInfo) { i.UsageRun, i.UsageLostSince = run, since })
 	d.crash("usage.void")
-	gone := localfile.Remove(dir, before.UsageRun, run)
+	var gone error
+	if written == nil || before.UsageRun != "" { // Else only the files say that counts are missing.
+		gone = localfile.Remove(dir, before.UsageRun, run)
+	}
 	d.crash("usage.removed")
 	if u.run = run; written != nil {
 		d.logf("usage: the sessions of this daemon will probably not go on after it, because it cannot write its name: %v", written)
@@ -138,37 +154,32 @@ func (d *Daemon) takeUsage() {
 	if !whole {
 		d.logf("usage: counts may be missing since the last contact with the daemon before, %s: %v", time.Unix(since, 0).UTC().Format(time.RFC3339), why)
 	}
-	if len(left.Orgs) > 0 {
-		d.putUsage(db, left)
+	if len(people) > 0 {
+		d.putUsage(db, left, people)
 	}
 }
 
-// keepPeople deletes the organisations whose sign-in is another one by now, and says whether
-// all of them stay.
-func keepPeople(db store.Conn, orgs map[string]localfile.Org) (all bool) {
-	before := len(orgs)
-	maps.DeleteFunc(orgs, func(name string, org localfile.Org) bool {
-		held, found, err := store.ReadUsagePerson(db, name)
-		return err != nil || !found || held.SignIn != org.SignIn
-	})
-	return len(orgs) == before
+// keepPeople returns whose the organisations are that still have the same sign-in.
+func keepPeople(db store.Conn, orgs map[string]localfile.Org) map[string]usage.Person {
+	people := map[string]usage.Person{}
+	for name, org := range orgs {
+		if held, found, err := store.ReadUsagePerson(db, name); err == nil && found && held.SignIn == org.SignIn {
+			people[name] = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
+		}
+	}
+	return people
 }
 
-// putUsage makes the trackers for what the last daemon left. They follow the settings and hand
+// putUsage makes the trackers for what the last daemon left to these people. They follow the settings and hand
 // out nothing until the sign-in is compared with the keychain. The caller holds u.mu.
-func (d *Daemon) putUsage(db store.Conn, left localfile.Snapshot) {
+func (d *Daemon) putUsage(db store.Conn, left localfile.Snapshot, people map[string]usage.Person) {
 	u := &d.usage
-	u.orgs, u.held, u.sessions = map[string]usage.Person{}, map[string]bool{}, map[string]counted{}
-	for name, org := range left.Orgs {
-		held, _, err := store.ReadUsagePerson(db, name)
-		if err != nil {
-			continue
-		}
-		t := d.newTracker(db, name, usage.Left(org.Part), usage.Rules{})
+	u.orgs, u.held, u.sessions = people, map[string]bool{}, map[string]counted{}
+	for name := range people {
+		t := d.newTracker(db, name, usage.Left(left.Orgs[name].Part), usage.Rules{})
 		t.Hold()
 		u.group.Put(name, t)
 		u.held[name] = true
-		u.orgs[name] = usage.Person{Issuer: held.Issuer, Subject: held.Subject}
 	}
 	links := map[usage.SessionKey]usage.Link{}
 	for _, l := range left.Links {

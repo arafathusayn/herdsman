@@ -64,10 +64,10 @@ var snapshots = regexp.MustCompile(`^usage-[0-9a-f-]{36}\.db(-wal|-shm|-journal)
 // takes the place of nobody.
 func Path(dir, run string) string { return filepath.Join(dir, "usage-"+run+".db") }
 
-// Any says whether the snapshot of any run is there.
+// Any says whether the snapshot of any run is there, or can be.
 func Any(dir string) bool {
-	all, _ := os.ReadDir(dir)
-	return slices.ContainsFunc(all, func(one os.DirEntry) bool { return snapshots.MatchString(one.Name()) })
+	all, err := readDir(dir)
+	return err != nil || slices.ContainsFunc(all, func(one os.DirEntry) bool { return snapshots.MatchString(one.Name()) })
 }
 
 // tables are all of them with their columns, each in the order of the first two.

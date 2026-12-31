@@ -242,6 +242,15 @@ func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 	}
 }
 
+// Nobody may take a folder that cannot be looked at for one with nothing in it.
+func TestAFolderThatCannotBeListedCanHaveASnapshot(t *testing.T) {
+	defer func(before func(string) ([]os.DirEntry, error)) { readDir = before }(readDir)
+	readDir = func(string) ([]os.DirEntry, error) { return nil, errors.New("the disk does not answer") }
+	if !Any(t.TempDir()) {
+		t.Error("it says that there is none")
+	}
+}
+
 // The run before can still be at its Write. Its file is not in the list then, and goes all the same.
 func TestASnapshotThatComesDuringTheRemoval(t *testing.T) {
 	path := place(t)

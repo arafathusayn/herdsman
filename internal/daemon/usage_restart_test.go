@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,21 +526,7 @@ func TestNothingCountsWithoutAnyName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mode := func(m os.FileMode) {
-		if err := os.Chmod(l.d.daemonDir(), m); err != nil {
-			t.Error(err)
-		}
-	}
-	l.inner.cfg.Crash = func(point string) {
-		switch point {
-		case "usage.read":
-			mode(0o500)
-		case "usage.void":
-			mode(0o700)
-		}
-	}
-	l.start()
-	l.inner.cfg.Crash = nil
+	l.startNameless()
 	res, err := usageRPC{l.d}.Status(t.Context(), &daemonv1.UsageServiceStatusRequest{})
 	if err != nil || l.open() || !strings.Contains(res.GetProblem(), "lost without a note") {
 		t.Errorf("open %v, %q, %v", l.open(), res.GetProblem(), err)
@@ -568,6 +555,159 @@ func TestNothingCountsWithoutAnyName(t *testing.T) {
 	}
 	if n, _ := l.tokens("acme"); n != 5 {
 		t.Errorf("%v tokens", n)
+	}
+}
+
+// startNameless starts a daemon that cannot write its name.
+func (l *lasting) startNameless() {
+	l.t.Helper()
+	mode := func(m os.FileMode) {
+		if err := os.Chmod(l.d.daemonDir(), m); err != nil {
+			l.t.Error(err)
+		}
+	}
+	l.inner.cfg.Crash = func(point string) {
+		switch point {
+		case "usage.read":
+			mode(0o500)
+		case "usage.void":
+			mode(0o700)
+		}
+	}
+	l.start()
+	l.inner.cfg.Crash = nil
+}
+
+// An older version took the name out of daemon.json. Then only the snapshot says that something
+// is lost, and it stays until that is written down.
+func TestALossWithoutANameIsNotForgotten(t *testing.T) {
+	l := newLasting(t)
+	l.uses(5)
+	l.inner.stop()
+	l.d.info = l.d.readInfo()
+	if err := l.d.writeInfo(func(i *DaemonInfo) { i.UsageRun = "" }); err != nil {
+		t.Fatal(err)
+	}
+	if l.startNameless(); l.open() {
+		t.Error("it counts")
+	}
+	if l.restart(); l.known() || l.lostSince() == 0 {
+		t.Errorf("known %v, lost since %d", l.known(), l.lostSince())
+	}
+}
+
+// After a kill only daemon.json says that something was counted. What it cannot say any more is
+// a loss, from the first write on that takes its place.
+func TestADaemonJSONThatCannotBeRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		body string // empty for no file
+		mode os.FileMode
+		note bool
+	}{
+		"nobody may read it": {`{"version":"1.0.0","usage_run":"a run"}`, 0, true},
+		"cut off":            {`{"version":"1.0.0","usage_ru`, 0o600, true},
+		"other types":        {`{"version":"1.0.0","usage_run":1}`, 0o600, true},
+		"nothing in it":      {`{}`, 0o600, true},
+		"too large":          {`{"version":"1.0.0"}` + strings.Repeat(" ", 5000), 0o600, true},
+		"of an older one":    {`{"version":"0.8.0","protocol":1,"pid":1,"start":1}`, 0o600, false},
+		"no file":            {"", 0o600, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLasting(t)
+			l.uses(5)
+			killed := l.disk()
+			l.inner.stop()
+			info := filepath.Join(killed, "daemon", "daemon.json")
+			err := os.Remove(info)
+			if c.body != "" {
+				err = errors.Join(err, os.WriteFile(info, []byte(c.body), c.mode), os.Chmod(info, c.mode))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := ""
+			l.inner.cfg.Crash = func(point string) {
+				if point == "usage.taking" {
+					again = l.disk() // It is killed once more, just after the first write.
+				}
+			}
+			l.inner.cfg.PrivateHome, l.inner.ph, l.d.cfg.PrivateHome = killed, killed, killed
+			l.start()
+			l.inner.cfg.Crash = nil
+			if (l.lostSince() != 0) != c.note || l.known() {
+				t.Errorf("lost since %d, known %v", l.lostSince(), l.known())
+			}
+			l.inner.stop()
+			l.inner.cfg.PrivateHome, l.inner.ph = again, again
+			if l.start(); (l.lostSince() != 0) != c.note {
+				t.Errorf("after another kill: lost since %d", l.lostSince())
+			}
+		})
+	}
+}
+
+// A copy or a backup can give the heartbeat a time that would be no note.
+func TestAHeartbeatWithoutATimeIsStillALoss(t *testing.T) {
+	l := newLasting(t)
+	l.uses(5)
+	l.inner.stop()
+	if err := errors.Join(os.Remove(l.file()), os.Chtimes(filepath.Join(l.d.daemonDir(), "heartbeat"), time.Unix(0, 0), time.Unix(0, 0))); err != nil {
+		t.Fatal(err)
+	}
+	if l.start(); l.lostSince() == 0 {
+		t.Error("nobody says so")
+	}
+}
+
+// failingLookup is a database in which one look at who is signed in fails.
+type failingLookup struct {
+	store.Conn
+	left atomic.Int32 // until that one
+}
+
+func (c *failingLookup) Query(query string, args []any, fn func(store.Row) error) error {
+	if strings.Contains(query, "FROM usage_person WHERE org = ? AND signed_out = 0") && c.left.Add(-1) == 0 {
+		return errors.New("the disk does not answer")
+	}
+	return c.Conn.Query(query, args, fn)
+}
+
+// One look at a sign-in decides both what goes on and whether something is lost.
+func TestALookAtTheSignInThatFails(t *testing.T) {
+	for name, c := range map[string]struct {
+		which int32
+		lost  bool
+	}{"the first": {1, true}, "the second": {2, false}} {
+		t.Run(name, func(t *testing.T) {
+			l := newLasting(t)
+			l.uses(5)
+			allow := l.refuse()
+			l.uses(2) // It waits in the memory.
+			l.inner.stop()
+			l.inner.cfg.Crash = func(point string) {
+				if point == "usage.read" {
+					d := l.inner.d
+					d.mu.Lock()
+					defer d.mu.Unlock()
+					failing := &failingLookup{Conn: d.acctDB}
+					failing.left.Store(c.which)
+					d.acctDB = failing
+				}
+			}
+			l.start()
+			l.inner.cfg.Crash = nil
+			allow()
+			l.d.checkUsage()
+			l.d.retryUsage()
+			want := 10.0
+			if c.lost {
+				want = 5
+			}
+			l.uses(3)
+			if n, _ := l.tokens("acme"); n != want || l.known() == c.lost || (l.lostSince() != 0) != c.lost {
+				t.Errorf("%v tokens and not %v, known %v, lost since %d", n, want, l.known(), l.lostSince())
+			}
+		})
 	}
 }
 
