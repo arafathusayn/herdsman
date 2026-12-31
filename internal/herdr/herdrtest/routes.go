@@ -32,6 +32,7 @@ type World struct {
 	onInput    func(pane, text string) bool
 	lost       bool
 	server     int
+	onSnapshot func()
 }
 
 type worldPane struct {
@@ -72,6 +73,13 @@ func (w *World) OnInput(fn func(pane, text string) bool) {
 	w.onInput = fn
 }
 
+// OnSnapshot sets what happens while the server answers the next session.snapshot.
+func (w *World) OnSnapshot(hook func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onSnapshot = hook
+}
+
 // LoseReply lets the next workspace.create do its work and answer with an error.
 func (w *World) LoseReply() {
 	w.mu.Lock()
@@ -85,6 +93,18 @@ func (w *World) NewServer() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.server++
+}
+
+// Restart ends the server and starts it again, as Herdr 0.9.5 does it: every pane is back with
+// its id, its label and its workspace, and an agent whose session is known is started again.
+// Each pane has a new terminal, and its shell has no environment of its own.
+func (w *World) Restart() {
+	w.NewServer()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, p := range w.panes {
+		p.env = nil
+	}
 }
 
 // terminal is the terminal of a pane; the caller holds w.mu.
@@ -351,6 +371,11 @@ func (w *World) snapshot(map[string]any) (any, string) {
 		return nil, c
 	}
 	w.mu.Lock()
+	hook := w.onSnapshot
+	w.onSnapshot = nil
+	if hook != nil {
+		hook()
+	}
 	panes := make([]map[string]any, 0, len(w.order))
 	for _, id := range w.order {
 		if p := w.panes[id]; p != nil {
