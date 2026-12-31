@@ -399,25 +399,38 @@ func (s *Supervisor) statusHere() string {
 // Stop can work.
 func (s *Supervisor) besideAccount(l AccountLock) error {
 	refused := &ErrRunning{Holder: l}
-	who := fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s); the service is unchanged. ", l.PID, l.Version, l.Socket)
 	switch {
 	case s.checkIdentity(l) == nil: // Stop can signal it.
 	case s.cannotAsk(l) == nil: // Stop asks it, and it can say no.
-		refused.words = who + "To end it, try herdsman daemon stop, or use it"
+		refused.words = l.runs() + "; the service is unchanged. To end it, try herdsman daemon stop, or use it"
 	case l.PID == 0:
 		refused.words = fmt.Sprintf("a daemon holds %s, and its record does not say which one; the service is unchanged. See what answers: herdsman daemon status", AccountLockPath(s.Home))
-	case l.PrivateHome != "" && l.PrivateHome != s.PrivateHome:
-		refused.words = who + "See what it is: herdsman daemon --private-home " + shellWord(l.PrivateHome) + " status"
 	default:
-		refused.words = who + "See what it is: herdsman daemon status"
+		refused.words = l.runs() + "; the service is unchanged" + s.lookAt(l)
 	}
 	return refused
 }
 
+func (l AccountLock) runs() string {
+	return fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s)", l.PID, l.Version, l.Socket)
+}
+
+// lookAt is the sentence with the command that looks at the daemon of l, in the folder that its
+// record names. Without a folder there is none.
+func (s *Supervisor) lookAt(l AccountLock) string {
+	switch l.PrivateHome {
+	case "":
+		return ""
+	case s.PrivateHome:
+		return ". See what it is: herdsman daemon status"
+	}
+	return ". See what it is: herdsman daemon --private-home " + shellWord(l.PrivateHome) + " status"
+}
+
 // otherFolder is an error when the installed unit surely runs the daemon in another private home
-// than this one. A start would enable that service, look at the locks of the wrong folder and
-// wait here for an answer that never comes.
-func (s *Supervisor) otherFolder() error {
+// than this one. A start or restart would change that service, look at the locks of the wrong
+// folder and wait here for an answer that never comes. The error names command for that folder.
+func (s *Supervisor) otherFolder(command string) error {
 	text, err := readSmall(s.UnitPath(), maxUnit)
 	if err != nil {
 		return nil // The service manager says what is wrong with it.
@@ -426,8 +439,8 @@ func (s *Supervisor) otherFolder() error {
 	if folder == "" || sameFolder(folder, s.PrivateHome) {
 		return nil
 	}
-	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. To start that service: herdsman daemon --private-home %s start. To have one for this folder instead: herdsman daemon --private-home %s install",
-		s.UnitPath(), folder, s.PrivateHome, shellWord(folder), shellWord(s.PrivateHome))
+	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: herdsman daemon --private-home %s %s. To have one for this folder instead: herdsman daemon --private-home %s install",
+		s.UnitPath(), folder, s.PrivateHome, shellWord(folder), command, shellWord(s.PrivateHome))
 }
 
 // unitFolder is the private home that a unit names in the form in which herdsman writes it, or
@@ -610,7 +623,7 @@ func (s *Supervisor) startService() (loaded bool, err error) {
 	if found.noManager != nil {
 		return false, found.noManager
 	}
-	if err := s.otherFolder(); err != nil {
+	if err := s.otherFolder("start"); err != nil {
 		return false, err
 	}
 	_, err = s.start()
@@ -938,6 +951,11 @@ func (s *Supervisor) Restart() (string, error) {
 	}
 	if !manual || own != 0 { // stop says what is wrong with a record that names nobody.
 		if err := s.besideFolder(own); err != nil {
+			return "", err
+		}
+	}
+	if !manual { // A daemon by hand is this folder's, whatever the service is for.
+		if err := s.otherFolder("restart"); err != nil {
 			return "", err
 		}
 	}

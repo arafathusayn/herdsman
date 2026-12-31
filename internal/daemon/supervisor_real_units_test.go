@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -12,8 +13,8 @@ import (
 //	Linux: v0.7.0-rc.1 to v0.7.0-rc.7
 //	Linux: v0.7.0-rc.8, v0.8.0 and the previews of 1.0.0
 //
-// The others are what a person can have made of them. With one folder start goes on with each, whether the service is stopped or
-// runs, and changes no letter.
+// The others are what a person can have made of them. With one folder start and restart go on with each, whether the service is
+// stopped or runs, and change no letter. The file can name the folder by a link to it.
 func TestStartTakesTheServiceFilesOfEveryRelease(t *testing.T) {
 	const (
 		plist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -65,10 +66,17 @@ WantedBy=default.target
 		"Linux, by hand without a folder": {"linux", strings.Replace(unit, ` --private-home "FOLDER"`, "", 1), false},
 		"Linux, by hand without quotes":   {"linux", strings.Replace(unit, `"FOLDER"`, "FOLDER", 1), false},
 	} {
-		for _, runs := range []bool{false, true} {
-			t.Run(name+map[bool]string{false: ", stopped", true: ", running"}[runs], func(t *testing.T) {
+		for i := range 4 {
+			runs, link := i&1 != 0, i&2 != 0
+			t.Run(name+map[bool]string{false: ", stopped", true: ", running"}[runs]+map[bool]string{true: ", by a link"}[link], func(t *testing.T) {
 				c := newEnsureCase(t, k.goos)
-				text := strings.ReplaceAll(k.text, "FOLDER", c.ph)
+				c.s.Binary = filepath.Join(c.dir, "no-such-program")
+				folder := c.ph
+				if link {
+					folder = filepath.Join(c.dir, "link")
+					linkTo(t, c.ph, folder)
+				}
+				text := strings.ReplaceAll(k.text, "FOLDER", folder)
 				writeUnit(t, c.s, text)
 				if runs {
 					c.cfg.Version = "0.8.0"
@@ -77,7 +85,7 @@ WantedBy=default.target
 				}
 				want := ""
 				if k.reads {
-					want = c.ph
+					want = folder
 				}
 				if got := c.s.unitFolder(text); got != want {
 					t.Errorf("it reads the folder %q, want %q", got, want)
@@ -86,9 +94,14 @@ WantedBy=default.target
 				if code != 0 || c.f.index(" enable ") < 0 || !lockHeld(c.home) {
 					t.Errorf("start: exit %d, %q, %q (calls %v)", code, out, errb, c.f.calls)
 				}
-				c.neverStopped()
+				c.neverStopped() // by start
+				// The program at its place is a new one now.
+				c.cfg.Version = testVersion
+				if out, errb, code := adminRun(c.harness, c.s, nil, nil, false, "restart"); code != 0 || !strings.HasPrefix(out, "restarted herdsman "+testVersion) || errb != "" {
+					t.Errorf("restart: exit %d, %q, %q", code, out, errb)
+				}
 				if c.unit() != text {
-					t.Error("start changed the file")
+					t.Error("start or restart changed the file")
 				}
 				// install writes the file again, also over the service that runs.
 				if _, errb, code := adminRun(c.harness, c.s, nil, nil, false, "install"); code != 0 {

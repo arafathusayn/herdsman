@@ -249,8 +249,7 @@ func (e *ErrRunning) Error() string {
 	if e.words != "" {
 		return e.words
 	}
-	return fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s); stop it with herdsman daemon stop, or use it",
-		e.Holder.PID, e.Holder.Version, e.Holder.Socket)
+	return e.Holder.runs() + "; stop it with herdsman daemon stop, or use it"
 }
 
 // ReadAccountLock reads the account lock's content (informative only), as

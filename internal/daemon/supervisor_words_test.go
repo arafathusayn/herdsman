@@ -367,3 +367,65 @@ func TestRestartReplacesADaemonByHand(t *testing.T) {
 		}
 	})
 }
+
+// restart would restart the service of the other folder, or turn it off, and wait here in vain.
+// A daemon by hand in this folder is replaced all the same.
+func TestRestartKnowsTheFolderOfTheService(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		// Whatever restart does, it starts no program of this computer.
+		c.s.Binary = filepath.Join(c.dir, "no-such-program")
+		other := *c.s
+		other.PrivateHome = filepath.Join(c.dir, "other folder")
+		text, err := other.UnitText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeUnit(t, c.s, text)
+		for _, runs := range []bool{false, true} {
+			c.f.loaded, c.f.calls = runs, nil
+			_, errb, code := adminRun(c.harness, c.s, nil, nil, false, "restart")
+			if code != 1 {
+				t.Errorf("the service runs: %v, exit %d", runs, code)
+			}
+			says(t, errb, "is for the private home "+other.PrivateHome+" and not for "+c.ph,
+				"herdsman daemon --private-home '"+other.PrivateHome+"' restart", "herdsman daemon --private-home "+c.ph+" install", "not", "disabled")
+			c.onlyLooked()
+		}
+
+		c.f.loaded = false
+		c.start()
+		l, _ := ReadAccountLock(c.home)
+		at := time.Unix(l.Start, 0)
+		writeIdentity(t, c.ph, l.PID, c.s.Binary, at)
+		c.s.Identity = func(int) (ProcID, error) {
+			return ProcID{Executable: c.s.Binary, Args: []string{"herdsman", "daemon", "run"}, Start: at}, nil
+		}
+		// The manager stops what it runs, and that is not this daemon.
+		c.s.Run = func(string, ...string) error { return nil }
+		ended := 0
+		c.s.Signal = func(int, syscall.Signal) error { ended++; c.stop(); return nil }
+		if _, err := c.s.Restart(); err == nil || ended != 1 || !strings.Contains(err.Error(), "no-such-program") {
+			t.Errorf("by hand: %v, ended %d", err, ended)
+		}
+	})
+}
+
+// A daemon by hand in another folder never answers here. The command that is named looks at that
+// folder, and without one there is none.
+func TestEnsureNamesTheFolderOfTheOtherDaemon(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.start()
+		for folder, look := range map[string]string{"/other/a b": "See what it is: herdsman daemon --private-home '/other/a b' status", "": ""} {
+			recordInLock(t, c.harness, func(l *AccountLock) { l.PrivateHome, l.Socket = folder, "/other/daemon.sock" })
+			err := c.ensure()
+			if _, running := errors.AsType[*ErrRunning](err); !running {
+				t.Fatalf("%q: %v", folder, err)
+			}
+			says(t, err.Error(), "another daemon runs for this user", look, "not", "daemon stop", "unchanged")
+			if look == "" {
+				says(t, err.Error(), "not", "herdsman daemon")
+			}
+		}
+		c.onlyLooked()
+	})
+}

@@ -178,7 +178,7 @@ func (s *Supervisor) taken() (by string, err error) {
 	}
 	switch {
 	case found.manual() && found.lock.PID != 0 && found.lock.PrivateHome != s.PrivateHome:
-		return "", &ErrRunning{Holder: found.lock}
+		return "", &ErrRunning{Holder: found.lock, words: found.lock.runs() + s.lookAt(found.lock)}
 	case found.held && found.lock.PID != 0:
 		return fmt.Sprintf("pid %d (version %s, socket %s) holds %s", found.lock.PID, found.lock.Version, found.lock.Socket, AccountLockPath(s.Home)), nil
 	case found.held:
