@@ -159,6 +159,9 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if *options.asJSON {
 			return writeDownJSON(stdout, stderr, nil, nil, rawPlans, warnings, nil, nil, 0)
 		}
+		if len(plans) > 0 {
+			printCleanPlans(stdout, plans, options.bulk())
+		}
 		fmt.Fprintln(stdout, "nothing to take down")
 		return 0
 	}
@@ -176,7 +179,7 @@ func runDown(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	stopping := planned.Plans
 	if !*options.asJSON {
 		printTeardownPlans(stdout, stopping)
-		printCleanPlans(stdout, plans)
+		printCleanPlans(stdout, plans, options.bulk())
 	}
 	if ok, code := options.approve(stdin, stdout, stderr, "stop and free these? [y/N] "); !ok {
 		return code

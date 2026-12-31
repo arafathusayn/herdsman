@@ -51,6 +51,11 @@ func (d *Daemon) operationEffects(db store.Conn) map[string]ops.Effect {
 		teardown = teardownRoute(d.worktrees)
 	}
 	d.worktrees.Backend, d.worktrees.OnCore, d.worktrees.CoreTask = d.taskBackend, d.taskOnCore, d.coreTask
+	d.worktrees.Procs = d.cfg.Core.Procs
+	d.worktrees.Executions = func() (rows []store.Execution, err error) {
+		err = d.ops.Read(func(c store.Conn) error { rows, err = store.Executions(c, "", ""); return err })
+		return rows, err
+	}
 	if d.routeDown = d.cfg.RouteDown; d.routeDown == nil {
 		d.routeDown = noRouteTasks(d.worktrees)
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/approvals"
 	"github.com/arafathusayn/herdsman/internal/cow"
+	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/gitrun"
 	"github.com/arafathusayn/herdsman/internal/herdr"
@@ -55,6 +56,9 @@ type WorktreeService struct {
 	// OnCore reports a repository whose task agents run on herdr-core; nil
 	// means the TUI.
 	OnCore func(ctx context.Context, repo string) bool
+	// Executions are the agents on record; nil reads them from the account's file.
+	Executions func() ([]store.Execution, error)
+	Procs      core.ProcessTable // Nil is this machine's.
 	// CoreTask starts a task agent on herdr-core.
 	CoreTask func(ctx context.Context, q route.TaskLaunch) (route.TaskStarted, error)
 	// Report prepares a task agent on the TUI to report its usage; nil does not.
@@ -322,6 +326,9 @@ type repository struct {
 	git         *gitrun.Runner
 	state       *wtree.State
 	reader      *gitrefs.Reader
+	service     *WorktreeService
+	silent      map[string]bool // The cores that did not answer.
+	waited      time.Duration   // For cores, in this request.
 	rows        []wtree.Row
 	main        string
 	common      string
@@ -372,7 +379,7 @@ func (s *WorktreeService) open(ctx context.Context, dir string) (*repository, er
 		return nil, err
 	}
 	reader.SetRunner(git)
-	repo := &repository{git: git, state: state, reader: reader, common: common, dir: dir, route: s.getenv("HERDSMAN_ROUTE"), environ: s.caller, traceFolder: s.getenv(routeFolderEnv)}
+	repo := &repository{git: git, state: state, reader: reader, service: s, common: common, dir: dir, route: s.getenv("HERDSMAN_ROUTE"), environ: s.caller, traceFolder: s.getenv(routeFolderEnv)}
 	if err := repo.refresh(ctx); err != nil {
 		state.Close()
 		return nil, err
@@ -773,6 +780,11 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 	path, err := naming.ResolvePath(r.vars(req.Task, "", "", kind, "", ""))
 	if err != nil {
 		return resp, err
+	}
+	if onCore && s.Executions != nil {
+		if err := r.refuseOldAgent(ctx, req.Task, path); err != nil {
+			return resp, err
+		}
 	}
 	var branch, start string
 	var request *pullRequest
