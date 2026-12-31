@@ -163,25 +163,112 @@ func TestASlowStartTakesNothingFromTheGraceOfAReport(t *testing.T) {
 	}
 }
 
+// A planned stop, by a signal or by the daemon itself, leaves the stop of the route
+// to the next start, with the same deadline.
 func TestASecondRestartNeitherExtendsNorLosesTheGraceOfAReport(t *testing.T) {
-	r := newReportRig(t, 10*time.Minute)
-	r.h.start()
-	one := r.as(t, int(r.execs[0].Evidence.PID))
-	if _, err := one.Ack(testCtxD(t), &daemonv1.NoticeServiceAckRequest{Id: "n-1", Token: reportToken, Outcome: notice.OutcomeCompleted, Record: "wrote the report"}); err != nil {
-		t.Fatal(err)
+	for name, end := range map[string]func(*harness){
+		"a signal":             (*harness).stop,
+		"the daemon by itself": func(h *harness) { h.d.Stop("upgrade"); h.stop() },
+	} {
+		for _, passed := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: ", back in time", true: ", back after the deadline"}[passed], func(t *testing.T) {
+				r := newReportRig(t, 10*time.Minute)
+				r.h.start()
+				call := func(agent int, token string) {
+					t.Helper()
+					svc := r.as(t, int(r.execs[agent-1].Evidence.PID))
+					if _, err := svc.Ack(testCtxD(t), &daemonv1.NoticeServiceAckRequest{Id: fmt.Sprintf("n-%d", agent), Token: token, Outcome: notice.OutcomeCompleted, Record: "wrote the report"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				call(1, reportToken)
+				first, second := r.final(t, 1), r.final(t, 2)
+				if !inTime(first) || !r.moved(second) {
+					t.Fatalf("%+v\n%+v", first, second)
+				}
+				r.waits(t)
+				end(r.h)
+				r.edit(t, func(c store.Conn) error {
+					if passed {
+						second.Deadline = time.Now().Add(-time.Second)
+						return noticeTx{c}.PutNotice(second)
+					}
+					return nil
+				})
+				r.h.start()
+				if !passed {
+					r.waits(t)
+					got, err := r.as(t, int(r.execs[1].Evidence.PID)).Read(testCtxD(t), &daemonv1.NoticeServiceReadRequest{Id: "n-2"})
+					if err != nil || got.GetToken() == "" {
+						t.Fatalf("%+v %v", got, err)
+					}
+					call(2, got.GetToken())
+				}
+				r.goneOn(t)
+				again, still := r.final(t, 1), r.final(t, 2)
+				if !again.Deadline.Equal(first.Deadline) || !still.Deadline.Equal(second.Deadline) || !inTime(again) || inTime(still) == passed {
+					t.Errorf("%+v\n%+v", again, still)
+				}
+			})
+		}
 	}
-	first, second := r.final(t, 1), r.final(t, 2)
-	if !inTime(first) || !r.moved(second) {
-		t.Fatalf("%+v\n%+v", first, second)
+}
+
+// waits waits until the stop of the route waits for the reports.
+func (r *reportRig) waits(t *testing.T) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		op, err := r.h.d.ops.Get(r.stop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op.State == ops.OpRunning && op.Steps[0].State == ops.StepIntended {
+			return
+		}
+		if op.State != ops.OpRunning || time.Now().After(end) {
+			t.Fatalf("the stop does not wait: %s %q", op.State, op.Reason)
+		}
 	}
-	r.h.stop()
-	// A planned stop cancels the wait, and the engine takes that for a failure of the
-	// whole stop today. This is about a daemon that ends without one.
-	r.exec(t, "UPDATE operations SET state = 'running' WHERE id = ?", r.stop)
-	r.h.start()
-	again, still := r.final(t, 1), r.final(t, 2)
-	if !again.Deadline.Equal(first.Deadline) || !still.Deadline.Equal(second.Deadline) || !inTime(again) {
-		t.Errorf("%+v\n%+v", again, still)
+}
+
+// A signal ends the background work before the daemon drains its routes, and by the
+// cause of a planned stop.
+func TestASignalEndsTheBackgroundWorkAtOnce(t *testing.T) {
+	h := newAccountHarness(t)
+	h.stop()
+	reached := false
+	h.cfg.Crash = func(point string) {
+		if point != "stop.routes" {
+			return
+		}
+		reached = true
+		h.d.mu.Lock()
+		work := h.d.opsCtx
+		h.d.mu.Unlock()
+		select {
+		case <-work.Done():
+			if cause := context.Cause(work); !errors.Is(cause, ops.ErrShutdown) {
+				t.Errorf("its cause: %v", cause)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("it goes on")
+		}
+	}
+	h.start()
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		h.d.mu.Lock()
+		begun := h.d.opsCtx != nil
+		h.d.mu.Unlock()
+		if begun {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the background work does not begin")
+		}
+	}
+	h.stop()
+	if !reached {
+		t.Error("the stop did not come to its routes")
 	}
 }
 

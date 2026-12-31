@@ -135,7 +135,10 @@ func (d *Daemon) refuseInInspect(r *http.Request) *APIError {
 
 // startOpsRecovery reconciles and resumes the journal in the background.
 func (d *Daemon) startOpsRecovery(ctx context.Context) {
-	cctx, cancel := context.WithCancel(ctx)
+	// Its cause is always the stop: a signal ends ctx first, and not by that cause.
+	cctx, end := context.WithCancelCause(context.WithoutCancel(ctx))
+	cancel := func() { end(ops.ErrShutdown) }
+	context.AfterFunc(ctx, cancel)
 	d.mu.Lock()
 	if d.upgrading {
 		d.mu.Unlock()

@@ -87,6 +87,26 @@ type Effect interface {
 	Probe(ctx context.Context, s Step) (Verdict, string, error)
 }
 
+// onlyWaits marks the effect that OnlyWaits was given.
+type onlyWaits struct{ Effect }
+
+// OnlyWaits says that the effect waits for something, and sends and changes nothing
+// before that has come. So it can always wait again. A planned stop of the daemon
+// leaves such a step to the next start, where every other step that it cuts off
+// ends as the probe says.
+func OnlyWaits(fx Effect) Effect { return onlyWaits{fx} }
+
+// ErrShutdown is the cause of a context that ends because the daemon stops.
+var ErrShutdown = errors.New("ops: the daemon stops")
+
+// cutOffWait says whether the planned stop of the daemon ended a step that only
+// waits. A step that failed for another reason has failed, also when the stop comes
+// a moment later.
+func cutOffWait(ctx context.Context, fx Effect, failure error) bool {
+	_, waits := fx.(onlyWaits)
+	return waits && errors.Is(failure, context.Canceled) && errors.Is(context.Cause(ctx), ErrShutdown)
+}
+
 // Event is a message a step publishes once its effect is recorded.
 type Event struct {
 	Topic   string `json:"topic"`
@@ -354,7 +374,7 @@ func (e *Engine) Drive(ctx context.Context, id string) (*Operation, error) {
 		e.fault("step:%d:intended", st.Ordinal)
 		st.State = StepIntended
 		if aerr := fx.Apply(ctx, st); aerr != nil {
-			cont, err := e.afterFailure(ctx, op, st, aerr)
+			cont, err := e.afterFailure(ctx, op, st, aerr, cutOffWait(ctx, fx, aerr))
 			if err != nil {
 				return nil, err
 			}
@@ -400,7 +420,7 @@ func outlast(ctx context.Context, grace time.Duration) (context.Context, context
 // afterFailure asks the probe what a failed Apply left behind. It reports
 // whether the operation may go on. The Apply may have failed because its context
 // ended, so the probe has one that ends later.
-func (e *Engine) afterFailure(ctx context.Context, op *Operation, st Step, aerr error) (bool, error) {
+func (e *Engine) afterFailure(ctx context.Context, op *Operation, st Step, aerr error, waitsAgain bool) (bool, error) {
 	pctx, cancel := outlast(ctx, probeGrace)
 	defer cancel()
 	v, detail, err := e.opt.Effects[st.Effect].Probe(pctx, st)
@@ -410,6 +430,8 @@ func (e *Engine) afterFailure(ctx context.Context, op *Operation, st Step, aerr 
 	switch {
 	case v == Matches:
 		return true, e.markDone(op.ID, st)
+	case v == Absent && waitsAgain:
+		return false, aerr // It stays intended, with its locks: the next start waits again.
 	case v == Absent:
 		if err := e.setStep(op.ID, st.Ordinal, StepIntended, StepPending, aerr.Error()); err != nil {
 			return false, err

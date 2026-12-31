@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -117,6 +118,9 @@ func (e *Engine) Recover(ctx context.Context) error {
 	}
 	var first error
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return cmp.Or(first, err)
+		}
 		if _, err := e.Drive(ctx, id); err != nil && !errors.Is(err, ErrPrecondition) && !errors.Is(err, ErrBusy) && first == nil {
 			first = fmt.Errorf("ops: recover %s: %w", id, err)
 		}

@@ -3,6 +3,7 @@ package ops_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -562,6 +563,146 @@ func TestAStepThatItsCallersEndCutsOffIsStillProbed(t *testing.T) {
 				t.Errorf("%v: %s, applied %d and %d", err, got.State, fx.applied, next.applied)
 			}
 		})
+	}
+}
+
+// ended is an effect that fails once, and whose context ends at a point that the
+// test chooses. After that it succeeds.
+type ended struct {
+	inApply, inProbe func()
+	failure          func(context.Context) error
+	verdict          ops.Verdict
+	applied          int
+}
+
+func (e *ended) Apply(ctx context.Context, _ ops.Step) error {
+	if e.applied++; e.applied > 1 {
+		return nil
+	}
+	if e.inApply != nil {
+		e.inApply()
+	}
+	return e.failure(ctx)
+}
+
+func (e *ended) Probe(context.Context, ops.Step) (ops.Verdict, string, error) {
+	if e.applied == 1 && e.inProbe != nil {
+		e.inProbe()
+	}
+	return e.verdict, "", nil
+}
+
+// What a planned stop of the daemon leaves of the step it cuts off. Only one that
+// merely waits, and whose wait has brought nothing yet, is left to the next start.
+func TestAPlannedStopLeavesOnlyAWaitToTheNextStart(t *testing.T) {
+	cut := func(ctx context.Context) error { return ctx.Err() }
+	own := func(context.Context) error { return errors.New("no space left") }
+	late := func(context.Context) error { return fmt.Errorf("the step: %w", context.DeadlineExceeded) }
+	for name, c := range map[string]struct {
+		waits, caller, inProbe bool
+		failure                func(context.Context) error
+		verdict                ops.Verdict
+		op                     ops.OpState
+		step                   ops.StepState
+		goesOn                 bool
+	}{
+		"a wait":                                    {waits: true, failure: cut, verdict: ops.Absent, op: ops.OpRunning, step: ops.StepIntended, goesOn: true},
+		"a wait that has its answer":                {waits: true, failure: cut, verdict: ops.Matches, op: ops.OpDone, step: ops.StepDone},
+		"a wait with another answer":                {waits: true, failure: cut, verdict: ops.Different, op: ops.OpConflict, step: ops.StepConflict},
+		"a wait that nobody can tell about":         {waits: true, failure: cut, verdict: ops.Unknown, op: ops.OpStopped, step: ops.StepIntended},
+		"a wait whose caller leaves":                {waits: true, caller: true, failure: cut, verdict: ops.Absent, op: ops.OpFailed, step: ops.StepPending},
+		"a wait that fails by itself":               {waits: true, failure: own, verdict: ops.Absent, op: ops.OpFailed, step: ops.StepPending},
+		"a wait at the end of its own time":         {waits: true, failure: late, verdict: ops.Absent, op: ops.OpFailed, step: ops.StepPending},
+		"a wait that failed, a stop at its probe":   {waits: true, inProbe: true, failure: own, verdict: ops.Absent, op: ops.OpFailed, step: ops.StepPending},
+		"a cancelled wait, and a stop at its probe": {waits: true, inProbe: true, failure: func(context.Context) error { return context.Canceled }, verdict: ops.Absent, op: ops.OpFailed, step: ops.StepPending},
+		"a step that sends":                         {failure: cut, verdict: ops.Absent, op: ops.OpFailed, step: ops.StepPending},
+		"a step that may have sent":                 {failure: cut, verdict: ops.Unknown, op: ops.OpStopped, step: ops.StepIntended},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, end := context.WithCancelCause(t.Context())
+			defer end(nil)
+			stop := func() { end(ops.ErrShutdown) }
+			if c.caller {
+				stop = func() { end(nil) }
+			}
+			fx := &ended{failure: c.failure, verdict: c.verdict, inApply: stop}
+			if c.inProbe {
+				fx.inApply, fx.inProbe = nil, stop
+			}
+			var effect ops.Effect = fx
+			if c.waits {
+				effect = ops.OnlyWaits(fx)
+			}
+			e, _ := openEngine(t, ops.Options{Effects: map[string]ops.Effect{"fx": effect}})
+			spec := oneStep(ops.RetryNever)
+			spec.Steps[0].Events = []ops.Event{{Topic: "t", Payload: "{}"}}
+			op, err := e.Submit(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = e.Drive(ctx, op.ID)
+			if c.goesOn && !errors.Is(err, context.Canceled) {
+				t.Errorf("the driver ends as one that was cancelled: %v", err)
+			}
+			got, err := e.Get(op.ID)
+			if err != nil || got.State != c.op || got.Steps[0].State != c.step {
+				t.Fatalf("%v: %s, step %s, %q", err, got.State, got.Steps[0].State, got.Reason)
+			}
+			if held, err := e.HeldLocks(); err != nil || (len(held) == 0) != (c.op == ops.OpFailed || c.op == ops.OpDone) {
+				t.Errorf("locks: %v %v", held, err)
+			}
+
+			// The next start.
+			if err := e.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got, err = e.Get(op.ID)
+			if applied := map[bool]int{false: 1, true: 2}[c.goesOn]; err != nil || fx.applied != applied || c.goesOn && got.State != ops.OpDone {
+				t.Errorf("%v: %s, applied %d times, not %d", err, got.State, fx.applied, applied)
+			}
+			if n, err := e.Undelivered(); err != nil || (n == 1) != (got.State == ops.OpDone) {
+				t.Errorf("%d events: %v", n, err)
+			}
+		})
+	}
+}
+
+// A stop ends the whole pass: what comes behind the operation it cuts off is not
+// begun, and a check that the stop cuts off is no answer.
+func TestAPlannedStopEndsTheRecoveryPass(t *testing.T) {
+	ctx, end := context.WithCancelCause(t.Context())
+	defer end(nil)
+	fx := &ended{failure: func(ctx context.Context) error { return ctx.Err() }, verdict: ops.Absent, inApply: func() { end(ops.ErrShutdown) }}
+	checked, found := 0, "as planned"
+	e, _ := openEngine(t, ops.Options{Effects: map[string]ops.Effect{"fx": ops.OnlyWaits(fx)}, Checks: map[string]ops.Check{"c": func(context.Context, string) (string, error) {
+		checked++
+		return found, nil
+	}}})
+	var ids []string
+	for i := range 2 {
+		spec := oneStep(ops.RetryNever)
+		spec.Locks = nil
+		if i == 1 {
+			spec.Preconditions = []ops.Precondition{{Name: "c:x", Want: "as planned"}}
+		}
+		op, err := e.Submit(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, op.ID)
+		time.Sleep(2 * time.Millisecond) // The pass goes by the ids, and they by the time.
+	}
+	checked, found = 0, "changed"
+	if err := e.Recover(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if op, err := e.Get(id); err != nil || op.State != ops.OpRunning {
+			t.Errorf("%v %+v", err, op)
+		}
+	}
+	if checked != 0 || fx.applied != 1 {
+		t.Errorf("checked %d times, applied %d times", checked, fx.applied)
 	}
 }
 
