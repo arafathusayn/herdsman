@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/arafathusayn/herdsman/internal/gitrun"
 )
 
 // List writes down, for each linked worktree of the repository at main, that it
@@ -57,11 +59,9 @@ func List(t testing.TB, main string, worktrees map[string]string) {
 
 func output(t testing.TB, folder string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = folder
-	out, err := cmd.Output()
+	result, err := (&gitrun.Runner{}).Run(t.Context(), folder, args...)
 	if err != nil {
 		t.Fatalf("git %v in %s: %v", args, folder, err)
 	}
-	return string(out)
+	return string(result.Stdout)
 }
