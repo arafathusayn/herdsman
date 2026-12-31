@@ -573,11 +573,8 @@ func (d *Daemon) unwindStart() {
 	}
 	d.usageSettings.close()
 	d.stopCore()
-	d.stopReports()
-	d.stopAuth()
+	d.stopUsageAndAuth()
 	d.stopCloud()
-	d.usage.stop(d.logf)
-	d.usageApp.close()
 	d.closeOps()
 	d.closeStateLock()
 	if d.acct != nil {
@@ -688,11 +685,8 @@ func (d *Daemon) Stop(reason string) {
 		_ = os.Remove(SocketPath(d.cfg.PrivateHome))
 		d.usageSettings.close()
 		d.stopCore()
-		d.stopReports()
-		d.stopAuth()
+		d.stopUsageAndAuth()
 		d.stopCloud()
-		d.usage.stop(d.logf)
-		d.usageApp.close()
 		d.closeOps()
 		d.closeStateLock()
 		if d.acct != nil {
@@ -709,6 +703,7 @@ func (d *Daemon) beginStop() {
 		d.mu.Lock()
 		d.upgrading = true
 		d.mu.Unlock()
+		d.usage.gate.close()
 		close(d.stopping)
 	})
 }

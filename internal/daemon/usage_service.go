@@ -378,6 +378,10 @@ func (s usageRPC) SetPersonal(ctx context.Context, req *daemonv1.UsageServiceSet
 	} else if !known { // A name with a mistake in it must not look like a success.
 		return nil, rpc.Errorf(rpc.InvalidArgument, "no organisation has a service of that name in its settings, so nothing was changed; look with herdsman usage status")
 	}
+	if !d.usage.gate.enter() {
+		return nil, authFailure(errStopping)
+	}
+	defer d.usage.gate.leave()
 	for _, org := range orgs {
 		err := d.ops.Read(func(c store.Conn) error {
 			if !req.GetOn() {

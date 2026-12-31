@@ -42,10 +42,14 @@ func (q reportQueue) Next(limit int) (send.Batch, error) {
 }
 
 // reportsGoTo says whether the settings as they are now send reports to an
-// address. It applies them first when they have changed.
+// address. It applies them first when they have changed. Those that come after the sign of a
+// stop are not applied any more, so nothing goes out then.
 func (d *Daemon) reportsGoTo(name send.Name) bool {
 	u := &d.usage
-	d.followChanges()
+	if read := d.followChanges(); errors.Is(read.err, errStopping) {
+		u.senders.Keep(nil, nil) // The stop ends them all; this one does not have to wait for it.
+		return false
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	_, there := u.sending[name]

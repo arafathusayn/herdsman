@@ -61,15 +61,16 @@ func configuredUsage(userDir string, environ []string) func() (*configv1.Usage, 
 // senders that bring the reports out. Both are there only while the owner reports
 // usage and somebody is signed in for an organisation.
 type usageReceiver struct {
-	group usage.Group
+	group   usage.Group
+	gate    gate    // for all that changes a queue or a session
+	opening opening // of the port, which server is too
 
 	// The locks of reporting are taken in this order: an account's own, or mu here;
 	// then auth.mu; then those of the senders. An account never asks for mu. Whoever
 	// has the operation engine or the database takes none of them, and auth.mu is
 	// not held while either is asked for.
-	mu      sync.Mutex
-	stopped bool
-	orgs    map[string]usage.Person // those with a tracker, and whose it is; it can be paused
+	mu   sync.Mutex
+	orgs map[string]usage.Person // those with a tracker, and whose it is; it can be paused
 	// changes are what the queues of the organisations have to fit before anything is sent.
 	changes outbox.Changes
 	// passed is what fits all the rules that the trackers did not get, because the sign-in
@@ -140,11 +141,13 @@ func (d *Daemon) checkUsage() {
 // that are in effect then.
 func (d *Daemon) followUsage(read usageRead) usageRead {
 	u := &d.usage
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.stopped {
+	if !u.gate.enter() {
+		read.err = errStopping
 		return read
 	}
+	defer u.gate.leave()
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	switch older := read.number < u.read; {
 	case u.applied != nil && (older || read.number == u.read && read.err != nil):
 		read.settings, read.err = u.applied, nil
@@ -270,7 +273,9 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		return ""
 	}
 	u.close()
-	server, err := receiver.Listen(port, &u.group, d.logf)
+	server, err := u.opening.open(func() (*receiver.Server, error) {
+		return receiver.Listen(port, gatedSink{&u.group, &u.gate}, d.logf)
+	})
 	if err != nil {
 		u.taken = errors.Is(err, syscall.EADDRINUSE)
 		return "the receiver cannot open its port, so nothing is reported: " + err.Error()
@@ -313,6 +318,10 @@ func (d *Daemon) pauseUsage(u *usageReceiver, name string) {
 // may go out.
 func (d *Daemon) retryUsage() {
 	u := &d.usage
+	if !u.gate.enter() {
+		return
+	}
+	defer u.gate.leave()
 	u.mu.Lock()
 	known := u.applied != nil
 	u.mu.Unlock()
@@ -489,6 +498,10 @@ func (u *usageReceiver) reserve(id, service, agent string) (secret string, err e
 
 // reserveIn is reserve for a caller that holds u.mu.
 func (u *usageReceiver) reserveIn(id, service, agent string) (secret string, err error) {
+	if !u.gate.enter() {
+		return "", usage.ErrOff
+	}
+	defer u.gate.leave()
 	u.endIn(id)
 	if secret, err = u.group.Reserve(service); err != nil {
 		return "", err
@@ -521,9 +534,10 @@ func (u *usageReceiver) confirm(id, url string, at time.Time) error {
 // confirmIn is confirm for a caller that holds u.mu.
 func (u *usageReceiver) confirmIn(id, url string, at time.Time) error {
 	one, there := u.sessions[id]
-	if !there || u.server == nil || url != u.url() {
+	if !there || u.server == nil || url != u.url() || !u.gate.enter() {
 		return usage.ErrOff
 	}
+	defer u.gate.leave()
 	if err := u.group.Confirm(one.key, at); err != nil {
 		return err
 	}
@@ -559,10 +573,10 @@ func (u *usageReceiver) endIn(execution string) {
 	}
 }
 
+// stop gives up the sessions, and says what is lost with them.
 func (u *usageReceiver) stop(logf func(format string, args ...any)) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.stopped = true
 	u.close()
 	if waiting := u.group.Waiting(); len(waiting) > 0 {
 		logf("usage: the daemon stops with reports that still wait, and they are lost: %s", strings.Join(waiting, ", "))
