@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -496,6 +497,9 @@ var upStart = func(ctx context.Context) error {
 	return daemonEnv(nil, io.Discard, io.Discard).StartUnasked(ctx)
 }
 
+// upPreview is why upStart would refuse, or nil; tests replace it.
+var upPreview = func() error { return daemonAdvice().Preview() }
+
 // upDaemon reaches the daemon. It starts one that is not there, but only when that surely
 // converts no data of an earlier version. It asks nothing, because a script or an agent may wait.
 func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
@@ -515,11 +519,11 @@ func upDaemon(ctx context.Context, dryRun bool) (*client.Client, error) {
 	if _, missing := errors.AsType[*rpc.NotRunningError](down); !missing {
 		return nil, down
 	}
+	if dryRun {
+		return nil, cmp.Or(upPreview(), down)
+	}
 	if err := daemonAdvice().Unasked(); err != nil {
 		return nil, err
-	}
-	if dryRun {
-		return nil, down
 	}
 	if err := upStart(ctx); err != nil {
 		return nil, fmt.Errorf("start the daemon: %w", err)

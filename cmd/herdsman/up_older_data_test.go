@@ -106,12 +106,28 @@ func TestThePlanOfUpWithOlderData(t *testing.T) {
 	if got := withoutDaemon(errs.String()); !strings.Contains(got, "Enter cannot start the route: ") || !strings.Contains(got, "make an export") || strings.Contains(got, "Enter starts") || strings.Count(got, "is not running") != 1 {
 		t.Errorf("got %q", got)
 	}
-	// With data of this version the plan needs a daemon, and Enter starts it.
+	// With data of this version the plan needs a daemon, and Enter tries to start it.
 	_, starts = upWithoutADaemon(t, 0)
 	errs.Reset()
 	code = runUp(append(append([]string{}, upArgs...), "--dry-run"), noInput{t}, &out, &errs)
-	if got := withoutDaemon(errs.String()); code != 1 || *starts != 0 || !strings.Contains(errs.String(), rpc.NotRunning) || !strings.Contains(got, "Enter starts the daemon") {
+	if got := withoutDaemon(errs.String()); code != 1 || *starts != 0 || !strings.Contains(errs.String(), rpc.NotRunning) || !strings.Contains(got, "Enter tries to start the installed service") {
 		t.Errorf("data of this version: exit %d, %d starts: %s, and the form: %s", code, *starts, errs.String(), got)
+	}
+}
+
+// When the start would refuse the service, neither the dry run nor the form promises one.
+func TestThePlanOfUpWithAServiceThatIsNotSure(t *testing.T) {
+	_, starts := upWithoutADaemon(t, 0)
+	real := upPreview
+	t.Cleanup(func() { upPreview = real })
+	upPreview = func() error { return errors.New("not running, " + notStarted + ": a stand-in") }
+	var out, errs bytes.Buffer
+	code := runUp(append(append([]string{}, upArgs...), "--dry-run"), noInput{t}, &out, &errs)
+	if code != 1 || *starts != 0 || !strings.Contains(errs.String(), "a stand-in") || strings.Contains(errs.String(), rpc.NotRunning) {
+		t.Errorf("exit %d, %d starts: %s", code, *starts, errs.String())
+	}
+	if got := withoutDaemon(errs.String()); !strings.Contains(got, "Enter cannot start the route: ") || !strings.Contains(got, "a stand-in") || strings.Contains(got, "Enter tries") {
+		t.Errorf("got %q", got)
 	}
 }
 

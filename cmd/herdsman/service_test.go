@@ -24,6 +24,7 @@ func init() {
 	dialAuth = func() (daemonv1.AuthService, func(), error) { return nil, nil, errors.New("no daemon in a test") }
 	if os.Getenv(testOwnDaemon) == "" {
 		helloDaemon = func(context.Context) error { return errors.New("no daemon in a test") }
+		upPreview = func() error { return daemonAdvice().Unasked() } // Without the service manager.
 		ensureDaemon = func(context.Context, io.Writer) error { return errors.New("no daemon in a test") }
 		dialCloudLink = func() (daemonv1beta1.CloudLinkService, func(), error) {
 			return nil, nil, errors.New("no daemon in a test")

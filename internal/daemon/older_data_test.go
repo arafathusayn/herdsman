@@ -221,14 +221,15 @@ func TestTheServiceOfAnotherFolderIsJudgedByItsOwnData(t *testing.T) {
 }
 
 // unasked is the start for a command that found no daemon in this folder.
-func (c *ensureCase) unasked() error {
-	a := &AdminEnv{Getenv: func(name string) string {
+func (c *ensureCase) unasked() error { return c.admin().StartUnasked(context.Background()) }
+
+func (c *ensureCase) admin() *AdminEnv {
+	return &AdminEnv{Getenv: func(name string) string {
 		if name == statedir.PrivateHomeEnv && c.ph != filepath.Join(c.home, ".herdsman-private") {
 			return c.ph
 		}
 		return c.environ(name)
 	}, Supervisor: c.s}
-	return a.StartUnasked(context.Background())
 }
 
 // A command starts by itself only a service that surely runs this program in this folder. The data
@@ -281,6 +282,18 @@ func TestOnlyTheServiceOfThisFolderIsStartedUnasked(t *testing.T) {
 				c.stopped()
 				k.make(c)
 				had, _ := os.ReadFile(c.s.UnitPath())
+				// The preview says the same before, and changes nothing. It cannot see what only a
+				// reload brings.
+				late := strings.Contains(name, "after a reload")
+				files := c.files()
+				seen := c.admin().Advice("").Preview()
+				if (seen != nil) != (k.says != "" && !late) || seen != nil && (!strings.Contains(seen.Error(), k.says) || !strings.Contains(seen.Error(), NotStarted)) {
+					t.Errorf("the preview is %v", seen)
+				}
+				if !maps.Equal(files, c.files()) {
+					t.Error("the preview changed the data")
+				}
+				c.onlyLooked()
 				err := c.unasked()
 				if now, _ := os.ReadFile(c.s.UnitPath()); string(now) != string(had) {
 					t.Errorf("the service file is now %q", now)

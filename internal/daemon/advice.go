@@ -105,6 +105,26 @@ func (a Advice) Unasked() error {
 	return errors.New(a.Missing(what, socket, false))
 }
 
+// Preview is why StartUnasked would refuse, as far as a look can tell that changes nothing, or
+// nil. A daemon that somebody else starts is waited for, so then the service is not judged.
+func (a Advice) Preview() error {
+	if err := a.Unasked(); err != nil || a.s == nil {
+		return err
+	}
+	a.s.begin()
+	by, err := a.s.taken()
+	if err == nil && by == "" {
+		var installed bool
+		if installed, err = a.s.ownUnit(); err == nil && !installed {
+			err = a.s.notInstalled()
+		}
+	}
+	if err == nil || errors.Is(err, errNewFile) {
+		return nil
+	}
+	return fmt.Errorf("the daemon is not running (socket %s), %s: %w", SocketPath(a.dir.Root), NotStarted, err)
+}
+
 // Commands are status, the command for a daemon that is not there, and what to know before that.
 func (a Advice) Commands() (status, start, note string) {
 	if a.s == nil {

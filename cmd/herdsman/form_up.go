@@ -177,11 +177,11 @@ func withoutDaemon(plan string) string {
 	if !strings.Contains(plan, rpc.NotRunning) && !strings.Contains(plan, notStarted) {
 		return plan
 	}
-	if err := daemonAdvice().Unasked(); err != nil {
+	if err := upPreview(); err != nil {
 		return "There is no plan to show, and Enter cannot start the route: " + err.Error()
 	}
 	return "There is no plan to show, because the daemon is not running.\n" +
-		"Enter starts the daemon and then the route, without showing a plan.\n" +
+		"Enter tries to start the installed service and then the route, without showing a plan.\n" +
 		"To see the plan first, press Esc, and try again when the daemon runs."
 }
 
