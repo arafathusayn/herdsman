@@ -340,6 +340,14 @@ func (w *World) agentStart(p map[string]any) (any, string) {
 	if c := w.f.failed("agent.start"); c != "" {
 		return nil, c
 	}
+	w.f.mu.Lock()
+	hook := w.f.onAgentStart
+	w.f.mu.Unlock()
+	if hook != nil {
+		if c := hook(p); c != "" {
+			return nil, c
+		}
+	}
 	name, kind, id := str(p, "name"), str(p, "kind"), str(p, "pane_id")
 	w.mu.Lock()
 	pane := w.panes[id]

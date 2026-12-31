@@ -2,9 +2,6 @@ package legacytui_test
 
 import (
 	"context"
-	"errors"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,56 +45,6 @@ func TestEnsureExecutionAdoptsOrStartsAsTheTUIDid(t *testing.T) {
 	got, err = p.EnsureExecution(ctx, other)
 	if err == nil || got.Outcome != runtime.OutcomeConflict {
 		t.Fatalf("%+v %v", got, err)
-	}
-}
-
-// The shell of a new pane is not ready at once, and herdr says so without starting anything.
-func TestAnAgentStartWaitsForTheShellOfItsPane(t *testing.T) {
-	const busy = "agent_pane_busy"
-	for _, c := range []struct {
-		name    string
-		answers []string // The last one stays.
-		ended   bool     // The caller leaves after the first answer.
-		calls   int      // 0: more than two
-		want    string
-	}{
-		{name: "busy twice", answers: []string{busy, busy, ""}, calls: 3},
-		{name: "busy to the end", answers: []string{busy}, want: "run the same command again when the pane p-9 shows a prompt"},
-		{name: "another error", answers: []string{"agent_not_ready", ""}, calls: 1, want: "agent_not_ready"},
-		{name: "another error after busy", answers: []string{busy, "agent_not_ready", ""}, calls: 2, want: "agent_not_ready"},
-		{name: "the caller leaves", answers: []string{busy}, ended: true, calls: 1, want: "context canceled"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			p, _, _, srv := provider(t)
-			ctx, leave := context.WithCancel(t.Context())
-			defer leave()
-			var calls atomic.Int32
-			srv.Handle("agent.start", func(map[string]any) (any, string) {
-				n := int(calls.Add(1))
-				if c.ended {
-					time.AfterFunc(20*time.Millisecond, leave)
-				}
-				if code := c.answers[min(n, len(c.answers))-1]; code != "" {
-					return nil, code
-				}
-				return map[string]any{"type": "agent_info", "agent": herdrtest.Agent("p-9", "session-1")}, ""
-			})
-			timeout := 5 * time.Second
-			if c.calls == 0 {
-				timeout = 500 * time.Millisecond
-			}
-			got, err := p.EnsureExecution(ctx, runtime.Intent{Name: "a", Kind: "claude", Pane: "p-9", Timeout: timeout})
-			if c.want == "" && (err != nil || got.Outcome != runtime.OutcomeCreated) || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
-				t.Errorf("%+v %v", got, err)
-			}
-			if n := int(calls.Load()); c.calls != 0 && n != c.calls || c.calls == 0 && n < 3 {
-				t.Errorf("herdr was asked %d times", n)
-			}
-			var he *herdr.Error
-			if c.want != "" && !errors.As(err, &he) {
-				t.Errorf("herdr's own error is gone: %v", err)
-			}
-		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package route_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -470,21 +471,117 @@ func TestUpAgainAfterARestartOfHerdrKeepsTheServiceID(t *testing.T) {
 	}
 }
 
-// A shell that stays busy ends the resume. The next one starts the agent in the same pane.
-func TestAResumeAfterABusyShell(t *testing.T) {
-	s := newStoppedRoute(t)
-	s.fix.Fail("agent.start", "agent_pane_busy")
-	op := s.resume()
-	pane := s.world.PaneByLabel("adjutant")
-	if op.State != ops.OpFailed || pane == "" || !strings.Contains(op.Reason, "run the same command again when the pane "+pane+" shows a prompt") {
-		t.Fatalf("%s: %s", op.State, op.Reason)
+// busyShell makes the first n starts of an agent find a shell that is not ready, and calls then
+// at each of them. It returns the panes and the time limits of all starts.
+func (s *stoppedRoute) busyShell(agent string, n int, code string, then func(try int)) func() (panes []string, limits []float64) {
+	s.fix.OnAgentStart(func(p map[string]any) string {
+		if p["name"] != agent {
+			return ""
+		}
+		if n--; n < 0 {
+			return ""
+		}
+		if then != nil {
+			then(n)
+		}
+		return code
+	})
+	return func() (panes []string, limits []float64) {
+		for _, q := range s.srv.Requests() {
+			if q.Method == "agent.start" && q.Params["name"] == agent {
+				pane, _ := q.Params["pane_id"].(string)
+				limit, _ := q.Params["timeout_ms"].(float64)
+				panes, limits = append(panes, pane), append(limits, limit)
+			}
+		}
+		return panes[1:], limits[1:] // without the first start of the route
 	}
-	s.fix.Fail("agent.start", "")
-	s.ends(s.resume(), ops.OpDone)
-	s.wantLabels(1, routeLabels...)
-	if got := s.world.PaneByLabel("adjutant"); got != pane {
-		t.Errorf("the adjutant is in the pane %s, and was refused in %s", got, pane)
-	}
+}
+
+// The shell of a new pane is not ready at once. Herdr says so and starts nothing.
+func TestAnAgentWaitsForTheShellOfItsPane(t *testing.T) {
+	const busy = "agent_pane_busy"
+	t.Run("busy twice", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		asked := s.busyShell(s.p.AdjutantName, 2, busy, nil)
+		s.ends(s.resume(), ops.OpDone)
+		panes, limits := asked()
+		if len(panes) != 3 || panes[0] != panes[2] || limits[2] >= limits[0] {
+			t.Errorf("the starts were in %q with the limits %v", panes, limits)
+		}
+		s.wantLabels(1, routeLabels...)
+	})
+	t.Run("another answer", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		asked := s.busyShell(s.p.AdjutantName, 9, "agent_start_failed", nil)
+		s.ends(s.resume(), ops.OpFailed)
+		if panes, _ := asked(); len(panes) != 1 {
+			t.Errorf("%d starts after an answer that says something else", len(panes))
+		}
+	})
+	t.Run("busy to the end", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		asked := s.busyShell(s.p.AdjutantName, 1<<20, busy, nil)
+		op := s.resume()
+		if op.State != ops.OpFailed || !strings.Contains(op.Reason, "When the pane of the adjutant shows a prompt, run the same command again") {
+			t.Fatalf("%s: %s", op.State, op.Reason)
+		}
+		panes, limits := asked()
+		if left := limits[len(limits)-1]; left < 2000 {
+			t.Errorf("the last start had %v ms left: the wait goes on for all the time of the agent", left)
+		}
+		s.fix.OnAgentStart(nil)
+		s.ends(s.resume(), ops.OpDone)
+		if got := s.world.PaneByLabel("adjutant"); len(panes) < 3 || got != panes[0] {
+			t.Errorf("the adjutant is in the pane %s, and %d starts were refused in %s", got, len(panes), panes[0])
+		}
+		s.wantLabels(1, routeLabels...)
+	})
+	t.Run("busy to the end for the second agent", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		s.busyShell(s.p.OrchestratorName, 1<<20, busy, nil)
+		op := s.resume()
+		if op.State != ops.OpFailed || !strings.Contains(op.Reason, "When the pane of the orchestrator shows a prompt, run: herdsman stop harbor, then resume again") {
+			t.Fatalf("%s: %s", op.State, op.Reason)
+		}
+		// The daemon refuses the next resume for the same reason.
+		if running, err := route.RunningAgents(t.Context(), s.start); err != nil || !slices.Equal(running, []string{s.p.AdjutantName}) {
+			t.Fatalf("%q run: %v", running, err)
+		}
+		s.fix.OnAgentStart(nil)
+		s.stop()
+		s.ends(s.resume(), ops.OpDone)
+		s.wantLabels(1, routeLabels...)
+	})
+	t.Run("the context ends", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+		asked := s.busyShell(s.p.AdjutantName, 1<<20, busy, func(int) { leave() })
+		op, err := s.e.Submit(t.Context(), s.plan())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if op, err = s.e.Drive(ctx, op.ID); err == nil && op.State == ops.OpDone {
+			t.Fatal("the resume ended without an agent")
+		}
+		if panes, _ := asked(); len(panes) != 1 {
+			t.Errorf("%d starts after the context had ended", len(panes))
+		}
+	})
+	t.Run("Herdr restarts between two tries", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		asked := s.busyShell(s.p.AdjutantName, 1, busy, func(int) { s.world.Restart() })
+		op := s.resume()
+		if op.State != ops.OpFailed || !strings.Contains(op.Reason, "After a restart of Herdr") {
+			t.Errorf("%s: %s", op.State, op.Reason)
+		}
+		if panes, _ := asked(); len(panes) != 1 {
+			t.Errorf("the restored pane got a start: %q", panes)
+		}
+		s.stop()
+		s.wantLabels(0)
+	})
 }
 
 // The pane that has the id and the label can be in another workspace. No advice names it then.
