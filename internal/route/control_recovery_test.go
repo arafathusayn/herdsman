@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -81,6 +83,64 @@ func startedAgain(t *testing.T, r *rig, e *ops.Engine, n int) (*route.UpPlan, *o
 		t.Fatalf("start %d: %s: %s", n, op.State, op.Reason)
 	}
 	return p, op
+}
+
+// The way back is only before the next start. After it undo refuses, and neither the new route nor
+// the snapshot loses anything.
+func TestUndoAfterTheNextStartLosesNothing(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run("the folder is kept "+strconv.FormatBool(keep), func(t *testing.T) {
+			r, undo := undoable(t, ops.Retention{})
+			p, start, e, done := deleted(t, r)
+			defer done()
+			old := filepath.Join(p.Inbox, "old")
+			if err := os.WriteFile(old, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			op := drive(t, e, control(t, start, route.VerbDelete, 2, func(q *route.ControlRequest) { q.KeepFolder = keep }).Spec)
+			if op.State != ops.OpDone {
+				t.Fatalf("%s: %s", op.State, op.Reason)
+			}
+			startedAgain(t, r, e, 2)
+			before := []map[string]string{contents(t, p.Folder), contents(t, p.Inbox)}
+			if _, err := undo.Undo(context.Background(), ops.UndoRequest{Snapshot: op.ID}); err == nil || !strings.Contains(err.Error(), "nothing was overwritten") {
+				t.Fatalf("undo after the next start: %v", err)
+			}
+			if after := []map[string]string{contents(t, p.Folder), contents(t, p.Inbox)}; len(before[1]) == 0 || !reflect.DeepEqual(after, before) {
+				t.Errorf("the new route changed from %v to %v", before, after)
+			}
+			// Once the new folders are away, the same undo brings the old ones back.
+			for _, dir := range []string{p.Folder, p.Inbox} {
+				if keep && dir == p.Folder {
+					continue
+				}
+				if err := os.Rename(dir, dir+".new"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := undo.Undo(context.Background(), ops.UndoRequest{Snapshot: op.ID}); err != nil {
+				t.Fatalf("undo with free places: %v", err)
+			}
+			if got := read(t, old); got != "old" {
+				t.Errorf("the old inbox has %q", got)
+			}
+		})
+	}
+}
+
+// contents are the files under dir by their paths.
+func contents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			files[path] = read(t, path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // A route deleted, started and deleted again on one day has a snapshot of each

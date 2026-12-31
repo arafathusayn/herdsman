@@ -251,7 +251,7 @@ func (r *soloRoute) resume() {
 
 func (r *soloRoute) delete(keepFolder bool) {
 	r.t.Helper()
-	res, err := r.c.Route.Delete(r.t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: r.req.Route, Repo: r.repo, Force: true, KeepFolder: keepFolder, KeepWorktrees: true})
+	res, err := r.c.Route.Delete(r.t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: r.req.Route, Repo: r.repo, Force: true, KeepFolder: keepFolder})
 	if err != nil || res.GetResult().GetState() != "done" {
 		r.t.Fatalf("delete: %v %v", res, err)
 	}
@@ -311,7 +311,7 @@ func TestUpDoesNotStartOverWhatAResumeStartedAgain(t *testing.T) {
 			}
 
 			// The way out that the refusal names.
-			r.delete(true)
+			r.delete(false)
 			r.req.Prompt = "begin again"
 			if op := r.start(0); op.State != ops.OpDone {
 				t.Fatalf("up after the delete: %s: %s", op.State, op.Reason)
@@ -396,7 +396,7 @@ func TestAStoppedRouteWithoutItsTaskIsNotResumed(t *testing.T) {
 			}
 
 			// The way that both name gives the agents the task.
-			r.delete(true)
+			r.delete(false)
 			if op := r.start(0); op.State != ops.OpDone {
 				t.Fatalf("up after the delete: %s: %s", op.State, op.Reason)
 			}

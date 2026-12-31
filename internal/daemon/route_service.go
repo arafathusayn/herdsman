@@ -423,7 +423,7 @@ func refuseSecondPair(ctx context.Context, c *coreRuntime, q route.UpRequest, tr
 	if goesOn {
 		adopted = tries[len(tries)-1].start
 	} else {
-		ways = "go on with them with: herdsman up " + q.Route + " --continue, or " + ways
+		ways = "go on with them with:\n  herdsman up " + q.Route + " --continue\nor " + ways
 	}
 	names := route.MayRunOf(ctx, c.provider(q.Core.Socket), operationsOf(tries), adopted)
 	if len(names) == 0 {
@@ -472,10 +472,10 @@ func refuseOther(plan *route.UpPlan, latest *ops.Operation, resume bool) error {
 	}
 	name := route.Describe(latest).Route
 	if !route.SamePlan(plan.Spec, latest) {
-		return rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, prompt, pairing and settings, %s, or %s", goOnWith(name), route.BeginAgain(name))
+		return rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, prompt, pairing and settings, %s\nor %s", goOnWith(name), route.BeginAgain(name))
 	}
 	if !resume && route.WaitsForStartLine(latest) {
-		return rpc.Errorf(rpc.FailedPrecondition, "the route's start waits for a person, who says that it is done with: herdsman up %s --continue; it stopped with: %s", name, latest.Reason)
+		return rpc.Errorf(rpc.FailedPrecondition, "the route's start waits for a person, who says that it is done with:\n  herdsman up %s --continue\nIt stopped with: %s", name, latest.Reason)
 	}
 	return nil
 }
@@ -659,7 +659,7 @@ func planAgain(q route.UpRequest, latest *ops.Operation) (*route.UpPlan, error) 
 }
 
 func goOnWith(name string) string {
-	return "go on with it as it was started, once what it waits for is done, with: herdsman up " + name + " --continue"
+	return "go on with it as it was started, once what it waits for is done, with:\n  herdsman up " + name + " --continue"
 }
 
 func orToday(date string, now time.Time) string {

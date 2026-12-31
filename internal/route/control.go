@@ -346,7 +346,13 @@ func (b *controlBuilder) plan(first stepData) (*ControlPlan, error) {
 		fmt.Fprintf(&text, "- leave out %s, which no start launched\n", name)
 	}
 	if len(b.removed) > 0 {
-		fmt.Fprintf(&text, "removes, with all that is in it:\n  %s\n%s\n", strings.Join(b.removed, "\n  "), wayBack)
+		fmt.Fprintf(&text, "removes, with all that is in it:\n  %s\n", strings.Join(b.removed, "\n  "))
+	}
+	if q.Verb == VerbDelete {
+		if q.KeepFolder {
+			fmt.Fprintln(&text, kept)
+		}
+		fmt.Fprintln(&text, wayBack)
 	}
 	plan := &ControlPlan{Text: text.String()}
 	plan.Spec = ops.Spec{Key: key, Kind: KindOf(q.Verb), Plan: plan.Text, Locks: []string{RouteLock(first.Repo, first.Route)}, Steps: b.steps}
