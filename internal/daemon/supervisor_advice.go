@@ -239,15 +239,26 @@ func (s *Supervisor) backToTheService(ok bool) string {
 	return s.lookHere()
 }
 
-// olderDaemon says in status what helps when the daemon is too old for this client. e is that
-// refusal. overridden is a folder of HERDSMAN_STATE_DIR, which has no service.
-func (s *Supervisor) olderDaemon(e *APIError, l AccountLock, overridden bool) string {
-	what := fmt.Sprintf("The herdsman daemon (%s) is older than this client (%s)", l.Version, s.Version)
-	if e.Code == "version_malformed" {
-		what = "The herdsman daemon sent an invalid version"
+// answering is what is known about the daemon that answered in this folder with version. Its
+// process is in the lock inside the folder, which it holds while it runs. The record of the
+// account can be about another daemon, or about one that has ended.
+func (s *Supervisor) answering(version string) AccountLock {
+	l, path, err := s.holdsFolder(0)
+	if err != nil || path == "" || l.Version != version || !sameFolder(l.PrivateHome, s.PrivateHome) {
+		l = AccountLock{}
 	}
+	l.Version, l.PrivateHome, l.Socket = version, s.PrivateHome, SocketPath(s.PrivateHome)
+	return l
+}
+
+// olderDaemon says in status what helps when the daemon is too old for this client. e is that
+// refusal, with what the daemon answered. overridden is a folder of HERDSMAN_STATE_DIR, which
+// has no service.
+func (s *Supervisor) olderDaemon(e *APIError, overridden bool) string {
+	const byHand = ". Let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then end the daemon where it was started, and start it there again with this herdsman"
+	what := strings.TrimSuffix(e.Message, ".")
 	if overridden {
-		return what + ". Let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then end the daemon where it was started, and start it there again with this herdsman: " + s.command("run")
+		return what + byHand + ": " + s.command("run")
 	}
 	s.begin()
 	found, err := s.look()
@@ -263,7 +274,10 @@ func (s *Supervisor) olderDaemon(e *APIError, l AccountLock, overridden bool) st
 	if next := s.changeOver(found); next != "" {
 		return what + "." + beforeChange + next
 	}
-	return fmt.Sprintf("%s. Its service file %s does not surely run this herdsman (%s) in the folder %s, so look at the file before you change anything", what, s.UnitPath(), s.Binary, s.PrivateHome)
+	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) && !found.loaded {
+		return what + byHand // Such as one with HERDSMAN_STATE_DIR: no restart ends it.
+	}
+	return fmt.Sprintf("%s. The service file %s does not surely run this herdsman (%s) in the folder %s, so look at the file before you change anything", what, s.UnitPath(), s.Binary, s.PrivateHome)
 }
 
 // notInstalled is what start says when there is no service to start. The manager's own error,

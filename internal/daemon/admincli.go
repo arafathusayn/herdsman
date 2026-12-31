@@ -314,13 +314,13 @@ func RunDaemon(a *AdminEnv, args []string) int {
 				return 1
 			}
 			if e, ok := AsAPIError(err); ok && e.Update == "daemon" {
-				l, _ := ReadAccountLock(lockHome)
-				e.Message = sup.olderDaemon(e, l, dir.Overridden)
+				e.Message = sup.olderDaemon(e, dir.Overridden)
 				return a.fail(e)
 			}
 			return a.fail(err)
 		}
-		l, _ := ReadAccountLock(lockHome)
+		hello, _ := c.Hello(ctx)
+		l := sup.answering(hello.DaemonVersion)
 		detail, err := c.DaemonStatus(ctx)
 		if err != nil {
 			return a.fail(err)
@@ -333,7 +333,14 @@ func RunDaemon(a *AdminEnv, args []string) int {
 			if detail.Inspect {
 				fmt.Fprintln(a.Stdout, "inspect mode: reads only, no effects")
 			}
-			fmt.Fprintf(a.Stdout, "daemon %s version %s pid %d socket %s\n", h.Status, l.Version, l.PID, l.Socket)
+			known := "daemon " + h.Status
+			if l.Version != "" {
+				known += " version " + l.Version
+			}
+			if l.PID != 0 {
+				known += fmt.Sprintf(" pid %d", l.PID)
+			}
+			fmt.Fprintln(a.Stdout, known+" socket "+l.Socket)
 			for _, r := range h.Routes {
 				fmt.Fprintf(a.Stdout, "route %s %s %s\n", r.Route, r.Status, strings.Join(r.Flags, ","))
 			}
