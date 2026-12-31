@@ -215,7 +215,7 @@ func (s *Supervisor) startOnce(out *EnsureOutcome) error {
 	out.Enabled, out.Started = did.enabled, did.started
 	if startErr == nil {
 		if _, err := s.waitHello(); err != nil {
-			return fmt.Errorf("%w. Look at it with %s and in %s", err, s.command("status"), s.logPath())
+			return fmt.Errorf("%w. Look at it with%s", err, s.goingOn(s.command("status"), "and in "+s.logPath()))
 		}
 		return nil
 	}
@@ -309,7 +309,7 @@ func (s *Supervisor) ownFile() (installed bool, err error) {
 		return false, nil
 	case err == nil && !st.Mode().IsRegular():
 		if to, err := os.Readlink(path); err == nil && to == os.DevNull && s.goos() != "darwin" {
-			return false, fmt.Errorf("somebody masked %s, so it was left alone; %s", systemdUnit, unmask)
+			return false, fmt.Errorf("somebody masked %s, so it was left alone; to undo that:%s", systemdUnit, sentences(s.toCopy("systemctl --user unmask "+systemdUnit)))
 		}
 		return false, fmt.Errorf("the service file %s is not a regular file, so it was left alone, and %s refuses it too. Look at what it is, and move it away when you do not need it", path, s.command("install"))
 	}
@@ -349,8 +349,6 @@ type loadedUnit struct {
 	enabled                     string // UnitFileState, which not every systemd says; then ""
 }
 
-const unmask = "to undo that: systemctl --user unmask " + systemdUnit
-
 // notOurs says what systemd has, and what a person can do who wants it so. start and install
 // take the settings of others as they are, but neither undoes a mask.
 func (s *Supervisor) notOurs(u loadedUnit) error {
@@ -360,7 +358,9 @@ func (s *Supervisor) notOurs(u loadedUnit) error {
 		next = "to undo that:" + s.toCopy("systemctl --user unmask --runtime "+systemdUnit)
 	case u.state == "masked":
 		// The link of this user in the usual folder is found before. This one is somewhere else.
-		next = fmt.Sprintf("for a mask that stays after a restart of the computer, run systemctl --user unmask %s. For one that does not, run systemctl --user unmask --runtime %s. When neither helps, the mask is for every user, so ask the administrator of this computer", systemdUnit, systemdUnit)
+		next = sentences("for a mask that stays after a restart of the computer, run"+s.inSentence("systemctl --user unmask "+systemdUnit),
+			"For one that does not, run"+s.inSentence("systemctl --user unmask --runtime "+systemdUnit),
+			"When neither helps, the mask is for every user, so ask the administrator of this computer")
 	case !s.fileDecides(u):
 		next = sentences(next, s.lookHere())
 	default:
@@ -480,7 +480,8 @@ func (s *Supervisor) checkAccount() error {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrSchemaOlder):
-		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can: herdsman export <new folder>. %s", path, s.say(s.loadedAdvice().warned()))
+		return errors.New(sentences(fmt.Sprintf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can:", path)+s.toCopy(exportCommand),
+			s.say(s.loadedAdvice().warned())))
 	case errors.Is(err, store.ErrSchemaNewer):
 		return fmt.Errorf("the data is from a newer herdsman: %w", err)
 	}
