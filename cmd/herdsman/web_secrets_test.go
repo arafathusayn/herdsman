@@ -53,6 +53,26 @@ func TestWebSecretsFailClosed(t *testing.T) {
 	}
 }
 
+// madeUpKeys are entries of HERDSMAN_SECRETS with a key where its reference belongs.
+var madeUpKeys = []string{"API_KEY=sk-made-up", "API_KEY=sk-made/up", "sk-made-up", "API-KEY=sk-made-up"}
+
+// No command and no log of the web app shows such a key.
+func TestAKeyInPlaceOfAReferenceIsNotPrinted(t *testing.T) {
+	printer(t, "print-pane", "text")
+	for _, refs := range madeUpKeys {
+		withVerbKeychain(t, refs, mapKeychain{})
+		var stdout, stderr bytes.Buffer
+		verb := run([]string{"print-pane"}, &stdout, &stderr)
+		_, _, web := webSecrets(os.Getenv, mapKeychain{}, &stderr)
+		if verb == nil || web == nil {
+			t.Fatalf("%s: started: %v, %v", refs, verb, web)
+		}
+		if said := stdout.String() + stderr.String() + verb.Error() + web.Error(); strings.Contains(said, "made") {
+			t.Errorf("%s: %q", refs, said)
+		}
+	}
+}
+
 func TestWebSecretsUnsetChangesNothing(t *testing.T) {
 	old := log.Writer()
 	t.Cleanup(func() { log.SetOutput(old) })

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/wtree"
 )
 
@@ -157,4 +158,22 @@ func startDaemon(t *testing.T, binary, private string, env []string) {
 		}
 	}
 	t.Fatal("the daemon did not come up")
+}
+
+// The herdsman that these tests start would ask the real keychain for the secrets that the
+// variable of the caller lists, so the suite takes it out before the first test.
+func TestTheSuiteStartsNothingWithSecretReferences(t *testing.T) {
+	const child = "HERDSMAN_TEST_REFERENCES_CHILD"
+	if os.Getenv(child) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestTheSuiteStartsNothingWithSecretReferences$", "-test.count=1")
+		cmd.Env = append(os.Environ(), child+"=1", secrets.RefsVariable+"=TOKEN=made-up/item")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	out, err := exec.Command("/bin/sh", "-c", `echo "${`+secrets.RefsVariable+`-none}"`).Output()
+	if err != nil || string(out) != "none\n" {
+		t.Errorf("a program of this suite gets %q, %v", out, err)
+	}
 }

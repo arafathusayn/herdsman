@@ -10,9 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 )
+
+// secretsVariable lists what a herdsman reads from the system's keychain when it starts.
+const secretsVariable = "HERDSMAN_SECRETS"
 
 type specCommand struct {
 	Name        string        `json:"name"`
@@ -43,6 +48,7 @@ func program(t *testing.T) string {
 func run(t *testing.T, path string, args ...string) (stdout, stderr []byte, code int) {
 	t.Helper()
 	cmd := exec.Command(path, args...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, secretsVariable+"=") })
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
@@ -55,6 +61,15 @@ func run(t *testing.T, path string, args ...string) (stdout, stderr []byte, code
 		t.Fatalf("%v: %v", args, err)
 	}
 	return out.Bytes(), errOut.Bytes(), code
+}
+
+// A herdsman that these tests start would ask the real keychain for the secrets that the
+// variable of the caller lists.
+func TestTheProgramGetsNoSecretReferences(t *testing.T) {
+	t.Setenv(secretsVariable, "TOKEN=made-up/item")
+	if out, _, code := run(t, "/bin/sh", "-c", `echo "${`+secretsVariable+`-none}"`); code != 0 || string(out) != "none\n" {
+		t.Errorf("exit %d: the program got %q", code, out)
+	}
 }
 
 func TestCLIConformance(t *testing.T) {
