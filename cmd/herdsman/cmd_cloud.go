@@ -740,9 +740,10 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
+	paused := pausedWork(log)
 	health := server.NewHealth(func(ctx context.Context) error {
-		_, err := store.Status(ctx)
-		return errors.Join(now.Right(), err)
+		st, err := store.Status(ctx)
+		return paused(st.LastDate, now.Now(), errors.Join(now.Right(), err))
 	}, log)
 	if err := health.Check(ctx); err != nil {
 		return err
@@ -776,6 +777,26 @@ func serveCloud(ctx context.Context, folder installation.Folder, key installatio
 		log.Warn("the installation is closed after a restore: one admin can sign in, and usage reports have to wait, until herdsman cloud open")
 	}
 	return server.Run(ctx, ln, g, health, log)
+}
+
+// pausedWork gives a function for each check of the server, which gives back the error of that
+// check. It logs once when a date that has not come yet begins to keep the Cloud from taking
+// work in projects, and once when the clock has caught up. After an error it says nothing: the
+// clock can be wrong. Something else can still keep the Cloud from such work.
+func pausedWork(log *slog.Logger) func(last, now time.Time, err error) error {
+	paused := false
+	return func(last, now time.Time, err error) error {
+		switch {
+		case err != nil:
+		case !paused && sqlite.Ahead(last, now):
+			paused = true
+			log.Warn("work in projects is paused: the clock of this Cloud was once ahead, or is behind now, and it takes no such work before its last date. Computers keep it for a while, and not all of it will count", "until", cloudDate(last))
+		case paused && !last.After(now):
+			paused = false
+			log.Info("the clock has caught up with the last date of this Cloud")
+		}
+		return err
+	}
 }
 
 // cloudTools says whether AI tools can read here, and how their callers are told apart.

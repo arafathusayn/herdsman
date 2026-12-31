@@ -530,6 +530,7 @@ For whoever runs the server:
 | `the sealed data was changed or cut off, or the key is another one` | Try the backup key that belongs to this file. If it is the right one, the file is damaged: take another backup. |
 | `the receipt key is not the one of this installation, or the receipts in the backup were changed` | Use the receipt key of the installation that the backup comes from. |
 | `the clock of this computer is behind the last date in the backup` | See step 3 of [Put a backup back](#put-a-backup-back). |
+| `work in projects is paused`, in the log of the server | Look at another clock. If the clock of the server is wrong, set it right and start the server again. If it is right, it was once ahead: nothing helps before the date in the log. See [Limits](#limits). |
 | `WARNING: the last date in this backup is …` | The backup is good. Look at another clock: if the clock of the server is wrong, set it right and start the server again. If it is right, it was once ahead, and a restore needs `--time` while that date is more than a minute ahead. |
 | `nobody with this email is an admin of the whole Cloud there` | Give `--admin` the email of somebody who was an admin when the backup was made. |
 | `IT IS CLOSED after a restore` | See [Put a backup back](#put-a-backup-back), from step 5 on. |
@@ -544,7 +545,7 @@ For whoever runs the server:
 ## Limits
 
 - **A restore does not know what came after the backup.** You have to repeat removals by hand; see [Put a backup back](#put-a-backup-back).
-- **A clock that was once ahead** leaves dates that have not come yet. Until the last of them, the Cloud takes no work in projects. The computers keep it for a while, and not all of it will count then. No command repairs this.
+- **A clock that was once ahead** leaves dates that have not come yet. Until the last of them, the Cloud takes no work in projects. The computers keep it for a while, and not all of it will count then. No command repairs this. The log of the server says `work in projects is paused`, with the date.
 - **Nothing makes a backup by itself**, and nothing deletes old ones.
 - **A list for people.** `herdsman cloud export` writes the projects, the repositories and which belong together into a file that you can read. No command reads it back, and it has no people and no usage in it. Stop the server first:
 

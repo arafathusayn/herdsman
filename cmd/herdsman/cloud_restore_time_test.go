@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +13,29 @@ import (
 	"testing"
 	"time"
 )
+
+func TestThePauseOfWorkIsLoggedOnce(t *testing.T) {
+	var log bytes.Buffer
+	paused, now := pausedWork(slog.New(slog.NewJSONHandler(&log, nil))), time.Now()
+	last, wrong := now.Add(time.Hour), errors.New("the clock is wrong")
+	for _, c := range []struct {
+		now  time.Time
+		err  error
+		want string
+	}{
+		{last, nil, ""}, {last.Add(-time.Minute), nil, ""}, // So little is over at once.
+		{now, wrong, ""}, {now, nil, "is paused"}, {now, nil, ""}, {last.Add(-time.Millisecond), nil, ""},
+		{last, wrong, ""}, {last, nil, "has caught up"}, {last, nil, ""}, {now, nil, "is paused"},
+	} {
+		if err := paused(last, c.now, c.err); err != c.err {
+			t.Errorf("the check gives %v, want %v", err, c.err)
+		}
+		if c.want == "" && log.Len() > 0 || !strings.Contains(log.String(), c.want) {
+			t.Errorf("%v before the last date it says %q, want %q", last.Sub(c.now), log.String(), c.want)
+		}
+		log.Reset()
+	}
+}
 
 // The clock of the server is ten years ahead for a while. The real program says so with a
 // backup, and a restore needs the time of another clock.
@@ -46,10 +72,10 @@ func TestTheRealProgramRestoresDatesThatHaveNotCome(t *testing.T) {
 	}
 	listen := freePort(t)
 	address := "http://" + listen
-	serve := func(folder string) (stop func()) {
+	serve := func(folder string) (stop func() string) {
 		t.Helper()
 		run := startCloud(t, program, append(cloudOptions(folder, key), "--listen", listen)...)
-		return func() {
+		return func() string {
 			t.Helper()
 			if err := run.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatal(err)
@@ -57,6 +83,7 @@ func TestTheRealProgramRestoresDatesThatHaveNotCome(t *testing.T) {
 			if err := run.Wait(); err != nil {
 				t.Fatalf("%v\n%s", err, run.log)
 			}
+			return run.log.String()
 		}
 	}
 	backup := func(folder, out string, says, not []string) string {
@@ -82,7 +109,9 @@ func TestTheRealProgramRestoresDatesThatHaveNotCome(t *testing.T) {
 	do(0, nil, nil, append(append(append([]string{"init"}, cloudOptions(at("cloud"), key)...), cloudSettings...), "--url", address)...)
 	stop := serve(at("cloud"))
 	g.computer(address, "ada@example.org").enter()
-	stop()
+	if log := stop(); strings.Contains(log, "paused") {
+		t.Errorf("a sound Cloud is paused:\n%s", log)
+	}
 	backup("cloud", "sound", nil, []string{"WARNING"})
 	// A time that is over is refused for a sound copy too, and before all else.
 	restore(1, []string{"more than 5 minutes before the clock"}, nil, "sound", "new", "--time", now(-6*time.Minute))
@@ -135,6 +164,9 @@ func TestTheRealProgramRestoresDatesThatHaveNotCome(t *testing.T) {
 	if p := g.computer(address, "ada@example.org").enter(); !p.GetPlatformAdmin() {
 		t.Errorf("ada is %v", p)
 	}
-	stop()
+	log := stop()
+	if got := dateAfter(log, `"until":"`); strings.Count(log, "work in projects is paused") != 1 || got.Before(date) || got.After(date.Add(time.Second)) {
+		t.Errorf("the log does not say once that work is paused until %v:\n%s", date, log)
+	}
 	backup("new", "again", []string{"WARNING"}, nil)
 }

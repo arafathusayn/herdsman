@@ -18,6 +18,8 @@ type Status struct {
 	Since time.Time
 	// Last is the number of the last receipt.
 	Last int64
+	// LastDate is the last date that was written for anything. See Ahead.
+	LastDate time.Time
 	// Recovery says to a person what happens when the disk is lost.
 	Recovery string
 }
@@ -26,8 +28,9 @@ type Status struct {
 func (s *Store) Status(ctx context.Context) (Status, error) {
 	st := Status{Recovery: recovery}
 	err := s.Read(ctx, func(v View) error {
-		_, err := v.one("SELECT id, epoch, epoch_at, (SELECT MAX(number) FROM receipt) FROM installation", nil, func(r sqlitefile.Row) {
+		_, err := v.one("SELECT id, epoch, epoch_at, (SELECT MAX(number) FROM receipt), latest_at FROM installation", nil, func(r sqlitefile.Row) {
 			st.Installation, st.Epoch, st.Since, st.Last = r.Text(0), r.Text(1), time.UnixMilli(r.Int64(2)).UTC(), r.Int64(3)
+			st.LastDate = time.UnixMilli(r.Int64(4)).UTC()
 		})
 		return err
 	})

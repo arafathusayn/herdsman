@@ -52,7 +52,7 @@ While it is closed, nobody can work with the Cloud. A computer drops its oldest 
 
 A backup keeps people who are purged later. Nothing deletes old backups.
 
-After a restore with `--time`, no work in projects is taken until the last date has come, as before it ([ADR 0050](0050-what-counts-as-usage-in-the-cloud.md)). A written time cannot repair that: a membership that ended under the wrong clock would take new work.
+After a restore with `--time`, no work in projects is taken until the last date has come, as before it ([ADR 0050](0050-what-counts-as-usage-in-the-cloud.md)). A written time cannot repair that: a membership that ended under the wrong clock would take new work. The log of the server says so at its start and when it begins, with the date, and also when the clock has caught up.
 
 The restored installation has the same receipt key and the same ids. When the old server still runs, there are two, and nothing notices.
 
