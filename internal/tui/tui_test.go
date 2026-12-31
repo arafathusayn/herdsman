@@ -219,6 +219,59 @@ func paintAll(t *testing.T, r *renderer, frames ...string) []string {
 	return out
 }
 
+func TestWrap(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		cols int
+		want []string
+	}{
+		{"", 5, []string{""}},
+		{"fits", 4, []string{"fits"}},
+		{"one two three", 7, []string{"one two", "three"}},
+		{"one two three", 8, []string{"one two", "three"}},
+		{"one  two", 4, []string{"one ", "two"}},
+		{"abcdefgh", 3, []string{"abc", "def", "gh"}},
+		{"\u4e16\u754c\u4e16", 5, []string{"\u4e16\u754c", "\u4e16"}},
+		{"\u4e16", 1, []string{"\u4e16"}},
+		{"\u4e16ab", 1, []string{"\u4e16", "a", "b"}},
+		{"no width yet", 0, []string{"no width yet"}},
+	} {
+		if got := Wrap(c.line, c.cols); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("Wrap(%q, %d) = %q, want %q", c.line, c.cols, got, c.want)
+		}
+	}
+}
+
+// Both are for lines without styles. One with styles still ends, at every width.
+func TestWrapAndCutBearStyles(t *testing.T) {
+	for _, line := range []string{"\x1b[1mab", "\x1b[1m\u4e16b", "  \x1b[1mone two\x1b[0m three"} {
+		for cols := range 12 {
+			if len(Wrap(line, cols)) == 0 || len(Cut(line, cols)) == 0 {
+				t.Errorf("%q in %d cells has no row", line, cols)
+			}
+		}
+	}
+}
+
+func TestCut(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		cols int
+		want []string
+	}{
+		{"  fits", 6, []string{"  fits"}},
+		{"  one two three four", 12, []string{"  one two th", "... ree four"}},
+		{"  /a/very/long/path/here", 12, []string{"  /a/very/lo", "... ng/path/", "... here"}},
+		{"  one two", 5, []string{"  one", " two"}},
+		{"\u4e16ab", 1, []string{"\u4e16", "a", "b"}},
+		{"  no width yet", 0, []string{"  no width yet"}},
+	} {
+		if got := Cut(c.line, c.cols); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("Cut(%q, %d) = %q, want %q", c.line, c.cols, got, c.want)
+		}
+	}
+}
+
 func TestRendererPaintsOnlyChangedLines(t *testing.T) {
 	r := &renderer{w: &bytes.Buffer{}, cols: 80, rows: 24}
 	got := paintAll(t, r, "a\nb\nc", "a\nB\nc", "a\nB\nc")

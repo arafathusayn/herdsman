@@ -392,7 +392,7 @@ func TestADeletedRouteNeedsAPolicyFileAgain(t *testing.T) {
 	onBothBackends(t, func(t *testing.T, onCore bool) {
 		r := newPolicyRoute(t, onCore)
 		r.failed(nil)
-		res, err := r.c.Route.Delete(t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: r.req.GetRoute(), Repo: r.repo, Force: true, KeepWorktrees: true})
+		res, err := r.c.Route.Delete(t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: r.req.GetRoute(), Repo: r.repo, Force: true})
 		if err != nil || res.GetResult().GetState() != "done" {
 			t.Fatalf("delete: %+v %v", res, err)
 		}

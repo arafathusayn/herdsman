@@ -242,7 +242,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		// The supervisor's unit is the account's only one; a daemon on an
 		// overridden state directory must never replace it.
 		if dir.Overridden {
-			return a.usage(cmd + " manages the account's supervised daemon; unset " + statedir.Env + " for that one. " + sup.byHand(ph, "", "To run the daemon of this folder in the foreground").String())
+			return a.usage(cmd + " manages the account's supervised daemon; unset " + statedir.Env + " for that one. " + sup.say(sup.byHand(ph, "", "To run the daemon of this folder in the foreground")))
 		}
 	}
 	lockHome := dir.LockHome(sup.Home)

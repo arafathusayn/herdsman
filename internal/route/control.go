@@ -345,6 +345,15 @@ func (b *controlBuilder) plan(first stepData) (*ControlPlan, error) {
 	for _, name := range b.unstarted {
 		fmt.Fprintf(&text, "- leave out %s, which no start launched\n", name)
 	}
+	if len(b.removed) > 0 {
+		fmt.Fprintf(&text, "removes, with all that is in it:\n  %s\n", strings.Join(b.removed, "\n  "))
+	}
+	if q.Verb == VerbDelete {
+		if q.KeepFolder {
+			fmt.Fprintln(&text, kept)
+		}
+		fmt.Fprintln(&text, wayBack)
+	}
 	plan := &ControlPlan{Text: text.String()}
 	plan.Spec = ops.Spec{Key: key, Kind: KindOf(q.Verb), Plan: plan.Text, Locks: []string{RouteLock(first.Repo, first.Route)}, Steps: b.steps}
 	return plan, nil
@@ -360,7 +369,9 @@ type controlBuilder struct {
 	// enrollment is the generation of the pair that a resume of a stopped
 	// route starts, or zero.
 	enrollment int
-	steps      []ops.StepSpec
+	// removed are the paths that a delete takes away.
+	removed []string
+	steps   []ops.StepSpec
 }
 
 // beginEnrollment takes the generation after every one the pair's names had.
@@ -555,6 +566,7 @@ func (b *controlBuilder) remove(dest string) {
 	if b.q.KeepFolder {
 		targets = targets[1:]
 	}
+	b.removed = targets
 	data := func() stepData {
 		return b.with(func(d *stepData) {
 			d.Control = b.control()

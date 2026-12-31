@@ -31,7 +31,7 @@ func TestAJournaledStartIsHeldToTodaysPolicy(t *testing.T) {
 	if err := route.AdmitJournaled(policy.Policy{}, open); err != nil {
 		t.Errorf("trusted-local: %v", err)
 	}
-	if err := route.AdmitJournaled(restricted, open); err == nil || !strings.Contains(err.Error(), "sandbox") {
+	if err := route.AdmitJournaled(restricted, open); err == nil || !strings.Contains(err.Error(), "sandbox") || !strings.HasSuffix(err.Error(), route.BeginAgain("open")) {
 		t.Errorf("a start without a sandbox: %v", err)
 	}
 	prelude := journal("prelude", func(q *route.UpRequest) { q.NoAdjutant, q.OrchestratorCommand = true, "true && codex" })

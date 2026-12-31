@@ -204,7 +204,7 @@ func (s *Supervisor) taken() (by string, err error) {
 // look holds a lock for a moment, in which a daemon that starts cannot take it.
 func (s *Supervisor) waitFor(by string) error {
 	if _, err := s.waitHello(); err != nil {
-		return fmt.Errorf("%w; %s. It was left alone; look at it with: %s", err, by, s.command("status"))
+		return fmt.Errorf("%w; %s. It was left alone; look at it with:%s", err, by, sentences(s.toCopy(s.command("status"))))
 	}
 	return nil
 }
@@ -315,10 +315,10 @@ func (s *Supervisor) ownFile() (installed bool, err error) {
 	}
 	have, err := readSmall(path, maxUnit)
 	if err != nil {
-		return false, fmt.Errorf("the service file cannot be read (%v). %s", err, s.loadedAdvice())
+		return false, fmt.Errorf("the service file cannot be read (%v). %s", err, s.say(s.loadedAdvice()))
 	}
 	if !s.wouldWrite(string(have)) {
-		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone. %s", path, s.Binary, s.loadedAdvice())
+		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone. %s", path, s.Binary, s.say(s.loadedAdvice()))
 	}
 	return true, nil
 }
@@ -331,7 +331,7 @@ func (s *Supervisor) checkLoaded() error {
 	if text, err := readSmall(path, maxUnit); err != nil {
 		return fmt.Errorf("the service file cannot be read (%v)", err)
 	} else if !s.wouldWrite(string(text)) {
-		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more. %s", path, s.Binary, s.loadedAdvice())
+		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more. %s", path, s.Binary, s.say(s.loadedAdvice()))
 	}
 	u, err := s.loadedUnit()
 	if err != nil {
@@ -354,19 +354,19 @@ const unmask = "to undo that: systemctl --user unmask " + systemdUnit
 // notOurs says what systemd has, and what a person can do who wants it so. start and install
 // take the settings of others as they are, but neither undoes a mask.
 func (s *Supervisor) notOurs(u loadedUnit) error {
-	next := "look at it with: systemctl --user cat " + systemdUnit
+	next := "look at it with:" + s.toCopy("systemctl --user cat "+systemdUnit)
 	switch {
 	case u.state == "masked" && u.enabled == "masked-runtime":
-		next = "to undo that: systemctl --user unmask --runtime " + systemdUnit
+		next = "to undo that:" + s.toCopy("systemctl --user unmask --runtime "+systemdUnit)
 	case u.state == "masked":
 		// The link of this user in the usual folder is found before. This one is somewhere else.
 		next = fmt.Sprintf("for a mask that stays after a restart of the computer, run systemctl --user unmask %s. For one that does not, run systemctl --user unmask --runtime %s. When neither helps, the mask is for every user, so ask the administrator of this computer", systemdUnit, systemdUnit)
 	case !s.fileDecides(u):
-		next += ". " + s.lookHere()
+		next = sentences(next, s.lookHere())
 	default:
-		next += ". " + s.serviceAdvice("start").String()
+		next = sentences(next, s.say(s.serviceAdvice("start")))
 	}
-	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes, so it was left alone; %s", systemdUnit, u.state, u.file, u.dropIns, u.stale, next)
+	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes, so it was left alone; %s", systemdUnit, u.state, u.file, u.dropIns, u.stale, sentences(next))
 }
 
 // fileDecides reports whether the service file surely says which program systemd runs in which
@@ -380,7 +380,7 @@ func (s *Supervisor) fileDecides(u loadedUnit) bool {
 // systemd would run.
 func (s *Supervisor) loadedAdvice() way {
 	if !s.decided() {
-		return way{why: "It is not sure that systemd runs what the service file says, so look at it before you change anything: systemctl --user cat " + systemdUnit, lead: "Look at the daemon with", command: s.command("status")}
+		return way{why: "It is not sure that systemd runs what the service file says, so look at it before you change anything:" + s.toCopy("systemctl --user cat "+systemdUnit), lead: "Look at the daemon with", command: s.command("status")}
 	}
 	return s.serviceAdvice("start")
 }
@@ -480,11 +480,11 @@ func (s *Supervisor) checkAccount() error {
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrSchemaOlder):
-		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can: herdsman export <new folder>. %s", path, s.loadedAdvice().warned())
+		return fmt.Errorf("the data in %s is from an earlier herdsman, or empty. A start converts it for good. For a way back, first make an export with that earlier version, because only that one can: herdsman export <new folder>. %s", path, s.say(s.loadedAdvice().warned()))
 	case errors.Is(err, store.ErrSchemaNewer):
 		return fmt.Errorf("the data is from a newer herdsman: %w", err)
 	}
-	return fmt.Errorf("the data cannot be checked: %w. A start can fail or convert it. %s", err, s.loadedAdvice())
+	return fmt.Errorf("the data cannot be checked: %w. A start can fail or convert it. %s", err, s.say(s.loadedAdvice()))
 }
 
 func accountIn(folder string) string { return filepath.Join(folder, "daemon", "account.db") }
@@ -541,7 +541,7 @@ func (a *AdminEnv) EnsureRunning(ctx context.Context) error {
 	s := a.supervisor(home, usual.Root, "")
 	if dir.Overridden || filepath.Clean(dir.Root) != usual.Root {
 		why := fmt.Sprintf("no daemon runs for the folder %s, and only the one for %s is started by itself", dir.Root, usual.Root)
-		return errors.New(s.byHand(dir.Root, why, "To start this one in another terminal, with the same environment").String())
+		return errors.New(s.say(s.byHand(dir.Root, why, "To start this one in another terminal, with the same environment")))
 	}
 	if homeErr != nil {
 		return homeErr
@@ -565,8 +565,8 @@ func (a *AdminEnv) StartUnasked(ctx context.Context) error {
 	if err := advice.Unasked(); err != nil || advice.s == nil {
 		return cmp.Or(err, errors.New("the folder of the daemon is not known"))
 	}
-	advice.s.unasked = true
-	defer func() { advice.s.unasked = false }()
+	advice.s.unasked, advice.s.rows = true, true
+	defer func() { advice.s.unasked, advice.s.rows = false, false }()
 	_, err := advice.s.Ensure(ctx, func(Ensured) {})
 	return err
 }

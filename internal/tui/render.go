@@ -146,6 +146,53 @@ func Truncate(s string, cols int) string {
 	return b.String()
 }
 
+// Wrap splits a line without styles into rows of at most cols cells, at a space where a row has
+// one. Only that space is lost. With no width yet, the line stays whole. A character that is wider
+// than cols has a row of its own.
+func Wrap(line string, cols int) []string {
+	var rows []string
+	for cols > 0 && Width(line) > cols {
+		n := fitting(line, cols)
+		if n == len(line) {
+			break
+		}
+		next := n
+		if i := strings.LastIndexByte(line[:n+1], ' '); i > 0 {
+			n, next = i, i+1
+		}
+		rows, line = append(rows, line[:n]), line[next:]
+	}
+	return append(rows, line)
+}
+
+// moreOf marks a row that goes on with the one before it.
+const moreOf = "... "
+
+// Cut splits a line without styles into rows of at most cols cells and loses nothing. Each row
+// after the first begins with a mark, so that a command is not taken for more than one.
+func Cut(line string, cols int) []string {
+	var rows []string
+	mark := ""
+	for cols > 0 && Width(mark+line) > cols {
+		n := fitting(line, cols-len(mark))
+		if n == len(line) {
+			break
+		}
+		rows, line = append(rows, mark+line[:n]), line[n:]
+		if cols > 2*len(moreOf) {
+			mark = moreOf
+		}
+	}
+	return append(rows, mark+line)
+}
+
+// fitting is how many bytes of line fit into cols cells, and at least its first character. For a
+// line with styles it is only a bound.
+func fitting(line string, cols int) int {
+	_, first := utf8.DecodeRuneInString(line)
+	return min(max(len(Truncate(line, cols)), first), len(line))
+}
+
 // renderer paints frames in the normal screen, so that a form scrolls with the
 // terminal and what was typed stays visible afterwards. Only changed lines are
 // written. The cursor rests on the frame's last line.

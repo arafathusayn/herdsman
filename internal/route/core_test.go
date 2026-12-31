@@ -770,7 +770,7 @@ func TestTheWayOnAfterAFailedSetupOnCore(t *testing.T) {
 	p := r.plan(q)
 	failed := drive(t, e, p.Spec)
 	said := lastError(failed)
-	if failed.State != ops.OpFailed || !strings.Contains(said, "exited 1. If the setup failed, ") || !strings.Contains(said, "repeat the full herdsman up command, without --continue") || strings.Contains(said, "--step") {
+	if failed.State != ops.OpFailed || !strings.Contains(said, "exited 1. If the setup failed, ") || !strings.Contains(said, "repeat the full herdsman up command, without --continue") || !strings.Contains(said, "can report the same failure without running again") || strings.Contains(said, "--step") {
 		t.Fatalf("%s: %s", failed.State, said)
 	}
 	// Only another command runs, although this one would go well now.

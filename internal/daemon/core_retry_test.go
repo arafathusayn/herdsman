@@ -8,6 +8,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/ops"
+	"github.com/arafathusayn/herdsman/internal/route"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -70,7 +71,7 @@ func upAfterAFailedCoreStart(t *testing.T, way string) {
 		if codeOf(err) != rpc.FailedPrecondition {
 			t.Fatalf("%s: %v", when, err)
 		}
-		for _, want := range []string{"adjutant", "herdsman up harbor --continue", "herdsman delete harbor --force"} {
+		for _, want := range []string{"adjutant", "\n  herdsman up harbor --continue\nor " + route.BeginAgain("harbor")} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("%s: %v does not say %q", when, err, want)
 			}
@@ -105,7 +106,7 @@ func upAfterAFailedCoreStart(t *testing.T, way string) {
 		w.Core.Fail("terminal.list", "internal")
 		refused("an unreadable core with an ended agent", up(nil))
 	case "delete":
-		res, err := c.Route.Delete(t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: coreUp(repo).Route, Repo: repo, Force: true, KeepWorktrees: true})
+		res, err := c.Route.Delete(t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: coreUp(repo).Route, Repo: repo, Force: true})
 		if err != nil || res.GetResult().GetState() != "done" {
 			t.Fatalf("delete: %+v %v", res, err)
 		}

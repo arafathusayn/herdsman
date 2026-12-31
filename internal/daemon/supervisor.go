@@ -125,7 +125,9 @@ type Supervisor struct {
 	// unasked is a start that nobody asked for: Ensure then makes no service file, and starts
 	// one over an empty database too.
 	unasked bool
-	ctx     context.Context // the running command's; nil: it cannot be cancelled
+	// rows is for a caller that shows more than one line: each command then has one of its own.
+	rows bool
+	ctx  context.Context // the running command's; nil: it cannot be cancelled
 }
 
 func (s *Supervisor) context() context.Context {
@@ -634,7 +636,11 @@ func (s *Supervisor) enableNow() (orders, error) {
 	// systemd also reads units from folders that Installed does not know.
 	if err != nil && !s.Installed() {
 		if u, lookErr := s.loadedUnit(); lookErr == nil && u.state == "not-found" {
-			err = fmt.Errorf("%w (%v)", s.notInstalled(), err)
+			gap := " "
+			if s.rows {
+				gap = "\n" // The text before it can end with a command.
+			}
+			err = fmt.Errorf("%w%s(%v)", s.notInstalled(), gap, err)
 		} else {
 			err = fmt.Errorf("%w. %s", err, s.lookHere())
 		}

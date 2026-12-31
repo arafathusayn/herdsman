@@ -705,6 +705,56 @@ func TestForcedDeleteStopsAgentsFirst(t *testing.T) {
 	}
 }
 
+// A person sees what a delete takes away, what stays, and the way back, before it is confirmed.
+func TestThePlanOfADeleteNamesWhatItRemoves(t *testing.T) {
+	r, _ := recoverable(t)
+	p, start, _, done := deleted(t, r)
+	defer done()
+	const (
+		head = "\nremoves, with all that is in it:\n  "
+		kept = "\nkeeps the route folder, also the old task in 00-route.md and the results of its setup, which a new start can take over"
+		back = "\nto restore the removed folders, use the herdsman undo command that the delete prints, before you start again. Undo needs the snapshot and overwrites no changed folder. The restored route stays stopped.\n"
+	)
+	for _, force := range []bool{false, true} {
+		for keep, says := range map[bool]string{false: head + p.Folder + "\n  " + p.Inbox, true: head + p.Inbox + kept} {
+			got := control(t, start, route.VerbDelete, 2, func(q *route.ControlRequest) { q.Force, q.KeepFolder = force, keep }).Text
+			if !strings.HasSuffix(got, says+back) {
+				t.Errorf("force %v, the folder kept %v:\n%s", force, keep, got)
+			}
+		}
+	}
+	if got := control(t, start, route.VerbStop, 2).Text; strings.Contains(got, "removes") || strings.Contains(got, "undo") {
+		t.Errorf("a stop removes nothing:\n%s", got)
+	}
+}
+
+// Without an adjutant there is no inbox, and with a kept folder nothing goes. The way back stands
+// there all the same.
+func TestThePlanOfADeleteThatRemovesNoPath(t *testing.T) {
+	r, _ := recoverable(t)
+	q := r.request("claude --model opus", "codex")
+	q.NoAdjutant, q.AdjutantCommand = true, ""
+	p := r.plan(q)
+	r.attest(p.Key)
+	e, done := r.engine()
+	defer done()
+	start := drive(t, e, p.Spec)
+	got := control(t, start, route.VerbDelete, 1, func(q *route.ControlRequest) { q.Force, q.KeepFolder = true, true }).Text
+	if strings.Contains(got, "removes, with") || !strings.Contains(got, "\nkeeps the route folder, ") || !strings.Contains(got, "\nto restore the removed folders, ") {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+func TestBeginAgainSaysWhatGoes(t *testing.T) {
+	const want = "begin again with this command, and then up:\n  herdsman delete r1 --force\n" +
+		"Unless the route still has tasks, it ends the agents and removes the inbox, if any, and the route folder with its contracts, reports and reviews. " +
+		"It asks first, and prints the command that restores them; use that before you start again, because undo overwrites no changed folder. " +
+		"With --keep-folder the folder stays, but a new start can then take over the old task and setup"
+	if got := route.BeginAgain("r1"); got != want {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestKeepFolderAndKeepWorktrees(t *testing.T) {
 	r, _ := recoverable(t)
 	p, start, e, done := deleted(t, r)

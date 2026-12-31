@@ -16,6 +16,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/tui"
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
+	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -179,13 +180,21 @@ func foundHarnesses() []string {
 func upPlan(argv []string) string {
 	text, planned := planProgram(argv)
 	text = strings.TrimRight(text, "\n")
+	const said = "herdsman up: "
+	at := strings.LastIndex("\n"+text, "\n"+said)
+	if planned || at < 0 {
+		return text
+	}
+	// Warnings can stand before it.
+	before, why := text[:at], text[at+len(said):]
+	socket, err := client.SocketPath(os.Getenv)
 	switch {
-	case planned:
-	case strings.Contains(text, notStarted):
-		return "There is no plan to show, and the route cannot start yet: " + strings.Replace(text, "herdsman up: ", "", 1) + "\n" +
+	case err != nil:
+	case strings.HasPrefix(why, "the daemon is not running (socket "+socket+"), "+notStarted):
+		return before + "There is no plan to show, and the route cannot start yet:\n" + why + "\n" +
 			"Once that is fixed, confirm to try again. The command looks again before it starts anything."
-	case strings.Contains(text, rpc.NotRunning):
-		return "There is no plan to show, because the daemon is not running.\n" +
+	case why == (&rpc.NotRunningError{Socket: socket}).Error():
+		return before + "There is no plan to show, because the daemon is not running.\n" +
 			"If you confirm, herdsman tries to start the installed service and then the route, without showing a plan.\n" +
 			"To see the plan first, cancel, and try again when the daemon runs."
 	}

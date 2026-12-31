@@ -251,7 +251,7 @@ func (r *soloRoute) resume() {
 
 func (r *soloRoute) delete(keepFolder bool) {
 	r.t.Helper()
-	res, err := r.c.Route.Delete(r.t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: r.req.Route, Repo: r.repo, Force: true, KeepFolder: keepFolder, KeepWorktrees: true})
+	res, err := r.c.Route.Delete(r.t.Context(), &daemonv1.RouteServiceDeleteRequest{Route: r.req.Route, Repo: r.repo, Force: true, KeepFolder: keepFolder})
 	if err != nil || res.GetResult().GetState() != "done" {
 		r.t.Fatalf("delete: %v %v", res, err)
 	}
@@ -274,7 +274,7 @@ func (r *soloRoute) refused(when string) []string {
 	for _, dry := range []bool{true, false} {
 		for _, goOn := range []bool{false, true} {
 			err := r.up(dry, goOn)
-			if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "herdsman delete harbor --force") {
+			if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), route.BeginAgain("harbor")) {
 				r.t.Fatalf("%s: up (dry run %v, continue %v): %v", when, dry, goOn, err)
 			}
 			said = append(said, err.Error())
@@ -382,7 +382,7 @@ func TestAStoppedRouteWithoutItsTaskIsNotResumed(t *testing.T) {
 			before := r.operations()
 			for _, dry := range []bool{true, false} {
 				_, err := r.c.Route.Resume(t.Context(), &daemonv1.RouteServiceResumeRequest{Route: r.req.Route, Repo: r.repo, DryRun: dry, Caller: r.req.Caller})
-				if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "got its task") || !strings.Contains(err.Error(), "herdsman delete harbor --force") {
+				if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "got its task") || !strings.Contains(err.Error(), route.BeginAgain("harbor")) {
 					t.Fatalf("resume (dry run %v): %v", dry, err)
 				}
 			}

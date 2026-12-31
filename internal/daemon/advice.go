@@ -87,7 +87,7 @@ func (a Advice) Missing(what, socket string, warned bool) string {
 	if warned {
 		p = p.warned()
 	}
-	return what + ". " + p.String()
+	return what + ". " + a.s.say(p)
 }
 
 // NotStarted is in each text of Unasked.
@@ -95,11 +95,13 @@ const NotStarted = "and this command does not start it"
 
 // Unasked is why a command must not start the daemon of this folder by itself, or nil when that
 // surely converts nothing. A state folder has no service to start. A person can still start it by
-// name, but cannot take a conversion back.
+// name, but cannot take a conversion back. Each command has a line of its own in it.
 func (a Advice) Unasked() error {
 	if a.s == nil {
 		return nil // The start itself says what is wrong with the folder.
 	}
+	a.s.rows = true
+	defer func() { a.s.rows = false }()
 	socket := SocketPath(a.dir.Root)
 	what := "the daemon is not running (socket " + socket + "), " + NotStarted
 	err := convertsNothing(a.dir.Root)
@@ -122,6 +124,8 @@ func (a Advice) Preview() error {
 	if err := a.Unasked(); err != nil || a.s == nil {
 		return err
 	}
+	a.s.rows = true
+	defer func() { a.s.rows = false }()
 	a.s.begin()
 	by, err := a.s.taken()
 	if err == nil && by == "" {

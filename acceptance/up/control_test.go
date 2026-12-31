@@ -52,7 +52,9 @@ func TestALeftPendingPairIsReportedAndTheRouteCanBeDeleted(t *testing.T) {
 	if _, err := os.Stat(folder); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the route folder stayed: %v", err)
 	}
-	_, id, ok := strings.Cut(done, "herdsman undo ")
+	// The text before the delete names the command too, without an id.
+	_, id, ok := strings.Cut(done, "\nto restore it: herdsman undo ")
+	id, _, _ = strings.Cut(id, "\n")
 	if !ok {
 		t.Fatalf("delete does not say how to undo it:\n%s", done)
 	}

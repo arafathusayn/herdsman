@@ -493,7 +493,7 @@ func admitStep(p policy.Policy, st ops.Step, d stepData) error {
 	if lacks == "" {
 		return nil
 	}
-	return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; delete the route and start it again", st.Name, lacks)
+	return fmt.Errorf("profile restricted: the start was planned under another profile, and its step %q %s; %s", st.Name, lacks, BeginAgain(d.Route))
 }
 
 // onlyChannelEnv reports whether env holds no name but those herdsman itself
