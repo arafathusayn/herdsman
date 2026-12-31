@@ -294,12 +294,13 @@ func TestTheSignInsAreCheckedBesideEachOther(t *testing.T) {
 	s.inner.cfg.Secrets = &stuckSecrets{Secrets: s.keychain, stuck: []string{"sign-in/a-stuck", "sign-in/b-stuck"}}
 	s.inner.restart()
 	s.authRPC = authRPC{s.inner.d}
-	for deadline := time.Now().Add(5 * time.Second); !s.open(); time.Sleep(5 * time.Millisecond) {
+	// The port is open before that too, for what the last daemon left.
+	for deadline := time.Now().Add(5 * time.Second); !s.open() || !s.d.signInChecked("acme"); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("it waits for the others")
 		}
 	}
-	if !s.d.signInChecked("acme") || s.d.signInChecked("a-stuck") || s.d.signInChecked("b-stuck") {
+	if s.d.signInChecked("a-stuck") || s.d.signInChecked("b-stuck") {
 		t.Error("another one is checked")
 	}
 }
