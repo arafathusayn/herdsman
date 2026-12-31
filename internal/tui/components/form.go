@@ -265,6 +265,20 @@ func (f Form) submit() (tui.Model, tui.Cmd) {
 	return f, nil
 }
 
+// planKeys are the words for the keys below a plan, the longest first.
+var planKeys = []string{"Enter runs  Shift-Tab goes back  Esc cancels", "Enter runs  Shift-Tab back  Esc cancels", "Enter runs  Esc cancels"}
+
+// widest is the first of the texts that fits in cols cells, or the last one. With no width yet,
+// it is the first.
+func widest(cols int, texts []string) string {
+	for _, text := range texts {
+		if cols <= 0 || tui.Width(text) <= cols {
+			return text
+		}
+	}
+	return texts[len(texts)-1]
+}
+
 // View draws the current screen.
 func (f Form) View() string {
 	st := f.style
@@ -272,7 +286,7 @@ func (f Form) View() string {
 	b.WriteString(st.Bold(tui.Clean(f.title)))
 	if f.planning {
 		b.WriteString("\n\n" + f.viewer.View(st) + "\n")
-		b.WriteString(st.Dim("Enter runs  Shift-Tab goes back  Esc cancels"))
+		b.WriteString(st.Dim(widest(f.cols, planKeys)))
 		return b.String()
 	}
 	b.WriteString("\n")
