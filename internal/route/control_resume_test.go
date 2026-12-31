@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -270,6 +271,97 @@ func TestAResumeAfterAFailedOneTakesItsOpenPanes(t *testing.T) {
 	}
 	s.ends(s.resume(), ops.OpDone)
 	s.wantLabels(1, routeLabels...)
+}
+
+// Another server has a workspace of the same name, whose panes have the ids that are on record.
+// They are a person's: only the same terminal is the same pane.
+func TestTheSameIDOnAnotherServerIsAnotherPane(t *testing.T) {
+	for _, point := range []string{"step:0:applied", "step:0:done"} {
+		t.Run(point, func(t *testing.T) {
+			s := newStoppedRoute(t)
+			s.crashOn = point
+			crashDrive(t, s.e, s.plan())
+			theirs, err := os.ReadFile(s.record("pane-for-adjutant"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.world.NewServer()
+			if err := s.e.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			s.wantLabels(1, append([]string{""}, routeLabels...)...)
+			if s.world.PaneByLabel("adjutant") == string(theirs) {
+				t.Error("the adjutant took the person's pane")
+			}
+			s.stop()
+			s.wantLabels(1, "")
+		})
+	}
+	t.Run("after a failed resume", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		s.fix.Fail("tab.create", "internal")
+		s.ends(s.resume(), ops.OpFailed)
+		s.fix.Fail("tab.create", "")
+		theirs := s.world.PaneByLabel("adjutant")
+		for _, label := range []string{"adjutant", "orchestrator"} {
+			s.fix.SetAgent(s.world.PaneByLabel(label), nil)
+		}
+		s.world.NewServer()
+		if op := s.resume(); op.State != ops.OpFailed || !strings.Contains(op.Reason, "the pane "+theirs+" has its label") {
+			t.Errorf("%s: %s", op.State, op.Reason)
+		}
+		s.stop()
+		s.wantLabels(1, "adjutant", "orchestrator")
+	})
+	t.Run("a start that recorded no terminal", func(t *testing.T) {
+		s := newStoppedRoute(t)
+		s.crashOn = "step:0:done"
+		crashDrive(t, s.e, s.plan())
+		kept, err := filepath.Glob(filepath.Join(s.p.Folder, ".steps", "pane-terminal-*"))
+		if err != nil || len(kept) == 0 {
+			t.Fatal(kept, err)
+		}
+		for _, path := range kept {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.e.Recover(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s.wantLabels(1, routeLabels...)
+	})
+}
+
+// A first start that was cut off takes its first pane by the terminal too.
+func TestAStartTakesItsFirstPaneByTheTerminal(t *testing.T) {
+	r := newRig(t)
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	e, done := r.engine()
+	defer done()
+	r.crashOn = "step:" + strconv.Itoa(stepIndex(t, p.Spec, "route.workspace")) + ":done"
+	crashDrive(t, e, p.Spec)
+	r.world.NewServer()
+	if err := e.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := herdr.New(r.srv.Socket).Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first := snapshot.Panes[0]; first.Label != nil && *first.Label != "" {
+		t.Errorf("the start took the person's pane as %q", *first.Label)
+	}
+}
+
+func stepIndex(t *testing.T, spec ops.Spec, effect string) int {
+	t.Helper()
+	i := slices.IndexFunc(spec.Steps, func(s ops.StepSpec) bool { return s.Effect == effect })
+	if i < 0 {
+		t.Fatalf("no step %s", effect)
+	}
+	return i
 }
 
 // A stamp that a delete without --force left makes no resume leave out a service.

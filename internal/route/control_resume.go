@@ -121,11 +121,11 @@ func released(d stepData) (bool, error) {
 // releasePanes forgets the panes of a stopped route and its services. A pane that is open in
 // the route's workspace and has its label stays: a resume that failed after the stop opened it.
 func releasePanes(snapshot herdr.Snapshot, d stepData) error {
-	open := map[string]string{}
+	open := map[string]herdr.Pane{}
 	if within := workspaceID(snapshot, d.Workspace); within != "" {
 		for _, p := range snapshot.Panes {
 			if p.WorkspaceID == within {
-				open[p.ID] = labelOf(p)
+				open[p.ID] = p
 			}
 		}
 	}
@@ -135,8 +135,12 @@ func releasePanes(snapshot herdr.Snapshot, d stepData) error {
 			if err != nil {
 				return err
 			}
-			if own != "" && open[own] == d.Label {
-				continue
+			if p, ok := open[own]; ok && labelOf(p) == d.Label {
+				if same, err := sameTerminal(d, p); err != nil {
+					return err
+				} else if same {
+					continue
+				}
 			}
 			if err := replaceFile(openedRecord(d), []byte(noPane)); err != nil {
 				return err

@@ -63,9 +63,7 @@ func applyWorkspace(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 		return nil
 	}
 	var r struct {
-		RootPane struct {
-			PaneID string `json:"pane_id"`
-		} `json:"root_pane"`
+		RootPane openedPane `json:"root_pane"`
 	}
 	params := map[string]any{"label": d.Workspace, "cwd": d.paneFolder(), "focus": false, "env": env}
 	if err := c.Call(ctx, "workspace.create", params, &r); err != nil {
@@ -74,7 +72,7 @@ func applyWorkspace(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 	if r.RootPane.PaneID == "" {
 		return errors.New("herdr answered without a pane id")
 	}
-	return recordPane(d, r.RootPane.PaneID)
+	return recordPane(d, r.RootPane)
 }
 
 func probeWorkspace(ctx context.Context, _ Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
@@ -148,14 +146,45 @@ func opening(d stepData) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// openedPane is what Herdr answers about a pane that it opened.
+type openedPane struct {
+	PaneID     string `json:"pane_id"`
+	TerminalID string `json:"terminal_id"`
+}
+
+// terminalRecord is the file with the terminal of one pane. A new Herdr server gives the ids of
+// panes again, but not those of terminals.
+func terminalRecord(d stepData, pane string) string {
+	return filepath.Join(d.Folder, ".steps", "pane-terminal-"+url.PathEscape(pane))
+}
+
+// sameTerminal says whether the pane is still the one that was opened. An earlier version kept
+// no terminal, and then the id has to do.
+func sameTerminal(d stepData, p herdr.Pane) (bool, error) {
+	opened, err := os.ReadFile(terminalRecord(d, p.ID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return err == nil && string(opened) == p.TerminalID, err
+}
+
 // recordPane writes how the pane was opened. It comes before the pane gets its
 // label, so a crash leaves either a record or a pane that no step takes. The id comes last and
 // in one move: an empty one would make any pane with the label the route's.
-func recordPane(d stepData, pane string) error {
-	if err := writeFileNew(paneRecord(d, pane), []byte(opening(d))); err != nil {
+func recordPane(d stepData, p openedPane) error {
+	if err := writeFileNew(paneRecord(d, p.PaneID), []byte(opening(d))); err != nil {
 		return err
 	}
-	return replaceFile(openedRecord(d), []byte(pane))
+	terminal := terminalRecord(d, p.PaneID)
+	if err := removeFile(terminal); err != nil {
+		return err
+	}
+	if p.TerminalID != "" {
+		if err := replaceFile(terminal, []byte(p.TerminalID)); err != nil {
+			return err
+		}
+	}
+	return replaceFile(openedRecord(d), []byte(p.PaneID))
 }
 
 // openedRecord names the pane that the start opened last for the step's label.
@@ -233,7 +262,8 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 	}
 	// An earlier version did not say which pane it opened for what.
 	known := own != "" || exists(reopenRecord(d))
-	var unlabeled, sibling string
+	var pane openedPane
+	var sibling string
 	for _, p := range snapshot.Panes {
 		if p.WorkspaceID != workspace {
 			continue
@@ -253,55 +283,54 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 			if err != nil {
 				return "", err
 			}
-			if same && !taken && unlabeled == "" {
-				unlabeled = p.ID
+			alive, err := sameTerminal(d, p)
+			if err != nil {
+				return "", err
+			}
+			if same && !taken && alive && pane.PaneID == "" {
+				pane = openedPane{p.ID, p.TerminalID}
 			}
 		case inGroup(d.Group, label):
 			sibling = p.ID
 		}
 	}
-	pane := unlabeled
 	var env map[string]string
-	if pane == "" {
+	if pane.PaneID == "" {
 		if env, err = paneEnv(deps, d); err != nil {
 			return "", err
 		}
 	}
 	switch {
-	case pane != "":
+	case pane.PaneID != "":
 	case sibling != "":
 		var r struct {
-			Pane struct {
-				PaneID string `json:"pane_id"`
-			} `json:"pane"`
+			Pane openedPane `json:"pane"`
 		}
 		params := map[string]any{"target_pane_id": sibling, "direction": "right", "cwd": d.paneFolder(), "focus": false, "env": env}
 		if err := c.Call(ctx, "pane.split", params, &r); err != nil {
 			return "", err
 		}
-		pane = r.Pane.PaneID
+		pane = r.Pane
 	default:
 		var r struct {
-			RootPane struct {
-				PaneID string `json:"pane_id"`
-			} `json:"root_pane"`
+			RootPane openedPane `json:"root_pane"`
 		}
 		params := map[string]any{"workspace_id": workspace, "cwd": d.paneFolder(), "label": d.Group, "focus": false, "env": env}
 		if err := c.Call(ctx, "tab.create", params, &r); err != nil {
 			return "", err
 		}
-		pane = r.RootPane.PaneID
+		pane = r.RootPane
 	}
-	if pane == "" {
+	if pane.PaneID == "" {
 		return "", errors.New("herdr answered without a pane id")
 	}
 	if err := recordPane(d, pane); err != nil {
 		return "", err
 	}
-	if err := c.Call(ctx, "pane.rename", map[string]any{"pane_id": pane, "label": d.Label}, nil); err != nil {
+	if err := c.Call(ctx, "pane.rename", map[string]any{"pane_id": pane.PaneID, "label": d.Label}, nil); err != nil {
 		return "", err
 	}
-	return pane, nil
+	return pane.PaneID, nil
 }
 
 func inGroup(group, label string) bool {

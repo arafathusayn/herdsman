@@ -31,6 +31,7 @@ type World struct {
 	run        bool
 	onInput    func(pane, text string) bool
 	lost       bool
+	server     int
 }
 
 type worldPane struct {
@@ -76,6 +77,19 @@ func (w *World) LoseReply() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lost = true
+}
+
+// NewServer gives every pane another terminal, as when another server has given the same ids to
+// panes of a person.
+func (w *World) NewServer() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.server++
+}
+
+// terminal is the terminal of a pane; the caller holds w.mu.
+func (w *World) terminal(pane string) string {
+	return fmt.Sprintf("term-%p-%d-%s", w, w.server, pane)
 }
 
 // Starts returns how many times agent.start succeeded for a name.
@@ -211,7 +225,7 @@ func (w *World) workspaceCreate(p map[string]any) (any, string) {
 		return nil, "internal"
 	}
 	return map[string]any{"type": "workspace_created", "workspace": map[string]any{"workspace_id": ws, "label": label},
-		"tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane}}, ""
+		"tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane, "terminal_id": w.terminal(pane)}}, ""
 }
 
 func (w *World) tabCreate(p map[string]any) (any, string) {
@@ -224,7 +238,7 @@ func (w *World) tabCreate(p map[string]any) (any, string) {
 	ws := str(p, "workspace_id")
 	w.tabs = append(w.tabs, map[string]any{"tab_id": tab, "workspace_id": ws, "label": str(p, "label")})
 	pane := w.newPane(ws, tab, "", str(p, "cwd"), envOf(p))
-	return map[string]any{"type": "tab_created", "tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane}}, ""
+	return map[string]any{"type": "tab_created", "tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane, "terminal_id": w.terminal(pane)}}, ""
 }
 
 func (w *World) paneSplit(p map[string]any) (any, string) {
@@ -238,7 +252,7 @@ func (w *World) paneSplit(p map[string]any) (any, string) {
 		return nil, "pane_not_found"
 	}
 	pane := w.newPane(target.workspace, target.tab, "", str(p, "cwd"), envOf(p))
-	return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": pane}}, ""
+	return map[string]any{"type": "pane_info", "pane": map[string]any{"pane_id": pane, "terminal_id": w.terminal(pane)}}, ""
 }
 
 func (w *World) paneRename(p map[string]any) (any, string) {
@@ -340,7 +354,7 @@ func (w *World) snapshot(map[string]any) (any, string) {
 	panes := make([]map[string]any, 0, len(w.order))
 	for _, id := range w.order {
 		if p := w.panes[id]; p != nil {
-			panes = append(panes, map[string]any{"pane_id": id, "terminal_id": fmt.Sprintf("term-%p-%s", w, id), "workspace_id": p.workspace, "tab_id": p.tab, "label": p.label})
+			panes = append(panes, map[string]any{"pane_id": id, "terminal_id": w.terminal(id), "workspace_id": p.workspace, "tab_id": p.tab, "label": p.label})
 		}
 	}
 	snapshot := map[string]any{"version": herdrpin.Version(), "protocol": herdrpin.Protocol(), "workspaces": append([]map[string]any{}, w.workspaces...),
