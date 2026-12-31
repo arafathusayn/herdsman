@@ -473,9 +473,11 @@ herdsman cloud backup --folder cloud --backup-key-file cloud-key/backup.key \
      --admin ada@example.com --backup-key-file cloud-key/backup.key --receipt-key-file cloud-key/receipt.key
    ```
 
+   When it says that the clock is behind the last date in the backup, look at another clock. If the clock of this computer is wrong, set it right and try again. If it is right, the clock of the Cloud was once ahead. Then add the time that the other clock shows, with its zone: `--time 2026-12-31T10:05:00Z`. Do not let the same computer fill it in. After that, sign-ins and changes of rights work, but the Cloud takes no work in projects before the date that the command prints. An admin who was signed out everywhere while the clock was ahead cannot sign in. If you named that admin, make the restore again with another one: nobody else can sign in while the Cloud is closed.
+
 4. **Name the new folder in both places:** in the service that runs `herdsman cloud serve`, and in the job that runs `herdsman cloud backup`. Each needs `--folder cloud-new` now, and keeps its other options. `--terminal-client-file` is one of them: a backup does not have the client's secret. A job with the old folder would go on without an error and save nothing that is new.
 5. Start the server. **It has to say `IT IS CLOSED after a restore`.** If it does not, it runs on another folder: stop it. While the Cloud is closed, only this admin can sign in, at a terminal or with a browser. Everybody else is refused, and the computers keep their usage reports and send them later. A computer keeps at most 10,000 for each address, so do not leave the Cloud closed for days.
-6. **Repeat what was changed after the backup.** The restore prints from when on. Write that date down, with what is still to do: a backup that is made while the Cloud is closed has a later date and misses the same. **Whoever was removed later is back,** and can sign in as soon as the Cloud is open. Whoever was purged later is back with their email and usage. Roles are as they were, and AI tools that were removed later are registered again. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people`, `herdsman cloud ai-tools` and each project.
+6. **Repeat what was changed after the backup.** The restore prints from when on. Write that date down, with what is still to do: a backup that is made while the Cloud is closed has a later date and misses the same. If the clock of the server was wrong when the backup was made, that date is wrong too. **After a restore with `--time`, never go by the dates that it prints.** In both cases, use a record from another clock of when this backup job started, or an earlier time that you know, and repeat what was changed since then. The name of the file and a log on the server can have the wrong time too. The file may have arrived elsewhere later. If you know only when it arrived, or nothing, compare the lists below with what you know before you open the Cloud. **Whoever was removed later is back,** and can sign in as soon as the Cloud is open. Whoever was purged later is back with their email and usage. Roles are as they were, and AI tools that were removed later are registered again. herdsman cannot see whether there was such a change, so the admin looks through `herdsman cloud people`, `herdsman cloud ai-tools` and each project.
 7. Stop the server, open the Cloud, and start the server again. Then everybody can sign in, and has to do so again:
 
    ```sh
@@ -527,6 +529,9 @@ For whoever runs the server:
 | `this folder has an installation of Herdsman Cloud already` | Nothing was changed. Start it with `serve`. |
 | `the sealed data was changed or cut off, or the key is another one` | Try the backup key that belongs to this file. If it is the right one, the file is damaged: take another backup. |
 | `the receipt key is not the one of this installation, or the receipts in the backup were changed` | Use the receipt key of the installation that the backup comes from. |
+| `the clock of this computer is behind the last date in the backup` | See step 3 of [Put a backup back](#put-a-backup-back). |
+| `work in projects is paused`, in the log of the server | Look at another clock. If the clock of the server is wrong, set it right and start the server again. If it is right, it was once ahead: nothing helps before the date in the log. See [Limits](#limits). |
+| `WARNING: the last date in this backup is …` | The backup is good. Look at another clock: if the clock of the server is wrong, set it right and start the server again. If it is right, it was once ahead, and a restore needs `--time` while that date is more than a minute ahead. |
 | `nobody with this email is an admin of the whole Cloud there` | Give `--admin` the email of somebody who was an admin when the backup was made. |
 | `IT IS CLOSED after a restore` | See [Put a backup back](#put-a-backup-back), from step 5 on. |
 | `nobody is an admin of the whole Cloud yet` | The first admin, whom you named at `init`, has to sign in once. Then make the backup. |
@@ -540,6 +545,7 @@ For whoever runs the server:
 ## Limits
 
 - **A restore does not know what came after the backup.** You have to repeat removals by hand; see [Put a backup back](#put-a-backup-back).
+- **A clock that was once ahead** leaves dates that have not come yet. Until the last of them, the Cloud takes no work in projects. The computers keep it for a while, and not all of it will count then. No command repairs this. The log of the server says `work in projects is paused`, with the date.
 - **Nothing makes a backup by itself**, and nothing deletes old ones.
 - **A list for people.** `herdsman cloud export` writes the projects, the repositories and which belong together into a file that you can read. No command reads it back, and it has no people and no usage in it. Stop the server first:
 

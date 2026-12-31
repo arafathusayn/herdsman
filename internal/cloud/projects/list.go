@@ -182,6 +182,7 @@ func (p *Projects) Mine(ctx context.Context, who people.Subject, size int, mark 
 			if mark != "" {
 				return decision.ErrListChanged // Without a project the question would be about all.
 			}
+			r.Filter(access.RepositoryRead) // It writes down that somebody asked and may read none.
 			return nil
 		}
 		found, more, err := decision.Page(p.pages, r.Guard, access.RepositoryRead, q, size, mark,

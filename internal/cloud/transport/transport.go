@@ -201,9 +201,11 @@ func (u *Turn) Send(ctx context.Context, vars map[string]string) (Answer, error)
 	if u.what.Changes {
 		client = u.t.change
 	}
-	if body == nil {
+	if body == nil && !u.what.Changes {
 		// The library sends a question again by itself when a kept connection breaks, and we
 		// would count one. It does not when it cannot know that this body is empty.
+		// A change never has a kept connection. It goes out as one that is known to be empty,
+		// because not every tool takes a body in chunks.
 		request.Body, request.GetBody = io.NopCloser(bytes.NewReader(nil)), nil
 	}
 	// The tool may have asked for a pause since Reserve.

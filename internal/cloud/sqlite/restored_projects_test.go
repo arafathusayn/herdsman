@@ -44,6 +44,12 @@ func officeOptions(clock Clock) Options {
 
 func openOffice(t *testing.T, path string) *office {
 	t.Helper()
+	return openOfficeAt(t, path, 0)
+}
+
+// openOfficeAt is openOffice with a clock that is ahead by so much from the start.
+func openOfficeAt(t *testing.T, path string, ahead time.Duration) *office {
+	t.Helper()
 	clock := &siteClock{func() time.Time { return at(1) }}
 	s, err := Open(t.Context(), path, officeOptions(clock))
 	must(t, err)
@@ -55,6 +61,7 @@ func openOffice(t *testing.T, path string) *office {
 	must(t, err)
 	w := peopletest.NewWorld(t, peopletest.Fixture{Store: s.People(), Changes: port,
 		Note: func(context.Context, string) error { return nil }, Notes: func() []string { return nil }})
+	w.Clock.Correct(ahead)
 	clock.now = w.Clock.Now
 	o := w.Options()
 	o.Admins, o.Rights = port, s

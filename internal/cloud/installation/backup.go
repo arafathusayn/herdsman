@@ -53,31 +53,34 @@ type backupHead struct {
 //
 // The data lies in plain text in a private folder for temporary files until the end. A second
 // backup of the installation is refused meanwhile, because each looks for room only for itself.
-func (f Folder) Backup(ctx context.Context, key Key, o sqlite.Options, out string) (err error) {
+//
+// ahead is the last date in the copy when a restore would now need a written time for it, and
+// else zero.
+func (f Folder) Backup(ctx context.Context, key Key, o sqlite.Options, out string) (ahead time.Time, err error) {
 	p, err := f.findMade()
 	if err != nil {
-		return err
+		return ahead, err
 	}
 	if out, err = newOutside(out, string(p)); err != nil {
-		return err
+		return ahead, err
 	}
 	alone, err := p.backUpAlone()
 	if err != nil {
-		return err
+		return ahead, err
 	}
 	defer func() { err = errors.Join(err, alone.Close()) }()
 	secret, err := key.read(ctx, backupKey, string(p))
 	if err != nil {
-		return err
+		return ahead, err
 	}
 	head := backupHead{MadeAt: o.Clock.Now().UTC().Truncate(time.Second)}
 	head.Schema.Version = backupVersion
 	if head.Settings, err = p.readSettings(); err != nil {
-		return err
+		return ahead, err
 	}
 	stage, err := newStage()
 	if err != nil {
-		return err
+		return ahead, err
 	}
 	defer func() { err = errors.Join(err, stage.remove()) }()
 	db := stage.db()
@@ -85,25 +88,32 @@ func (f Folder) Backup(ctx context.Context, key Key, o sqlite.Options, out strin
 	head.Installation, err = sqlite.Copy(short, p.data(), db, o)
 	stop()
 	if err != nil {
-		return err
+		return ahead, err
 	}
-	if err := sqlite.CanComeBack(ctx, db, o); err != nil {
-		return err
+	last, err := sqlite.CanComeBack(ctx, db, o)
+	if err != nil {
+		return ahead, err
 	}
 	from, err := os.Open(db)
 	if err != nil {
-		return err
+		return ahead, err
 	}
 	defer from.Close()
 	info, err := from.Stat()
 	if err != nil {
-		return err
+		return ahead, err
 	}
 	// The copy is there already, so this is right also when both are on one disk.
 	if err := hasRoom(filepath.Dir(out), sealedSize(info.Size()), o); err != nil {
-		return err
+		return ahead, err
 	}
-	return writeNew(out, func(w io.Writer) error { return seal(ctx, w, secret, head, from) })
+	if err := writeNew(out, func(w io.Writer) error { return seal(ctx, w, secret, head, from) }); err != nil {
+		return ahead, err
+	}
+	if sqlite.Ahead(last, o.Clock.Now()) {
+		ahead = last
+	}
+	return ahead, nil
 }
 
 // backUpAlone locks the folder of the installation, until the file is closed. It writes

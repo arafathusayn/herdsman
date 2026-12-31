@@ -14,6 +14,7 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/textproto"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -353,6 +354,30 @@ func TestAChangeNeverUsesAnOldConnection(t *testing.T) {
 	// One connection for all questions, and one for each change.
 	if len(from) != 4 {
 		t.Error("connections:", from)
+	}
+}
+
+func TestAChangeWithoutABodyIsNotInChunks(t *testing.T) {
+	methods := []string{"POST", "PUT", "PATCH", "DELETE"}
+	tool := example()
+	for _, method := range methods {
+		tool.Operations["task."+method] = Operation{Method: method, Changes: true, Path: "/api/task/{id}", Vars: map[string]Spec{"id": {Most: 20}}, Points: 1}
+	}
+	var arrived []string
+	w := start(t, tool, func(_ http.ResponseWriter, r *http.Request) {
+		arrived = append(arrived, r.Method)
+		length := r.Header.Get("Content-Length")
+		if len(r.TransferEncoding) != 0 || r.ContentLength != 0 || read(r) != "" || length != "0" && (length != "" || r.Method != "DELETE") {
+			t.Errorf("%s: %v, a length of %d, %q", r.Method, r.TransferEncoding, r.ContentLength, length)
+		}
+	})
+	for _, method := range methods {
+		if _, err := w.send("task."+method, id); err != nil {
+			t.Error(err)
+		}
+	}
+	if !slices.Equal(arrived, methods) {
+		t.Errorf("%v arrived, want %v", arrived, methods)
 	}
 }
 

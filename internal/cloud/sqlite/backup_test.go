@@ -106,7 +106,28 @@ func TestACopyBesideTheServerHasNoSignIn(t *testing.T) {
 	w.SignIn("late") // The server goes on.
 }
 
-func TestARestoreEndsEverySignIn(t *testing.T) {
+// bothWays runs a test for a sound copy, and for one with a last date years ahead, which needs
+// a written time. change gives the copy that date, and written adds the time to the options.
+func bothWays(t *testing.T, test func(t *testing.T, change func([]byte, Options) []byte, written func(Options, people.Clock) Options)) {
+	t.Run("sound", func(t *testing.T) {
+		test(t, func(b []byte, _ Options) []byte { return b }, func(o Options, _ people.Clock) Options { return o })
+	})
+	t.Run("ahead", func(t *testing.T) {
+		test(t, func(b []byte, o Options) []byte {
+			return editedAs(t, o, b, fmt.Sprintf("UPDATE installation SET latest_at = latest_at + %d", 3650*day))
+		}, func(o Options, c people.Clock) (_ Options) {
+			t.Helper()
+			var err error
+			o.Written, err = CheckWritten(c, c.Now())
+			must(t, err)
+			return o
+		})
+	})
+}
+
+func TestARestoreEndsEverySignIn(t *testing.T) { bothWays(t, aRestoreEndsEverySignIn) }
+
+func aRestoreEndsEverySignIn(t *testing.T, change func([]byte, Options) []byte, written func(Options, people.Clock) Options) {
 	site := newSignIns(t)
 	w := site.world(t)
 	signInFirst(t, w, "first")
@@ -115,16 +136,23 @@ func TestARestoreEndsEverySignIn(t *testing.T) {
 	w.OK(w.Remove(t.Context(), bobID))
 	w.Clock.Add(time.Second)
 	google := w.Google.Token(w.Proof("ann", ""))
-	made := copyOf(t, site.path, peopleOptions(t, site.clock))
+	browser := w.Visit("ann")
+	session, err := w.FinishBrowser(t.Context(), browser.Secret, browser.Back)
+	w.OK(err)
+	made := change(copyOf(t, site.path, peopleOptions(t, site.clock)), peopleOptions(t, site.clock))
 	before, err := site.s.Status(t.Context())
 	w.OK(err)
 	w.OK(w.Remove(t.Context(), annID)) // The backup does not have this.
 
 	path := t.TempDir()
 	w.Clock.Add(time.Second)
-	r, err := Restore(t.Context(), path, before.Installation, bytes.NewReader(made), peopleOptions(t, site.clock))
+	r, err := Restore(t.Context(), path, before.Installation, bytes.NewReader(made), written(peopleOptions(t, site.clock), w.Clock))
 	w.OK(err)
-	if r.Installation != before.Installation || r.LastReceipt != before.Last || r.LastChange.After(w.Clock.Now()) || r.LastChange.Before(w.Clock.Now().Add(-time.Minute)) {
+	recorded := w.Clock.Now()
+	if !r.PausedUntil.IsZero() {
+		recorded = recorded.Add(time.Duration(3650*day) * time.Millisecond)
+	}
+	if r.Installation != before.Installation || r.LastReceipt != before.Last || r.LastChange.After(recorded) || r.LastChange.Before(recorded.Add(-time.Minute)) {
 		t.Errorf("%+v, want what is in %+v", r, before)
 	}
 	site.close()
@@ -143,6 +171,8 @@ func TestARestoreEndsEverySignIn(t *testing.T) {
 	if _, err = w.Renew(t.Context(), ann.Renewal); err == nil {
 		t.Error("an old sign-in goes on")
 	}
+	_, err = w.AuthenticateBrowser(t.Context(), session.Secret)
+	w.Refused(err, people.NoToken)
 	_, err = w.AuthenticateUsage(t.Context(), google)
 	w.Refused(err, people.OlderEpoch)
 	w.Clock.Add(time.Second)
@@ -157,6 +187,10 @@ func TestARestoreEndsEverySignIn(t *testing.T) {
 // A backup has the registered tools and none of their codes and tokens. The restored Cloud is
 // closed, and only the tools of the named admin can come in anew.
 func TestARestoreEndsEveryToolAndLetsOnlyTheAdminsIn(t *testing.T) {
+	bothWays(t, aRestoreEndsEveryToolAndLetsOnlyTheAdminsIn)
+}
+
+func aRestoreEndsEveryToolAndLetsOnlyTheAdminsIn(t *testing.T, change func([]byte, Options) []byte, written func(Options, people.Clock) Options) {
 	b, ctx := openToolbox(t, newOffice(t)), t.Context()
 	tool := b.register(t, "One")
 	first := func(b *toolbox) people.Subject {
@@ -174,10 +208,10 @@ func TestARestoreEndsEveryToolAndLetsOnlyTheAdminsIn(t *testing.T) {
 	must(t, err)
 	site, err := b.s.Status(ctx)
 	must(t, err)
-	made := copyOf(t, b.path, officeOptions(b.Clock))
+	made := change(copyOf(t, b.path, officeOptions(b.Clock)), officeOptions(b.Clock))
 	must(t, b.s.Close())
 	path := t.TempDir()
-	_, err = Restore(ctx, path, site.Installation, bytes.NewReader(made), officeOptions(b.Clock))
+	_, err = Restore(ctx, path, site.Installation, bytes.NewReader(made), written(officeOptions(b.Clock), b.Clock))
 	must(t, err)
 
 	o := openOffice(t, path)
@@ -333,7 +367,14 @@ func TestWhatIsNoGoodForACopy(t *testing.T) {
 // edited changes a copy of the data as a mistake or an intruder would.
 func edited(t *testing.T, data []byte, statements ...string) []byte {
 	t.Helper()
-	o := options(t)
+	return editedAs(t, options(t), data, statements...)
+}
+
+// editedAs is edited for a copy that was made with these options.
+func editedAs(t *testing.T, o Options, data []byte, statements ...string) []byte {
+	t.Helper()
+	o, err := o.withDefaults()
+	must(t, err)
 	path := filepath.Join(private(t), "x.db")
 	must(t, os.WriteFile(path, data, 0o600))
 	c, err := sqlitefile.Open(path, sqlitefile.Writer, sqlitefile.Schema{Files: o.schema.Files, Kind: "cloud", Program: "v1.0.0", Remedy: "x"})
@@ -371,32 +412,49 @@ func TestABackupThatIsNotWholeIsRefused(t *testing.T) {
 		t.Fatal("the row was not found")
 	}
 	path := t.TempDir()
-	for name, c := range map[string]struct {
+	type bad struct {
 		installation string
 		from         io.Reader
 		o            Options
 		want         error
-	}{
-		"nothing":                  {s.installation, bytes.NewReader(nil), good, sqlitefile.ErrSchemaNone},
-		"the end is missing":       {s.installation, io.MultiReader(bytes.NewReader(made[:len(made)/2]), iotest.ErrReader(gone)), good, gone},
-		"torn pages":               {s.installation, bytes.NewReader(torn), good, nil},
-		"an index that differs":    {s.installation, bytes.NewReader(swapped), good, ErrDamaged},
-		"of another installation":  {another, bytes.NewReader(made), good, ErrDamaged},
-		"another key":              {s.installation, bytes.NewReader(made), otherKey, receipt.ErrBroken},
-		"the last receipt is gone": {s.installation, bytes.NewReader(edited(t, made, "DELETE FROM receipt")), good, ErrDamaged},
-		"a receipt is gone":        {s.installation, bytes.NewReader(edited(t, made, "DELETE FROM receipt WHERE number = 2")), good, ErrDamaged},
-		"the first one was changed": {s.installation, bytes.NewReader(edited(t, made,
-			"UPDATE receipt SET body = CAST(replace(CAST(body AS TEXT), '\"at\":', '\"at\":1') AS BLOB) WHERE number = 1")), good, receipt.ErrBroken},
-		"loose ends":        {s.installation, bytes.NewReader(edited(t, made, "DELETE FROM node WHERE id = 'orchard'")), good, ErrDamaged},
-		"an unlisted table": {s.installation, bytes.NewReader(made), unlisted, nil},
-		"a clock behind":    {s.installation, bytes.NewReader(made), optionsAt(t, 1), ErrClockBehind},
-	} {
+	}
+	all := func() map[string]bad {
+		return map[string]bad{
+			"nothing":                  {s.installation, bytes.NewReader(nil), good, sqlitefile.ErrSchemaNone},
+			"the end is missing":       {s.installation, io.MultiReader(bytes.NewReader(made[:len(made)/2]), iotest.ErrReader(gone)), good, gone},
+			"torn pages":               {s.installation, bytes.NewReader(torn), good, nil},
+			"an index that differs":    {s.installation, bytes.NewReader(swapped), good, ErrDamaged},
+			"of another installation":  {another, bytes.NewReader(made), good, ErrDamaged},
+			"another key":              {s.installation, bytes.NewReader(made), otherKey, receipt.ErrBroken},
+			"the last receipt is gone": {s.installation, bytes.NewReader(edited(t, made, "DELETE FROM receipt")), good, ErrDamaged},
+			"a receipt is gone":        {s.installation, bytes.NewReader(edited(t, made, "DELETE FROM receipt WHERE number = 2")), good, ErrDamaged},
+			"the first one was changed": {s.installation, bytes.NewReader(edited(t, made,
+				"UPDATE receipt SET body = CAST(replace(CAST(body AS TEXT), '\"at\":', '\"at\":1') AS BLOB) WHERE number = 1")), good, receipt.ErrBroken},
+			"loose ends":                     {s.installation, bytes.NewReader(edited(t, made, "DELETE FROM node WHERE id = 'orchard'")), good, ErrDamaged},
+			"an unlisted table":              {s.installation, bytes.NewReader(made), unlisted, nil},
+			"a last date without a next one": {s.installation, bytes.NewReader(edited(t, made, "UPDATE installation SET latest_at = 9223372036854775807")), good, ErrDamaged},
+			"a clock behind":                 {s.installation, bytes.NewReader(made), optionsAt(t, 1), ErrClockBehind},
+		}
+	}
+	refused := func(name string, c bad) {
+		t.Helper()
 		if _, err := Restore(t.Context(), path, c.installation, c.from, c.o); err == nil || !errors.Is(err, c.want) && c.want != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 		// The same folder every time: a refused backup leaves nothing.
 		if left, err := os.ReadDir(path); err != nil || slices.ContainsFunc(left, func(e os.DirEntry) bool { return e.Name() != "lock" }) {
 			t.Errorf("%s leaves %v (%v)", name, left, err)
+		}
+	}
+	for name, c := range all() {
+		refused(name, c)
+	}
+	// A written time is no way around any of it.
+	written, err := CheckWritten(elapsing{good.Clock}, good.Clock.Now())
+	must(t, err)
+	for name, c := range all() {
+		if c.o.Written = written; name != "a clock behind" {
+			refused(name+", with the time", c)
 		}
 	}
 	if _, err := Restore(t.Context(), path, s.installation, bytes.NewReader(made), good); err != nil {
