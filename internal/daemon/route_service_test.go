@@ -730,6 +730,50 @@ func TestResumeOfAStoppedRouteThroughTheService(t *testing.T) {
 	}
 }
 
+// The undo of an earlier delete brings files back, and the route stays deleted by the later one.
+func TestTheUndoOfAnEarlierDeleteNamesNoRoute(t *testing.T) {
+	h := newHarness(t)
+	c := routeClient(t, h)
+	repo, _ := upNoAdjutant(t, h, c)
+	git(t, repo, "init", "-q")
+	git(t, repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
+	ctx, sdk, id := t.Context(), dialOps(t, h.ph), &corev1.RouteId{Value: "harbor"}
+	remove := func() string {
+		t.Helper()
+		res, err := c.Route.Delete(ctx, &daemonv1.RouteServiceDeleteRequest{Route: id, Repo: repo, Force: true, KeepWorktrees: true})
+		if err != nil || res.GetResult().GetState() != "done" {
+			t.Fatalf("%v %v", res, err)
+		}
+		return res.GetResult().GetOperation()
+	}
+	undo := func(snapshot, name string) *daemonv1.RestoredRoute {
+		t.Helper()
+		res, err := sdk.Undo(ctx, &daemonv1.UndoRequest{Snapshot: snapshot, Target: filepath.Join(h.ph, name)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.GetRoute()
+	}
+	first := remove()
+	folder := undo(first, "one").GetFolder()
+	if folder == "" {
+		t.Fatal("the first undo names no route")
+	}
+	second := remove()
+	if r := undo(first, "two"); r != nil {
+		t.Errorf("the route is deleted, and the undo names %v", r)
+	}
+	if got, err := c.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo}); err != nil || got.GetStart().GetControl() != route.ControlDeleted {
+		t.Errorf("%v %v", got.GetStart().GetControl(), err)
+	}
+	if err := os.Rename(folder, folder+".first"); err != nil {
+		t.Fatal(err)
+	}
+	if r := undo(second, "three"); r.GetFolder() != folder {
+		t.Errorf("the undo of the later delete names %v", r)
+	}
+}
+
 // The workspace has another name, so the stop finds no pane, and the agent runs on. A resume
 // would take it where no stop looks. It refuses before it is on record, and both ways out work.
 func TestAResumeRefusesAnAgentInARenamedWorkspace(t *testing.T) {

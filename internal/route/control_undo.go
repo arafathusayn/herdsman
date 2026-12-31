@@ -6,7 +6,11 @@ import (
 )
 
 // DeletedRoute is a route that a finished delete removed, and the places of its files.
-type DeletedRoute struct{ Name, Folder, Inbox string }
+type DeletedRoute struct {
+	Name, Folder, Inbox string
+	// Repo and Start are the repository and the start that the delete was of.
+	Repo, Start string
+}
 
 // DeletedRouteOf reads the route of a delete operation.
 func DeletedRouteOf(del *ops.Operation) (DeletedRoute, bool) {
@@ -16,7 +20,14 @@ func DeletedRouteOf(del *ops.Operation) (DeletedRoute, bool) {
 	for _, st := range del.Steps {
 		if st.Effect == effectRemove {
 			d, err := decode(st)
-			return DeletedRoute{Name: d.Route, Folder: d.Folder, Inbox: d.Inbox}, err == nil
+			if err != nil {
+				return DeletedRoute{}, false
+			}
+			r := DeletedRoute{Name: d.Route, Folder: d.Folder, Inbox: d.Inbox, Repo: d.Repo}
+			if d.Control != nil {
+				r.Start = d.Control.Start
+			}
+			return r, true
 		}
 	}
 	return DeletedRoute{}, false

@@ -24,7 +24,8 @@ export interface UndoResponse {
    */
   notes?: string[];
   /**
-   * Set when the snapshot is of a deleted route, which this undo brought back.
+   * Set when the snapshot is of a deleted route, which is stopped after this undo.
+   * Not set when a later delete removed the route again.
    */
   route?: RestoredRoute;
 }

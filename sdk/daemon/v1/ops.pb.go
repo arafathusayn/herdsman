@@ -83,7 +83,8 @@ type UndoResponse struct {
 	Original bool `protobuf:"varint,3,opt,name=original,proto3" json:"original,omitempty"`
 	// What did not come back with the tree, and what to do about it.
 	Notes []string `protobuf:"bytes,4,rep,name=notes,proto3" json:"notes,omitempty"`
-	// Set when the snapshot is of a deleted route, which this undo brought back.
+	// Set when the snapshot is of a deleted route, which is stopped after this undo.
+	// Not set when a later delete removed the route again.
 	Route         *RestoredRoute `protobuf:"bytes,5,opt,name=route,proto3" json:"route,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
