@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -78,8 +79,16 @@ type Reconciler struct {
 	Settle  time.Duration
 	Options hc.Options
 
+	ready sync.Once
+	// passing holds one token while a pass runs. A pass reads the records and
+	// writes them back later, so a second one at the same time could put an old
+	// state over an end. Nothing else waits for it: mu alone guards the rest.
+	passing chan struct{}
+
 	mu     sync.Mutex
 	frozen string
+	// core is the core that the first pass reached, when ExpectCore is empty.
+	core string
 	// unplanned are executions found lost and not yet named in a plan.
 	unplanned   map[string]runtime.Execution
 	faults      map[string]string
@@ -88,7 +97,11 @@ type Reconciler struct {
 
 func routeKey(repo, route string) string { return repo + "\x00" + route }
 
-func (r *Reconciler) defaults() {
+// defaults fills in what is not set, once and before anything reads it.
+func (r *Reconciler) defaults() { r.ready.Do(r.fill) }
+
+func (r *Reconciler) fill() {
+	r.passing = make(chan struct{}, 1)
 	if r.Now == nil {
 		r.Now = time.Now
 	}
@@ -112,6 +125,13 @@ func (r *Reconciler) defaults() {
 		r.unplanned, r.faults, r.inventories = map[string]runtime.Execution{}, map[string]string{}, map[string]Inventory{}
 	}
 	r.mu.Unlock()
+}
+
+// expected is the core that the records were made on, or "" before a pass reached one.
+func (r *Reconciler) expected() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return cmp.Or(r.ExpectCore, r.core)
 }
 
 // Frozen reports whether mutations are frozen, and why.
@@ -144,7 +164,8 @@ func urgent(typ string) bool {
 	return slices.Contains([]string{hc.EventLost, hc.EventFinished, hc.EventRestarted, hc.EventRemoved, hc.EventForeground, hc.EventLabels}, typ)
 }
 
-// Run follows the core until ctx ends or its identity changes.
+// Run follows the core until ctx ends or its identity changes. No pass of it is
+// left when it returns.
 func (r *Reconciler) Run(ctx context.Context) error {
 	r.defaults()
 	now, later := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -155,8 +176,10 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	var worker sync.WaitGroup
+	defer worker.Wait()
 	defer cancel()
-	go func() {
+	worker.Go(func() {
 		safety := time.NewTicker(r.Safety)
 		defer safety.Stop()
 		var coalesce <-chan time.Time
@@ -182,9 +205,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				}
 			}
 		}
-	}()
+	})
 	opts := r.Options
-	opts.ExpectCore = r.ExpectCore
+	opts.ExpectCore = r.expected()
 	if opts.ConnectTimeout <= 0 {
 		opts.ConnectTimeout = DefaultConnect
 	}
@@ -212,11 +235,18 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	return err
 }
 
-// Pass runs every reconciler once against fresh records from core.
+// Pass runs every reconciler once against fresh records from core. One pass runs at
+// a time; another waits for it until ctx ends.
 func (r *Reconciler) Pass(ctx context.Context) error {
 	r.defaults()
+	select {
+	case r.passing <- struct{}{}:
+		defer func() { <-r.passing }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	opts := r.Options
-	opts.ExpectCore = r.ExpectCore
+	opts.ExpectCore = r.expected()
 	if opts.ConnectTimeout <= 0 {
 		opts.ConnectTimeout = DefaultConnect
 	}
@@ -229,9 +259,9 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		return err
 	}
 	defer c.Close()
-	if r.ExpectCore == "" {
-		r.ExpectCore = c.Core().ID
-	}
+	r.mu.Lock()
+	r.core = cmp.Or(r.core, c.Core().ID)
+	r.mu.Unlock()
 	execs, err := r.Records.List(ctx, "", "")
 	if err != nil {
 		return err
