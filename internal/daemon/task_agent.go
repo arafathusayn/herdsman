@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -95,7 +96,7 @@ func (r *repository) liveAgent(ctx context.Context, task, path string) (string, 
 		case i >= own:
 			return fmt.Sprintf("%s, and it still runs (process %d)\nIt can be at work in another worktree. Look at it before you end it:\n  %s", otherAgent(e), pid, lookAtProcess(pid)), nil
 		default:
-			if t, ok := r.terminalOf(ctx, e); ok && int(*t.PID) == pid {
+			if t, ok, _ := r.terminalOf(ctx, e); ok && int(*t.PID) == pid {
 				return fmt.Sprintf("the agent of task %s still runs (terminal %s, process %d)\nEnd it in its terminal, or with this command, and try again:\n  %s", e.Agent, t.Address, pid, killTerminal(e)), nil
 			}
 			return fmt.Sprintf("the agent of task %s still runs (process %d)\nherdr-core does not confirm its terminal. Look at the process before you end it, and try again:\n  %s", e.Agent, pid, lookAtProcess(pid)), nil
@@ -121,27 +122,37 @@ const coreWait = 2 * time.Second
 
 // terminalOf is the live terminal of an execution, as the core on record shows it
 // now. Another core at the socket, or a terminal of something else at the address, is
-// none. A core that did not answer is not asked again.
-func (r *repository) terminalOf(ctx context.Context, e runtime.Execution) (t hc.Terminal, ok bool) {
-	if e.App == nil || e.App.Socket == "" || e.EndpointID == "" || e.TerminalAddress == "" || r.silent[e.App.Socket] {
-		return t, false
+// none. Where no core listens there is none either. A core that did not answer leaves
+// it unknown, and is not asked again.
+func (r *repository) terminalOf(ctx context.Context, e runtime.Execution) (t hc.Terminal, ok, known bool) {
+	if e.App == nil || e.App.Socket == "" || e.EndpointID == "" || e.TerminalAddress == "" {
+		return t, false, true
+	}
+	if r.silent[e.App.Socket] {
+		return t, false, false
 	}
 	start := time.Now()
 	defer func() { r.waited += time.Since(start) }()
-	ctx, cancel := context.WithTimeout(ctx, coreWait-r.waited)
+	left := coreWait - r.waited
+	if r.several {
+		left /= 2 // A silent core leaves time for the one of the next task.
+	}
+	ctx, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
 	c, err := hc.Dial(ctx, e.App.Socket, hc.Options{ExpectCore: e.EndpointID})
 	if err == nil {
 		t, err = c.Get(ctx, e.TerminalAddress)
 		c.Close()
 	}
-	if _, changed := errors.AsType[*hc.CoreChangedError](err); err != nil && !changed && !hc.IsKind(err, hc.KindNotFound) {
+	_, changed := errors.AsType[*hc.CoreChangedError](err)
+	known = err == nil || changed || hc.IsKind(err, hc.KindNotFound) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+	if !known {
 		if r.silent == nil {
 			r.silent = map[string]bool{}
 		}
 		r.silent[e.App.Socket] = true
 	}
-	return t, err == nil && t.Local() && t.Live() && t.PID != nil && t.Labels[herdrapp.LabelExecution] == e.ID
+	return t, err == nil && t.Local() && t.Live() && t.PID != nil && t.Address == e.TerminalAddress && t.Labels[herdrapp.LabelExecution] == e.ID, known
 }
 
 // refuseOldAgent refuses a new worktree while an agent of an earlier one of the
@@ -168,27 +179,50 @@ func (r *repository) refuseOldAgent(ctx context.Context, task, path string) erro
 // herdr-core opens a shell there after a kill by a signal and after its own restart.
 // Teardown and down do not know that shell. With running, only a terminal that holds
 // one of these lines counts. Without, it is one that keeps a new agent from starting.
-// A core that does not answer proves nothing, so it adds nothing.
+// When a core does not answer, what runs in the worktree can be in such a terminal, and
+// the text says that. A new agent is not refused for it.
 func (r *repository) shellOf(ctx context.Context, task, path string, running []string) (string, error) {
 	rows, own, err := r.agents(task, path)
 	if err != nil {
 		return "", err
 	}
+	unknown := ""
 	for i, row := range rows {
 		e := executionOf(row)
 		if e.Observation.Process == runtime.ProcessFinished || running == nil && (e.Desired != runtime.DesiredRunning || row.PID == 0 || row.ProcessStart == "") {
 			continue
 		}
-		t, ok := r.terminalOf(ctx, e)
+		t, ok, known := r.terminalOf(ctx, e)
+		if pid := firstProcess(running); !known && pid != 0 && unknown == "" {
+			next := "Look"
+			if r.several {
+				next = "Try this task alone. When this stays so, look"
+			}
+			unknown = fmt.Sprintf("the plan lists process %d, and herdr-core could not confirm its terminal\nIt can be in the terminal of the agent of task %s. %s at the process before you end it:\n  %s", pid, e.Agent, next, lookAtProcess(pid))
+		}
 		if !ok || int64(*t.PID) == row.PID || running != nil && !r.holds(int(*t.PID), running) {
 			continue
 		}
 		if i >= own {
 			return fmt.Sprintf("%s, and its terminal %s runs process %d here\nLook into that terminal before you end anything there", otherAgent(e), t.Address, *t.PID), nil
 		}
+		if row.PID == 0 || row.ProcessStart == "" { // The agent registers after its setup.
+			return fmt.Sprintf("the setup of the agent of task %s can still run (terminal %s, process %d)\nWait for its end and try again. When it does not end, look into that terminal before you end anything there", e.Agent, t.Address, *t.PID), nil
+		}
 		return fmt.Sprintf("the agent of task %s does not run, but its terminal %s still runs process %d, such as a shell\nLook into the terminal first. When nothing there is needed, end it with this command, and try again:\n  %s", e.Agent, t.Address, *t.PID, killTerminal(e)), nil
 	}
-	return "", nil
+	return unknown, nil
+}
+
+// firstProcess is the number of the first process in the running lines, or 0.
+func firstProcess(running []string) int {
+	for _, line := range running {
+		if number, found := strings.CutPrefix(line, ledger.KindProcess+" "); found {
+			pid, _ := strconv.Atoi(number)
+			return pid
+		}
+	}
+	return 0
 }
 
 // holds reports whether one of the running lines is the process or a child of it.

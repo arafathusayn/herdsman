@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 	"github.com/arafathusayn/herdsman/internal/runtime/core/coretest"
+	"github.com/arafathusayn/herdsman/sdk/config"
 	corev1 "github.com/arafathusayn/herdsman/sdk/core/v1"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 )
@@ -261,5 +263,49 @@ func TestNoReconcileFollowsNothing(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if r == nil || c.followed(w.Core.Socket) != r || w.Core.Subscribers() != 0 {
 		t.Errorf("%v, %d followers", r, w.Core.Subscribers())
+	}
+}
+
+// A step of the journal can come while the daemon ends.
+func TestNoFollowerStartsAfterTheEnd(t *testing.T) {
+	h, w := newFollowHarness(t)
+	c := h.d.coreRT()
+	ended, cancel := context.WithCancel(c.ctx)
+	cancel()
+	if c.watch(ended, w.Core.Socket) == nil || c.followed(w.Core.Socket) != nil {
+		t.Error("a core counts as followed, and nothing follows it")
+	}
+	c.watch(c.ctx, w.Core.Socket)
+	seen(t, "the follower", func() bool { return w.Core.Subscribers() == 1 })
+}
+
+// Git names the repository when there are settings for single ones. The end of the
+// daemon does not wait for it.
+func TestThePolicyLookupOfAPassEndsWithIt(t *testing.T) {
+	h, _ := newFollowHarness(t)
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HERDSMAN_CONFIG", "")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	mustWrite(t, filepath.Join(config.UserDir(os.Environ()), "config.toml"), "[projects.\"github.com/acme/app\".branch]\nname = \"special\"\n")
+	started := filepath.Join(bin, "started")
+	mustWrite(t, filepath.Join(bin, "git"), "#!/bin/sh\n: > '"+started+"'\nexec sleep 600\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan bool, 1)
+	go func() { done <- h.d.coreRT().restricted(ctx, t.TempDir(), "harbor") }()
+	seen(t, "git", func() bool { _, err := os.Stat(started); return err == nil })
+	cancel()
+	select {
+	case restricted := <-done:
+		if !restricted {
+			t.Error("an unknown policy is not the stricter one")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the lookup goes on after the end")
+		<-done
 	}
 }

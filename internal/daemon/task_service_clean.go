@@ -279,6 +279,7 @@ func (s *WorktreeService) CleanPlan(ctx context.Context, req WorktreeCleanPlanRe
 		resp.Warnings = append(resp.Warnings, "merged pull requests are not considered: "+err.Error())
 	}
 	bulk := req.All || req.Merged || req.Route != ""
+	r.several = bulk
 	for _, row := range chosen.rows {
 		if req.MinAgeSeconds > 0 && row.Record != nil && time.Since(row.Record.CreatedAt) < time.Duration(req.MinAgeSeconds)*time.Second {
 			continue

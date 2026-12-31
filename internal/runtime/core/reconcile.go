@@ -59,7 +59,7 @@ type Reconciler struct {
 	// HarnessNames are the program names that count as a coding agent.
 	HarnessNames []string
 	// Restricted reports whether a route runs under the restricted profile.
-	Restricted func(repo, route string) bool
+	Restricted func(ctx context.Context, repo, route string) bool
 	// Sessions are the harnesses' session folders a live execution's
 	// conversation evidence is read from; nil reads nothing.
 	Sessions *SessionRoots
@@ -238,13 +238,44 @@ func (r *Reconciler) Run(ctx context.Context) error {
 // Pass runs every reconciler once against fresh records from core. One pass runs at
 // a time; another waits for it until ctx ends.
 func (r *Reconciler) Pass(ctx context.Context) error {
+	if err := r.take(ctx); err != nil {
+		return err
+	}
+	defer func() { <-r.passing }()
+	return r.pass(ctx)
+}
+
+// take waits for the token of a pass.
+func (r *Reconciler) take(ctx context.Context) error {
 	r.defaults()
 	select {
 	case r.passing <- struct{}{}:
-		defer func() { <-r.passing }()
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// InventoryNow is the last inventory of a route, or else that of a pass made now.
+// The pass that it waited for can have made it.
+func (r *Reconciler) InventoryNow(ctx context.Context, repo, route string) (inv Inventory, ok bool, err error) {
+	if inv, ok = r.RouteInventory(repo, route); ok {
+		return inv, true, nil
+	}
+	if err := r.take(ctx); err != nil {
+		return inv, false, err
+	}
+	defer func() { <-r.passing }()
+	if inv, ok = r.RouteInventory(repo, route); !ok {
+		if err := r.pass(ctx); err != nil {
+			return inv, false, err
+		}
+		inv, ok = r.RouteInventory(repo, route)
+	}
+	return inv, ok, nil
+}
+
+func (r *Reconciler) pass(ctx context.Context) error {
 	opts := r.Options
 	opts.ExpectCore = r.expected()
 	if opts.ConnectTimeout <= 0 {
@@ -496,7 +527,10 @@ func (r *Reconciler) inventory(ctx context.Context, c *hc.Client, routes map[str
 				}
 			}
 		}
-		restricted := r.Restricted != nil && r.Restricted(rr[0], rr[1])
+		restricted := r.Restricted != nil && r.Restricted(ctx, rr[0], rr[1])
+		if err := ctx.Err(); err != nil {
+			return err // The answer can be that of a lookup that was cut off.
+		}
 		inv := Classify(InventoryInput{Terminals: live.Terminals, Executions: execs, Repo: rr[0], Route: rr[1], RouteID: routeID,
 			Procs: procs, HarnessNames: r.HarnessNames, Restricted: restricted})
 		text := ""

@@ -164,7 +164,7 @@ func callCleanPlan(request map[string]any, stderr io.Writer) ([]cleanPlan, []jso
 }
 
 // printCleanPlans prints what a list leaves out with the way on. The refusal of a single
-// task says that itself.
+// task says the reason and the way on itself.
 func printCleanPlans(w io.Writer, plans []cleanPlan, bulk bool) {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "TASK\tBRANCH\tBRANCH ACTION\tNOTE")
@@ -172,7 +172,9 @@ func printCleanPlans(w io.Writer, plans []cleanPlan, bulk bool) {
 		note := plan.Reason
 		if plan.Blocked != "" {
 			reason, _, _ := strings.Cut(plan.Blocked, "\n")
-			note = "skipped: " + reason
+			if note = "skipped"; bulk {
+				note += ": " + reason
+			}
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", plan.Task, plan.Branch, plan.BranchAction, note)
 	}

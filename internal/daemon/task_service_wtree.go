@@ -329,6 +329,7 @@ type repository struct {
 	service     *WorktreeService
 	silent      map[string]bool // The cores that did not answer.
 	waited      time.Duration   // For cores, in this request.
+	several     bool            // The request is for a list, not for one task.
 	rows        []wtree.Row
 	main        string
 	common      string

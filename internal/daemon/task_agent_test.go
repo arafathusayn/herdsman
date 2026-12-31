@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -348,6 +349,24 @@ func TestNewRefusesWhileAnAgentOfAnEarlierWorktreeLives(t *testing.T) {
 	}
 }
 
+// shellFor starts a shell that has left the worktree. What it started is there. The
+// shell that starts it ends at once, so nobody has to wait for its end.
+func shellFor(t *testing.T, tree string) (shell int, end func()) {
+	t.Helper()
+	start := exec.Command("/bin/sh", "-c", `/bin/sh -c '(cd "$1" && exec /bin/sleep 600) & wait' sh "$1" > /dev/null 2>&1 & echo $!`, "sh", tree)
+	start.Dir, start.SysProcAttr = "/", &syscall.SysProcAttr{Setpgid: true}
+	out, err := start.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shell, err = strconv.Atoi(strings.TrimSpace(string(out))); err != nil {
+		t.Fatal(err)
+	}
+	end = func() { _ = syscall.Kill(-start.Process.Pid, syscall.SIGKILL) }
+	t.Cleanup(end)
+	return shell, end
+}
+
 // After a kill by a signal and after its own restart, herdr-core opens a shell in
 // the terminal of the agent. Teardown and down do not know that shell.
 func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
@@ -357,20 +376,7 @@ func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
 	ledgerService = NewLedgerService() // It looks at the machine. The fixture puts it back.
 	a := newOldAgent(t, f, "one", tree)
 	a.end()
-	// The shell has left the worktree. What it started is there. The shell
-	// that starts it ends at once, so nobody has to wait for its end.
-	start := exec.Command("/bin/sh", "-c", `/bin/sh -c '(cd "$1" && exec /bin/sleep 600) & wait' sh "$1" > /dev/null 2>&1 & echo $!`, "sh", tree)
-	start.Dir, start.SysProcAttr = "/", &syscall.SysProcAttr{Setpgid: true}
-	out, err := start.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	shell, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	end := func() { _ = syscall.Kill(-start.Process.Pid, syscall.SIGKILL) }
-	t.Cleanup(end)
+	shell, end := shellFor(t, tree)
 	fake := a.onCore(uint32(shell))
 	a.save(a.row)
 	plan := func() WorktreeCleanPlan {
@@ -394,6 +400,11 @@ func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
 	there.Agent = "other"
 	f.svc.Executions = func() ([]store.Execution, error) { return []store.Execution{there}, nil }
 	says(t, plan().Blocked, "the agent of another task, other of ", "its terminal "+a.row.TerminalAddress+" runs process "+strconv.Itoa(shell), "Look into that terminal", "not", "hc kill")
+	// A setup has no agent on record yet, and its end would be the end of the start.
+	setup := a.row
+	setup.PID, setup.ProcessStart = 0, ""
+	f.svc.Executions = func() ([]store.Execution, error) { return []store.Execution{setup}, nil }
+	says(t, plan().Blocked, "the setup of the agent of task one can still run (terminal "+a.row.TerminalAddress+", process "+strconv.Itoa(shell)+")", "Wait for its end", "not", "hc kill")
 	f.svc.Executions = nil
 	// What runs in the worktree is not of this terminal, so the usual advice stays.
 	fake.Mutate(a.row.TerminalAddress, func(t map[string]any) { t["pid"] = uint32(1) })
@@ -470,6 +481,9 @@ func TestOnlyTheAgentsOwnTerminalIsNamedForAnEnd(t *testing.T) {
 		"another execution": {func(a *oldAgent, fake *hctest.Core) {
 			fake.Mutate("t1", func(t map[string]any) { t["labels"] = map[string]string{} })
 		}, "does not confirm its terminal"},
+		"another address": {func(a *oldAgent, fake *hctest.Core) {
+			fake.Mutate("t1", func(t map[string]any) { t["address"] = "t9" })
+		}, "does not confirm its terminal"},
 		"no core":               {func(a *oldAgent, _ *hctest.Core) { a.row.AppBinding = `{"socket":"/nowhere.sock"}` }, "does not confirm its terminal"},
 		"no core on record":     {func(a *oldAgent, _ *hctest.Core) { a.row.EndpointID = "" }, "does not confirm its terminal"},
 		"another task's folder": {func(a *oldAgent, _ *hctest.Core) { a.row.Agent = "other" }, "the agent of another task, other of "},
@@ -541,6 +555,104 @@ func muteCore(t *testing.T, hangUp bool) (socket string, asked *atomic.Int32) {
 	return listener.Addr().String(), asked
 }
 
+// A silent core says nothing about a shell, and leaves time to ask the next one. The
+// list goes on with what is free.
+func TestASilentCoreHidesNoShell(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	ledgerService = NewLedgerService() // It looks at the machine. The fixture puts it back.
+	silent, _ := muteCore(t, false)
+	var first, second *oldAgent
+	for _, task := range []string{"one", "three", "two"} {
+		tree, _ := f.addTask(task, true, time.Unix(1000, 0))
+		if task == "three" {
+			continue
+		}
+		a := newOldAgent(t, f, task, tree)
+		a.end()
+		shell, _ := shellFor(t, tree)
+		if a.onCore(uint32(shell)); task == "one" {
+			a.row.AppBinding, first = `{"socket":"`+silent+`"}`, a
+		} else {
+			second = a
+		}
+	}
+	// The silent one is asked first.
+	f.svc.Executions = func() ([]store.Execution, error) { return []store.Execution{first.row, second.row}, nil }
+	var blocked map[string]string
+	for deadline := time.Now().Add(20 * time.Second); blocked["one"] == "" || blocked["two"] == ""; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%v", blocked)
+		}
+		blocked = map[string]string{}
+		for _, plan := range f.plan(WorktreeCleanPlanRequest{All: true}).Plans {
+			if blocked[plan.Task] = plan.Blocked; plan.Blocked == "" && len(plan.Running) > 0 {
+				t.Fatalf("%s stops the whole list: %+v", plan.Task, plan)
+			}
+		}
+	}
+	says(t, blocked["one"], "the plan lists process ", "herdr-core could not confirm its terminal", "the agent of task one", "Try this task alone", "ps -o", "not", "hc kill")
+	says(t, blocked["two"], "its terminal "+second.row.TerminalAddress+" still runs process", "hc kill")
+	if free, planned := blocked["three"]; free != "" || !planned {
+		t.Errorf("the free one: %q, planned %v", free, planned)
+	}
+	alone := f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0].Blocked
+	says(t, alone, "could not confirm its terminal", "Look at the process before you end it", "ps -o", "not", "Try this task alone", "hc kill")
+	// It is not asked twice, and what it hides stays unknown.
+	r := &repository{service: f.svc, silent: map[string]bool{silent: true}}
+	if _, ok, known := r.terminalOf(t.Context(), executionOf(first.row)); ok || known {
+		t.Errorf("the second question: ok %v, known %v", ok, known)
+	}
+	// Where no core listens, no shell of it runs.
+	first.row.AppBinding = `{"socket":"/nowhere.sock"}`
+	if plan := f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0]; plan.Blocked != "" || len(plan.Running) == 0 {
+		t.Errorf("no core: %+v", plan)
+	}
+}
+
+// One task has all the time that is left, so a slow core is still heard. In a list it
+// has half of it. A second of the two is used up here, so that the test is short.
+func TestASlowCoreIsHeardForOneTask(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	a := newOldAgent(t, f, "one", "/")
+	fake := a.onCore(uint32(a.row.PID))
+	folder, err := os.MkdirTemp("", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+	slow, err := net.Listen("unix", filepath.Join(folder, "c.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = slow.Close() })
+	go func() {
+		for {
+			conn, err := slow.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				time.Sleep(600 * time.Millisecond)
+				core, err := net.Dial("unix", fake.Socket)
+				if err != nil {
+					return
+				}
+				defer core.Close()
+				go func() { _, _ = io.Copy(core, conn) }()
+				_, _ = io.Copy(conn, core)
+			}()
+		}
+	}()
+	a.row.AppBinding = `{"socket":"` + slow.Addr().String() + `"}`
+	for several, heard := range map[bool]bool{false: true, true: false} {
+		r := &repository{service: f.svc, main: f.main, waited: coreWait - time.Second, several: several}
+		if _, ok, known := r.terminalOf(t.Context(), executionOf(a.row)); ok != heard || known != heard {
+			t.Errorf("several %v: ok %v, known %v", several, ok, known)
+		}
+	}
+}
+
 // A core that accepts and does not answer costs one wait for a whole plan.
 func TestASilentCoreIsWaitedForOnce(t *testing.T) {
 	plans := func(sockets map[string]string) (*cleanFixture, time.Duration) {
@@ -566,7 +678,7 @@ func TestASilentCoreIsWaitedForOnce(t *testing.T) {
 	address, asked := muteCore(t, false)
 	other, _ := muteCore(t, false)
 	f, took := plans(map[string]string{"one": address, "two": other})
-	if took < coreWait || took >= 2*coreWait {
+	if took < coreWait*3/4 || took >= 2*coreWait {
 		t.Errorf("the plan took %s", took)
 	}
 	asked.Store(0)

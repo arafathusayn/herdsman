@@ -175,7 +175,34 @@ func TestASkippedTreeIsPrintedWithItsWayOn(t *testing.T) {
 		}
 	}
 	code, out, errText := runVerb(runClean, "a", "-y")
+	if strings.Count(out+errText, "the agent still runs") != 1 || !strings.Contains(out, "skipped") {
+		t.Errorf("the reason is not there once: %q %q", out, errText)
+	}
 	if code != 1 || strings.Contains(out, "hc kill") || !strings.Contains(errText, "herdsman: a: the agent still runs\nEnd it with this command:\n  hc kill t1\n") {
 		t.Errorf("one task: %d %q %q", code, out, errText)
+	}
+}
+
+// Down can end before it asks. What it skips is said there as well, and once.
+func TestDownThatEndsEarlySaysWhatItSkips(t *testing.T) {
+	withCleanTerminal(t, false)
+	const skipped = `{"task":"a","branch":"feat/a","blocked":"the agent still runs\nEnd it with this command:\n  hc kill t1"}`
+	for name, c := range map[string]struct{ plans, teardown, says string }{
+		"another tree needs force":   {skipped + `,{"task":"b","needs_force":true,"reason":"dirty"}`, stopPlan, "b: dirty; --force goes on"},
+		"the plan of the stop fails": {skipped + `,{"task":"b"}`, "", "herdsman: "},
+		"it goes on":                 {skipped + `,{"task":"b"}`, `{"plans":[{"task":"b","lines":[]}]}`, ""},
+	} {
+		answers := map[string]string{"CleanPlan": `{"plans":[` + c.plans + `]}`, "Clean": `{"reports":[{"task":"b","snapshot":"S1"}]}`}
+		if c.teardown != "" {
+			answers["TeardownPlan"] = c.teardown
+		}
+		stubWorktree(t, answers)
+		code, out, errText := runVerb(runDown, "--all", "-y")
+		if (code == 0) != (c.says == "") || !strings.Contains(errText, c.says) || strings.Count(out+errText, "the agent still runs") != 1 || strings.Count(out+errText, "dirty") > 1 || strings.Count(out, "a: End it with this command:\n  hc kill t1\n") != 1 {
+			t.Errorf("%s: %d %q %q", name, code, out, errText)
+		}
+		if _, out, _ := runVerb(runDown, "--all", "-y", "--json"); strings.Contains(out, "skipped") {
+			t.Errorf("%s: a table in the document: %q", name, out)
+		}
 	}
 }
