@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
 
@@ -66,8 +67,9 @@ func logHolds(t *testing.T, path string) bool {
 
 // A reader from before the purge keeps the log. Its end is enough to empty it.
 func TestThePurgedTextGoesWithTheLastOldReader(t *testing.T) {
+	storetest.AllowNesting(t) // Two connections, and nobody else.
 	list := func(s *Store, fn func(View) error) error {
-		return s.readOn(t.Context(), s.l, &s.listing, fn)
+		return s.readOn(t.Context(), s.l, s.listing, fn)
 	}
 	read := func(s *Store, fn func(View) error) error { return s.Read(t.Context(), fn) }
 	for name, readers := range map[string][2]func(*Store, func(View) error) error{"the list ends last": {list, read}, "the list ends first": {read, list}} {

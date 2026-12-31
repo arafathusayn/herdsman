@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sync"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
@@ -27,8 +26,20 @@ func (s *Store) enter(ctx context.Context) error {
 	return nil
 }
 
+// Calls is told of each Read and Write before it waits, and calls ended at its end. It is nil
+// but in tests, which find calls inside calls with it: see storetest.
+var Calls func(store any, writes bool) (ended func())
+
+func (s *Store) called(writes bool) (ended func()) {
+	if Calls == nil {
+		return func() {}
+	}
+	return Calls(s, writes)
+}
+
 // Close refuses new calls, waits for those that run, and gives the folder free. A call
-// that runs gets os.ErrClosed for a call that it makes itself.
+// that runs gets os.ErrClosed for a call that it makes itself. A call that closes the store
+// waits for itself.
 func (s *Store) Close() error {
 	s.admit.Lock()
 	first := !s.closing
@@ -55,28 +66,23 @@ func (s *Store) Close() error {
 
 // Read runs fn in a transaction that sees one state of the data.
 func (s *Store) Read(ctx context.Context, fn func(View) error) error {
-	return s.readOn(ctx, s.r, &s.reading, fn)
+	return s.readOn(ctx, s.r, s.reading, fn)
 }
 
 // readOn does it on one of the connections, for one caller at a time.
-func (s *Store) readOn(ctx context.Context, on sqlitefile.Conn, one *sync.Mutex, fn func(View) error) error {
+func (s *Store) readOn(ctx context.Context, on sqlitefile.Conn, one turn, fn func(View) error) error {
 	if err := s.enter(ctx); err != nil {
 		return err
 	}
 	defer s.calls.Done()
-	defer s.readerEnded()
-	one.Lock()
-	defer one.Unlock()
-	return whole(on, func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
-}
-
-// readerEnded empties the log that a reader has kept from a purge.
-func (s *Store) readerEnded() {
-	if s.oldLog.Load() {
-		s.writing.Lock()
-		defer s.writing.Unlock()
-		s.emptyLog()
+	defer s.called(false)()
+	if err := one.take(ctx, s.patience, one.release); err != nil {
+		return err
 	}
+	s.readers.Add(1)
+	defer s.readerEnded()
+	defer one.release()
+	return whole(on, func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
 }
 
 // Write runs fn in a transaction. It does not use the reserve: when it changes something
@@ -143,9 +149,11 @@ func (s *Store) transact(ctx context.Context, j job) error {
 		return err
 	}
 	defer s.calls.Done()
-	s.writing.Lock()
-	defer s.writing.Unlock()
-	defer s.emptyLog()
+	defer s.called(true)()
+	if err := s.writing.take(ctx, s.patience, s.endWrite); err != nil {
+		return err
+	}
+	defer s.endWrite()
 	var noReserve error
 	if !j.restricts {
 		// First the reserve, then new content.

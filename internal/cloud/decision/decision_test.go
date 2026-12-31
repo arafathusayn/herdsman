@@ -17,7 +17,10 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 )
+
+func init() { sqlite.Calls = storetest.NoNesting }
 
 type lateClock struct{ *peopletest.World }
 

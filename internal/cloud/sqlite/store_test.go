@@ -26,12 +26,14 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/operation"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 )
 
 // No test makes a file of a size that a real installation can have. A mistake that would
 // fill the disk of whoever runs the tests stops here.
 func TestMain(m *testing.M) {
+	Calls = storetest.NoNesting
 	signal.Ignore(syscall.SIGXFSZ)
 	var limit syscall.Rlimit
 	err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit)

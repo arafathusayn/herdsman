@@ -24,9 +24,12 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/mcp"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 )
+
+func init() { sqlite.Calls = storetest.NoNesting }
 
 func ok(t testing.TB, err error) {
 	t.Helper()

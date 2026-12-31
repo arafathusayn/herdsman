@@ -32,6 +32,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage/usagetest"
@@ -39,6 +40,8 @@ import (
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	binding "github.com/arafathusayn/herdsman/sdk/rpc"
 )
+
+func init() { sqlite.Calls = storetest.NoNesting }
 
 // lateClock lets the store be opened before the world brings its clock.
 type lateClock struct{ clock *peopletest.Clock }

@@ -25,7 +25,10 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/cloud/sealed"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 )
+
+func init() { sqlite.Calls = storetest.NoNesting }
 
 // room is an installation with both keys, and the folder for temporary files of this test.
 type room struct {
