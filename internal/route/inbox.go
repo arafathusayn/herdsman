@@ -99,6 +99,33 @@ func proofOf(path string) (proofEntry, error) {
 	return proofEntry{Path: real, Checksum: sum}, nil
 }
 
+// lacksPolicyFile reports whether a step makes the inbox's setup proof, was planned without a
+// policy file to prove, and finds no setup.json. One that is there, or that cannot be looked
+// at, is for the step itself to judge.
+func lacksPolicyFile(st ops.StepSpec) bool {
+	if st.Effect != effectInbox && st.Effect != effectCoreChannel {
+		return false
+	}
+	d, err := decode(ops.Step{StepSpec: st})
+	if err != nil || len(d.PolicyFiles) > 0 {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(d.Inbox, "setup.json"))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// LacksPolicyFile reports whether a start with these steps would fail at its inbox, because
+// it has no sandbox policy file to prove.
+func LacksPolicyFile(spec ops.Spec) bool { return slices.ContainsFunc(spec.Steps, lacksPolicyFile) }
+
+// StoppedWithoutPolicyFile reports whether a start ended at the step of its inbox and has no
+// sandbox policy file to prove, so that the same plan ends there again. A start that got
+// further ended for another reason.
+func StoppedWithoutPolicyFile(op *ops.Operation) bool {
+	at := slices.IndexFunc(op.Steps, func(st ops.Step) bool { return st.State != ops.StepDone })
+	return at >= 0 && lacksPolicyFile(op.Steps[at].StepSpec)
+}
+
 func probeInbox(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.Verdict, string, error) {
 	if _, err := os.Stat(filepath.Join(d.Inbox, "setup.json")); err == nil {
 		return ops.Matches, "", nil
