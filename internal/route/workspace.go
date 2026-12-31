@@ -27,17 +27,40 @@ func workspaceID(snapshot herdr.Snapshot, label string) string {
 	return ""
 }
 
+// applyWorkspace makes the workspace if it is absent. For a resume it first puts the records of
+// the route's panes in order, after everything that can refuse. The step then has the label of
+// the first agent, which takes the workspace's first pane.
 func applyWorkspace(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
+	resumes := d.Control != nil
+	if resumes {
+		if err := inPlace(d); err != nil {
+			return err
+		}
+	}
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	if workspaceID(snapshot, d.Workspace) != "" {
+	there := workspaceID(snapshot, d.Workspace) != ""
+	if there && !resumes {
 		return nil
+	}
+	if resumes {
+		if err := noneElsewhere(snapshot, d, d.Control.Agents, true); err != nil {
+			return err
+		}
 	}
 	env, err := paneEnv(deps, d)
 	if err != nil {
 		return err
+	}
+	if resumes {
+		if err := releasePanes(snapshot, d); err != nil {
+			return err
+		}
+	}
+	if there {
+		return nil
 	}
 	var r struct {
 		RootPane struct {
@@ -55,6 +78,16 @@ func applyWorkspace(ctx context.Context, deps Deps, c *herdr.Client, d stepData)
 }
 
 func probeWorkspace(ctx context.Context, _ Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
+	if d.Control != nil {
+		// A workspace of that name can be there although the step refused, or
+		// ended before the old records were gone.
+		if err := inPlace(d); err != nil {
+			return ops.Absent, err.Error(), nil
+		}
+		if ok, err := released(d); err != nil || !ok {
+			return ops.Absent, "", err
+		}
+	}
 	snapshot, err := c.Snapshot(ctx)
 	if err != nil {
 		return ops.Unknown, "", err
@@ -116,9 +149,13 @@ func opening(d stepData) string {
 }
 
 // recordPane writes how the pane was opened. It comes before the pane gets its
-// label, so a crash leaves either a record or a pane that no step takes.
+// label, so a crash leaves either a record or a pane that no step takes. The id comes last and
+// in one move: an empty one would make any pane with the label the route's.
 func recordPane(d stepData, pane string) error {
-	return errors.Join(writeFileNew(paneRecord(d, pane), []byte(opening(d))), writeFileNew(openedRecord(d), []byte(pane)))
+	if err := writeFileNew(paneRecord(d, pane), []byte(opening(d))); err != nil {
+		return err
+	}
+	return replaceFile(openedRecord(d), []byte(pane))
 }
 
 // openedRecord names the pane that the start opened last for the step's label.

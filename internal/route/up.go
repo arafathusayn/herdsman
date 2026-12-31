@@ -1242,6 +1242,11 @@ func probePrelude(_ context.Context, _ Deps, _ *herdr.Client, d stepData) (ops.V
 // agent already there is adopted, otherwise its pane is readied and the agent
 // started. The execution is then recorded.
 func applyAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) error {
+	if d.Control != nil {
+		if err := inPlace(d); err != nil {
+			return err
+		}
+	}
 	rt := deps.provider(c)
 	got, err := rt.EnsureExecution(ctx, runtime.Intent{
 		ID: launchIntent(d), Name: d.Name, Kind: d.Kind, Role: d.Label, Cwd: d.paneFolder(), Timeout: deps.AgentTimeout,
@@ -1322,6 +1327,11 @@ func recordExecution(ctx context.Context, deps Deps, rt runtime.Provider, d step
 }
 
 func probeAgent(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (ops.Verdict, string, error) {
+	if d.Control != nil {
+		if err := inPlace(d); err != nil {
+			return ops.Absent, err.Error(), nil
+		}
+	}
 	got, err := deps.provider(c).Inspect(ctx, runtime.Target{Name: d.Name})
 	if err != nil {
 		return ops.Unknown, "", err

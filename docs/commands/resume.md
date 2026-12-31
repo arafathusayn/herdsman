@@ -10,7 +10,10 @@ usage: herdsman resume <route> [-p <text>] [-y] [--dry-run]
 On a paused route, lifts the channel hold, starts the checkpointer again and
 tells each agent to continue. On a stopped route, also starts the agents and
 service panes again with the commands recorded by up; the launch prelude does
-not run again, and the pair is attested and approved again.
+not run again, and the pair is attested and approved again. In Herdr a stop can
+end the route's workspace, and the resume makes it again. When the route folder,
+the inbox or a folder that an agent opens in is not at its place, or an agent still
+runs in another workspace, the resume refuses and says what to do.
 -p adds a note to every continue prompt.
 When usage is reported and nobody is signed in for an organisation, a warning
 names it and the sign-in command. The resume goes on.

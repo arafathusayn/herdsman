@@ -730,6 +730,71 @@ func TestResumeOfAStoppedRouteThroughTheService(t *testing.T) {
 	}
 }
 
+// The workspace has another name, so the stop finds no pane, and the agent runs on. A resume
+// would take it where no stop looks. It refuses before it is on record, and both ways out work.
+func TestAResumeRefusesAnAgentInARenamedWorkspace(t *testing.T) {
+	for _, way := range []string{"rename", "close"} {
+		t.Run(way, func(t *testing.T) {
+			h := newHarness(t)
+			c := routeClient(t, h)
+			repo, world := upNoAdjutant(t, h, c)
+			ctx := t.Context()
+			id := &corev1.RouteId{Value: "harbor"}
+			got, err := c.Route.Get(ctx, &daemonv1.RouteServiceGetRequest{Route: id, Repo: repo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			socket, name := h.srv.Socket, got.GetStart().GetWorkspace()
+			tui := herdr.New(socket)
+			snapshot, err := tui.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := func(method string, params map[string]any) {
+				t.Helper()
+				if err := tui.Call(ctx, method, params, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stop := func() {
+				t.Helper()
+				if _, err := c.Route.Stop(ctx, &daemonv1.RouteServiceStopRequest{Route: id, Repo: repo, GraceSeconds: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resume := func(dry bool) (*daemonv1.RouteControl, error) {
+				res, err := c.Route.Resume(ctx, &daemonv1.RouteServiceResumeRequest{Route: id, Repo: repo, DryRun: dry, Caller: &daemonv1.UpCaller{Pid: int64(os.Getpid())}})
+				return res.GetResult(), err
+			}
+			workspace, pane := snapshot.Workspaces[0].ID, world.PaneByLabel("orchestrator")
+			call("workspace.rename", map[string]any{"workspace_id": workspace, "label": "mine"})
+			stop()
+			for _, dry := range []bool{true, false, false} {
+				res, err := resume(dry)
+				if codeOf(err) != rpc.FailedPrecondition {
+					t.Fatalf("dry %v: %v %v", dry, res, err)
+				}
+				says(t, err.Error(), "still runs in the pane "+pane, "herdr workspace rename "+workspace+" '"+name+"', then resume again", "herdr pane close "+pane, "not", "an earlier resume failed")
+			}
+			if way == "close" {
+				call("pane.close", map[string]any{"pane_id": pane})
+			} else {
+				call("workspace.rename", map[string]any{"workspace_id": workspace, "label": name})
+			}
+			if res, err := resume(false); err != nil || res.GetState() != "done" || res.GetControl() != "running" {
+				t.Fatalf("after the way out: %v %v", res, err)
+			}
+			if n := world.PaneByLabel("orchestrator"); n == "" || (n == pane) != (way == "rename") {
+				t.Errorf("the orchestrator is in %q, and was in %q", n, pane)
+			}
+			stop()
+			if n := world.PaneByLabel("orchestrator"); n != "" {
+				t.Errorf("the stop left the orchestrator in %s", n)
+			}
+		})
+	}
+}
+
 func TestPauseRefusesATeardownItCannotRun(t *testing.T) {
 	h := newHarness(t)
 	c := routeClient(t, h)

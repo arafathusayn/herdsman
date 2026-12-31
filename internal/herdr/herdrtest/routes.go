@@ -30,6 +30,7 @@ type World struct {
 	process    map[string]map[string]any
 	run        bool
 	onInput    func(pane, text string) bool
+	lost       bool
 }
 
 type worldPane struct {
@@ -50,6 +51,7 @@ func ServeWorld(f *Fixture) *World {
 	s.Handle("pane.process_info", w.paneProcessInfo)
 	s.Handle("pane.close", w.paneClose)
 	s.Handle("workspace.close", w.workspaceClose)
+	s.Handle("workspace.rename", w.workspaceRename)
 	s.Handle("agent.start", w.agentStart)
 	return w
 }
@@ -67,6 +69,13 @@ func (w *World) OnInput(fn func(pane, text string) bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.onInput = fn
+}
+
+// LoseReply lets the next workspace.create do its work and answer with an error.
+func (w *World) LoseReply() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lost = true
 }
 
 // Starts returns how many times agent.start succeeded for a name.
@@ -197,6 +206,10 @@ func (w *World) workspaceCreate(p map[string]any) (any, string) {
 	w.workspaces = append(w.workspaces, map[string]any{"workspace_id": ws, "label": label})
 	w.tabs = append(w.tabs, map[string]any{"tab_id": tab, "workspace_id": ws, "label": ""})
 	pane := w.newPane(ws, tab, "", str(p, "cwd"), envOf(p))
+	if w.lost {
+		w.lost = false
+		return nil, "internal"
+	}
 	return map[string]any{"type": "workspace_created", "workspace": map[string]any{"workspace_id": ws, "label": label},
 		"tab": map[string]any{"tab_id": tab}, "root_pane": map[string]any{"pane_id": pane}}, ""
 }
@@ -353,6 +366,18 @@ func (w *World) paneClose(p map[string]any) (any, string) {
 	w.Destroy(id)
 	w.f.SetAgent(id, nil)
 	return map[string]any{"type": "ok"}, ""
+}
+
+func (w *World) workspaceRename(p map[string]any) (any, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i, m := range w.workspaces {
+		if m["workspace_id"] == str(p, "workspace_id") {
+			w.workspaces[i] = map[string]any{"workspace_id": m["workspace_id"], "label": str(p, "label")}
+			return map[string]any{"type": "ok"}, ""
+		}
+	}
+	return nil, "workspace_not_found"
 }
 
 func (w *World) workspaceClose(p map[string]any) (any, string) {

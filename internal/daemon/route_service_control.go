@@ -278,6 +278,9 @@ func (s *routeService) journalControl(ctx context.Context, call controlCall) (*o
 		if err := s.refuseUndelivered(call.name, tries); err != nil {
 			return nil, nil, err
 		}
+		if err := route.CheckResume(ctx, start, len(left) > 0); err != nil {
+			return nil, nil, rpc.Errorf(rpc.FailedPrecondition, "%s", err.Error())
+		}
 		if err := s.refuseSecondResume(ctx, call.name, start, left); err != nil {
 			return nil, nil, err
 		}
