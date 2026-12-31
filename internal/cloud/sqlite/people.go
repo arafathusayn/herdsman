@@ -49,7 +49,7 @@ func (p peopleStore) write(ctx context.Context, restricts bool, fn func(context.
 
 // unavailable names what can work later for the rules of the sign-in.
 func unavailable(err error) error {
-	if errors.Is(err, ErrFull) || errors.Is(err, os.ErrClosed) {
+	if errors.Is(err, ErrFull) || errors.Is(err, ErrBusy) || errors.Is(err, os.ErrClosed) {
 		return fmt.Errorf("%w: %w", people.ErrUnavailable, err)
 	}
 	return err

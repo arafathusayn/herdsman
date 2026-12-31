@@ -114,13 +114,17 @@ func (s *Service) stored(id string) {
 	s.cutFamily(id)
 }
 
-// endStolen tries once to end a stolen sign-in in the store.
+// endStolen tries once to end a stolen sign-in in the store. Its time is
+// never that of whoever asked, so nobody can tell now when it is over.
 func (s *Service) endStolen(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, endTime)
 	defer cancel()
 	err := s.o.Store.Restrict(ctx, func(_ context.Context, tx Tx) error { return tx.EndFamily(id) })
 	if err == nil {
 		s.stored(id)
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		// It does not wrap err: every surface takes that for the end of the caller's time.
+		err = errors.Join(ErrUnavailable, errors.New("the store took too long"))
 	}
 	return err
 }

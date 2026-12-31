@@ -20,7 +20,7 @@ type figureStore struct{ decisions[figures.View] }
 
 // Read implements decision.Store, beside all other reading.
 func (f figureStore) Read(ctx context.Context, fn func(figures.View) error) error {
-	return unavailable(f.s.readOn(ctx, f.s.l, &f.s.listing, func(v View) error { return fn(f.as(v)) }))
+	return unavailable(f.s.readOn(ctx, f.s.l, f.s.listing, func(v View) error { return fn(f.as(v)) }))
 }
 
 type figureView struct{ View }

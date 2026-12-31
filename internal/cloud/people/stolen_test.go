@@ -40,7 +40,7 @@ func (s *stuck) Restrict(ctx context.Context, fn func(context.Context, people.Tx
 		return s.Store.Restrict(ctx, fn)
 	}
 	<-ctx.Done()
-	return errors.Join(people.ErrUnavailable, ctx.Err())
+	return ctx.Err()
 }
 
 // theft is a sign-in of ann whose used token has come again, while the store could not end
@@ -77,7 +77,8 @@ func steal(t *testing.T, test func(*testing.T, *theft)) {
 		asked, leave := context.WithCancel(t.Context())
 		leave() // The caller does not decide about it.
 		began := time.Now()
-		if _, err = w.Renew(asked, h.used.Renewal); !errors.Is(err, people.ErrUnavailable) {
+		// It is not their own time that was over.
+		if _, err = w.Renew(asked, h.used.Renewal); !errors.Is(err, people.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("whoever came with the used token hears %v", err)
 		}
 		if took := time.Since(began); took <= 0 || took > 5*time.Second {

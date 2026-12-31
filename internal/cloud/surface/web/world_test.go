@@ -26,12 +26,15 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/rpc"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/web"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/cloud/usage/usagetest"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 )
+
+func init() { sqlite.Calls = storetest.NoNesting }
 
 func options(clock sqlite.Clock) sqlite.Options {
 	return sqlite.Options{Kinds: kinds.Of(ontology.Builtin()), Actions: slices.Concat(peoplechange.Actions(), projects.Actions()), Clock: clock,

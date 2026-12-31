@@ -36,6 +36,8 @@ var (
 	ErrNotEmpty = errors.New("the data folder must be empty")
 	// ErrFull reports that there is no room. The same request can work later.
 	ErrFull = errors.New("the storage is full, try again later")
+	// ErrBusy reports that others used the store for too long. The same request can work later.
+	ErrBusy = errors.New("the store was busy for too long, try again later")
 	// ErrPurged reports a thing that must not be taken in again.
 	ErrPurged = errors.New("not taken in")
 )
@@ -115,8 +117,9 @@ func (o Options) withoutKey() (Options, error) {
 
 // Store is an open installation.
 //
-// One goroutine may call Write or Change inside Read. Nothing else nests: Read inside Read
-// or Write, and Write inside Write, wait for themselves. A View or Tx reads there.
+// One goroutine may call Write or Change inside Read. Nothing else nests: Read inside Read,
+// and Write inside Write, wait for themselves and end with ErrBusy. Read inside Write can
+// wait for a Read of somebody else that waits for this Write. A View or Tx reads there.
 type Store struct {
 	folder        folder
 	held          *os.File
@@ -138,17 +141,23 @@ type Store struct {
 	closing bool
 	calls   sync.WaitGroup
 
-	writing sync.Mutex
-	w       sqlitefile.Conn
+	// patience is how long a call waits for one of the turns.
+	patience time.Duration
+	writing  turn
+	w        sqlitefile.Conn
 	// oldLog is true while the write-ahead log may hold text that a purge deleted. It is
 	// written under writing.
 	oldLog atomic.Bool
+	// readers are those that read now, on both connections. quiet is how often the last one
+	// ended. See endWrite.
+	readers atomic.Int64
+	quiet   atomic.Uint64
 
-	reading sync.Mutex
+	reading turn
 	r       sqlitefile.Conn
 	// Lists of usage have a connection of their own. One can take seconds, and no sign-in may
 	// wait for it.
-	listing sync.Mutex
+	listing turn
 	l       sqlitefile.Conn
 
 	// onLoss are those who want to know who lost a right.
@@ -246,6 +255,7 @@ func Open(ctx context.Context, path string, o Options) (_ *Store, err error) {
 	s := &Store{
 		folder: f, held: held, receiptKey: bytes.Clone(o.ReceiptKey), kinds: o.Kinds, actions: o.actions, clock: o.Clock, tables: o.tables, schema: *o.schema,
 		limit: o.Limit, spare: o.Reserve, step: 10_000,
+		patience: longestWait, writing: newTurn(), reading: newTurn(), listing: newTurn(),
 	}
 	defer func() {
 		if err != nil {
@@ -349,7 +359,7 @@ func (s *Store) prepare() error {
 		}
 	}
 	s.oldLog.Store(true) // the process may have been stopped behind a purge
-	s.emptyLog()
+	_ = s.emptyLog()     // The mark stays, and each later call tries again.
 	return nil
 }
 

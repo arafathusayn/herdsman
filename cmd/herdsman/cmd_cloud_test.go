@@ -28,12 +28,15 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/server"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	cloudusage "github.com/arafathusayn/herdsman/internal/cloud/usage"
 	"github.com/arafathusayn/herdsman/internal/sys"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 	cloudv1beta1 "github.com/arafathusayn/herdsman/sdk/cloud/v1beta1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
+
+func init() { sqlite.Calls = storetest.NoNesting }
 
 // Every route of the Cloud and its rule. This list is written by hand: a new route has to
 // be added here, where a reviewer sees who may call it.

@@ -31,10 +31,13 @@ import (
 	"github.com/arafathusayn/herdsman/internal/cloud/people/peopletest"
 	"github.com/arafathusayn/herdsman/internal/cloud/projects"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite"
+	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/oauth"
 	"github.com/arafathusayn/herdsman/internal/cloud/surface/web"
 	"github.com/arafathusayn/herdsman/sdk/cloud"
 )
+
+func init() { sqlite.Calls = storetest.NoNesting }
 
 const (
 	session, attempt, waiting = "__Host-herdsman-session", "__Host-herdsman-sign-in", "__Host-herdsman-tool"

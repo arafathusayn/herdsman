@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sync"
 
 	"github.com/arafathusayn/herdsman/internal/cloud/change"
 	"github.com/arafathusayn/herdsman/internal/cloud/people"
@@ -27,8 +26,20 @@ func (s *Store) enter(ctx context.Context) error {
 	return nil
 }
 
+// Calls is told of each Read and Write before it waits, and calls ended at its end. It is nil
+// but in tests, which find calls inside calls with it: see storetest.
+var Calls func(store any, writes bool) (ended func())
+
+func (s *Store) called(writes bool) (ended func()) {
+	if Calls == nil {
+		return func() {}
+	}
+	return Calls(s, writes)
+}
+
 // Close refuses new calls, waits for those that run, and gives the folder free. A call
-// that runs gets os.ErrClosed for a call that it makes itself.
+// that runs gets os.ErrClosed for a call that it makes itself. A call that closes the store
+// waits for itself.
 func (s *Store) Close() error {
 	s.admit.Lock()
 	first := !s.closing
@@ -45,7 +56,7 @@ func (s *Store) Close() error {
 		}
 	}
 	if s.w != nil {
-		if s.emptyLog(); s.oldLog.Load() {
+		if _ = s.emptyLog(); s.oldLog.Load() {
 			errs = append(errs, errors.New("the write-ahead log could not be emptied; purged text can stay in it until the next start"))
 		}
 		errs = append(errs, s.w.Close())
@@ -55,28 +66,23 @@ func (s *Store) Close() error {
 
 // Read runs fn in a transaction that sees one state of the data.
 func (s *Store) Read(ctx context.Context, fn func(View) error) error {
-	return s.readOn(ctx, s.r, &s.reading, fn)
+	return s.readOn(ctx, s.r, s.reading, fn)
 }
 
 // readOn does it on one of the connections, for one caller at a time.
-func (s *Store) readOn(ctx context.Context, on sqlitefile.Conn, one *sync.Mutex, fn func(View) error) error {
+func (s *Store) readOn(ctx context.Context, on sqlitefile.Conn, one turn, fn func(View) error) error {
 	if err := s.enter(ctx); err != nil {
 		return err
 	}
 	defer s.calls.Done()
-	defer s.readerEnded()
-	one.Lock()
-	defer one.Unlock()
-	return whole(on, func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
-}
-
-// readerEnded empties the log that a reader has kept from a purge.
-func (s *Store) readerEnded() {
-	if s.oldLog.Load() {
-		s.writing.Lock()
-		defer s.writing.Unlock()
-		s.emptyLog()
+	defer s.called(false)()
+	if err := one.take(ctx, s.patience, one.release); err != nil {
+		return err
 	}
+	s.readers.Add(1)
+	defer s.readerEnded()
+	defer one.release()
+	return whole(on, func(c sqlitefile.Conn) error { return fn(View{c: c, s: s}) })
 }
 
 // Write runs fn in a transaction. It does not use the reserve: when it changes something
@@ -143,9 +149,11 @@ func (s *Store) transact(ctx context.Context, j job) error {
 		return err
 	}
 	defer s.calls.Done()
-	s.writing.Lock()
-	defer s.writing.Unlock()
-	defer s.emptyLog()
+	defer s.called(true)()
+	if err := s.writing.take(ctx, s.patience, s.endWrite); err != nil {
+		return err
+	}
+	defer s.endWrite()
 	var noReserve error
 	if !j.restricts {
 		// First the reserve, then new content.
@@ -169,13 +177,19 @@ func (s *Store) transact(ctx context.Context, j job) error {
 					return err
 				}
 			}
-			if j.reserve() {
-				return nil
+			if !j.reserve() {
+				if noReserve != nil {
+					return fmt.Errorf("%w: the reserve: %w", ErrFull, noReserve)
+				}
+				if err := s.leavesReserve(c); err != nil {
+					return err
+				}
 			}
-			if noReserve != nil {
-				return fmt.Errorf("%w: the reserve: %w", ErrFull, noReserve)
+			if j.restricts {
+				// Not behind the end: an error can come when the change is there already.
+				s.oldLog.Store(true)
 			}
-			return s.leavesReserve(c)
+			return nil
 		})
 	}
 	err := run()
@@ -185,9 +199,6 @@ func (s *Store) transact(ctx context.Context, j job) error {
 			return err
 		}
 		err = run()
-	}
-	if err == nil && j.restricts {
-		s.oldLog.Store(true)
 	}
 	return refused(err)
 }
@@ -260,12 +271,13 @@ func (s *Store) leavesReserve(c sqlitefile.Conn) error {
 
 // emptyLog brings the write-ahead log into the file and cuts it to nothing, when it may
 // hold purged text. While somebody reads or the disk is full it cannot; then the end of
-// that reader, the next write, Close and the next start try again.
-func (s *Store) emptyLog() {
+// that reader, the next write, Close and the next start try again. An error is about
+// something else than a reader.
+func (s *Store) emptyLog() error {
 	if !s.oldLog.Load() {
-		return
+		return nil
 	}
-	_ = s.w.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(r sqlitefile.Row) error {
+	return s.w.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(r sqlitefile.Row) error {
 		s.oldLog.Store(r.Int64(0) != 0)
 		return nil
 	})

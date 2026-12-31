@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -30,7 +31,8 @@ type Health struct {
 	check func(context.Context) error
 	log   *slog.Logger
 	every time.Duration
-	// good is when the last check that found nothing wrong ended, or nil after a bad one.
+	// good is when the last check that found nothing wrong ended, or nil after a bad one. One
+	// that only took too long was neither.
 	good     atomic.Pointer[time.Time]
 	badClock int
 }
@@ -45,6 +47,11 @@ func (h *Health) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTime)
 	defer cancel()
 	err := h.check(ctx)
+	if onlyLate(err) {
+		// Somebody else had the store for a while. If that goes on, the last good check gets old.
+		h.badClock = 0
+		return err
+	}
 	if errors.Is(err, people.ErrClock) {
 		h.badClock++
 	} else {
@@ -57,6 +64,18 @@ func (h *Health) Check(ctx context.Context) error {
 	now := time.Now()
 	h.good.Store(&now)
 	return nil
+}
+
+// onlyLate reports an error in which nothing but the time is wrong.
+func onlyLate(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		all := e.Unwrap()
+		return len(all) > 0 && !slices.ContainsFunc(all, func(err error) bool { return !onlyLate(err) })
+	case interface{ Unwrap() error }:
+		return onlyLate(e.Unwrap())
+	}
+	return err == context.DeadlineExceeded
 }
 
 // watch asks until ctx is done, or until the clock has been wrong for too long.
@@ -74,7 +93,11 @@ func (h *Health) watch(ctx context.Context) error {
 			return nil
 		}
 		if err != nil {
-			h.log.Warn("not ready", "clock", errors.Is(err, people.ErrClock))
+			what := "not ready"
+			if h.ready() {
+				what = "a check took too long"
+			}
+			h.log.Warn(what, "clock", errors.Is(err, people.ErrClock))
 		}
 		if h.badClock >= clockPatience {
 			return ErrClockStays
