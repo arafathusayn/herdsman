@@ -19,7 +19,7 @@ import (
 // copied is each command of a text with all that a person copies.
 var copied = func() *regexp.Regexp {
 	const word = `(?:'[^']*'|\\'|[^\s'\\])+`
-	return regexp.MustCompile(`(?:[A-Z_]+=(?:` + word + `)? )*` + word + ` (?:cloud login|daemon (?:--private-home ` + word + ` )?(?:run|install|uninstall|start|stop|restart|status))\b`)
+	return regexp.MustCompile(`(?:[A-Z_]+=(?:` + word + `)? )*` + word + ` (?:cloud login|cloud logout|daemon (?:--private-home ` + word + ` )?(?:run|install|uninstall|start|stop|restart|status))\b`)
 }()
 
 // copyShell makes a herdsman that says what it gets. typed runs a command in a shell with these
@@ -97,7 +97,8 @@ func TestACopiedCommandReachesItsFolder(t *testing.T) {
 			status, start, note := c.a.Advice("").Commands()
 			return status + "\n" + start + "\n" + note, []string{c.ph, c.ph}
 		}},
-		"a way to the sign-in": {both, func(c asked) (string, []string) { return c.a.Advice("").SignIn(), nil }},
+		"a way to the sign-in":  {both, func(c asked) (string, []string) { return c.a.Advice("").SignIn(), nil }},
+		"a way to the sign-out": {both, func(c asked) (string, []string) { return c.a.Advice("").SignOut(), nil }},
 		"an export": {both, func(c asked) (string, []string) {
 			return c.a.Advice("").Missing("no daemon", SocketPath(c.ph), true), nil
 		}},
@@ -162,6 +163,18 @@ func TestACopiedCommandReachesItsFolder(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// The address comes from outside. A shell must take it as one word and run nothing of it.
+func TestTheAddressOfASignInIsOneWord(t *testing.T) {
+	home := shortDir(t)
+	program, typed := copyShell(t, home, home)
+	a := &AdminEnv{Getenv: func(string) string { return "" }, Supervisor: &Supervisor{Home: home, Binary: program, GOOS: "linux"}}
+	for _, address := range []string{"https://cloud.example.com:8443", "https://[::1]:8443", "https://a.example/$(id)'; id #"} {
+		if _, args := typed(a.Advice("").SignInAt(address), nil); !slices.Equal(args, []string{"cloud", "login", "--url", address}) {
+			t.Errorf("%q arrives as %q", address, args)
 		}
 	}
 }

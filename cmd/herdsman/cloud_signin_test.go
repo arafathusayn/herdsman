@@ -227,6 +227,10 @@ func TestPeopleSignInToTheRealProgram(t *testing.T) {
 	if p := ada.enter(); !p.GetPlatformAdmin() {
 		t.Fatalf("the first admin is %v", p)
 	}
+	// A sign-out that the Cloud did not hear counts on this end.
+	if left := time.Until(ada.Ends); left > cloudSessionHours*time.Hour || left < cloudSessionHours*time.Hour-time.Minute {
+		t.Errorf("the session ends in %v, and a sign-out says %d hours", left, cloudSessionHours)
+	}
 	id := bob.enter().GetId()
 	if again := bobAtHome.enter(); again.GetId() != id || again.GetPlatformAdmin() {
 		t.Errorf("bob is %v on another computer", again)

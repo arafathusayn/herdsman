@@ -368,20 +368,22 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 // The texts of the other cloud commands name the sign-in for the folder that they asked. A copy in
 // a shell without the variable must not install the service of the usual folder.
 func TestTheOtherCloudTextsNameTheFolderOfTheSignIn(t *testing.T) {
-	const address = "https://cloud.example.com"
+	const address = "https://[::1]:8443"
 	texts := func() map[string]string {
-		var none, ended bytes.Buffer
+		var none, ended, unfinished bytes.Buffer
+		showCloudLink(&daemonv1beta1.CloudLink{State: daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT, Address: address, Unconfirmed: "x"}, &unfinished)
 		showCloudLink(&daemonv1beta1.CloudLink{State: daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT}, &none)
 		showCloudLink(&daemonv1beta1.CloudLink{State: daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_ENDED, Address: address}, &ended)
-		return map[string]string{signInFirst(): "<url>", strings.TrimSpace(none.String()): "<url>", strings.TrimSpace(ended.String()): address}
+		return map[string]string{signInFirst(): " with: @login --url <url>", strings.TrimSpace(none.String()): " with: @login --url <url>", strings.TrimSpace(ended.String()): " with: @login --url '" + address + "'",
+			strings.TrimSpace(unfinished.String()): " again: @logout"}
 	}
 	for name, before := range map[string]string{"": "", "HERDSMAN_STATE_DIR": "HERDSMAN_STATE_DIR='/srv/a folder' ", "HERDSMAN_PRIVATE_HOME": "HERDSMAN_PRIVATE_HOME='/srv/a folder' "} {
 		inUsualFolder(t)
 		if name != "" {
 			t.Setenv(name, "/srv/a folder")
 		}
-		for text, url := range texts() {
-			if want := " with: " + before + daemonAdvice().Program() + " cloud login --url " + url; !strings.HasSuffix(text, want) {
+		for text, end := range texts() {
+			if want := strings.Replace(end, "@", before+daemonAdvice().Program()+" cloud ", 1); !strings.HasSuffix(text, want) {
 				t.Errorf("%s: %q does not end with %q", name, text, want)
 			}
 		}

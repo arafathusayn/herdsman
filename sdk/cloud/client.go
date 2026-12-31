@@ -237,11 +237,14 @@ func (c *Client) WhoAmI(ctx context.Context) (*cloudv1beta1.WhoAmIResponse, erro
 // signs in meanwhile, it fails with NotSignedIn and leaves them alone. When ctx ends while it
 // waits, nothing is changed. Otherwise this client sends nothing for that person any more,
 // also no repeat of a call that began before, whatever the error is. What is being handed to
-// the network at that moment cannot be called back. Later calls and
-// SignIn try again what failed. That lasts as long as the program. Without an error both
-// were done. With one, either can be missing: what the keychain still has is good for a new
-// program until the Cloud was told, and what the Cloud did not hear ends there by itself, 24
-// hours after the last proof at the latest.
+// the network at that moment cannot be called back.
+//
+// With an error, either part can be missing. Later calls and SignIn try again what can still
+// go well, as long as the program runs. A Cloud that refuses for good is not asked again, so
+// after such an error the next SignOut gives none, although the Cloud may still have the
+// session: only the first answer tells. What the keychain still has is good for a new program
+// until the Cloud was told. What the Cloud did not end ends there by itself, 24 hours after
+// the last proof at the latest.
 func (c *Client) SignOut(ctx context.Context) error {
 	k := c.keeper
 	mine := k.now.Load()

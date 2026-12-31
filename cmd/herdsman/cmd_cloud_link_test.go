@@ -227,8 +227,9 @@ func TestCloudLogoutWithoutTheCloud(t *testing.T) {
 	at := k.cloud.Address
 	k.want(0, nil, "login", "--url", at)
 	k.cloud.Forget("SignOut")
-	k.want(0, []string{"Signed out of " + at, "not everything is done yet, and the daemon tries again: the Cloud does not work at the moment"}, "logout")
-	k.want(1, []string{"Nobody is signed in to a Cloud.", "At " + at + ": the sign-out is not finished"}, "whoami")
+	const later = ". If the Cloud still has that session, it ends it by itself, at the latest 24 hours after the sign-out. To try again at once, before anybody signs in again: "
+	k.want(0, []string{"Signed out of " + at, "not everything is done yet, and the daemon tries again: the Cloud does not work at the moment" + later, " cloud logout\n"}, "logout")
+	k.want(1, []string{"Nobody is signed in to a Cloud.", "At " + at + ": the sign-out is not finished; herdsman tries it again" + later, " cloud logout\n"}, "whoami")
 	k.google.Be("bob@example.org", "example.org")
 	k.want(1, []string{"a sign-out at " + at + " is not finished", "herdsman cloud logout"}, "login", "--url", at)
 	// The end of a login also has the daemon try the sign-out again. It has to have given up,
@@ -242,9 +243,44 @@ func TestCloudLogoutWithoutTheCloud(t *testing.T) {
 		t.Fatal("the daemon did not try the sign-out again")
 	}
 	k.cloud.Forget("")
-	k.want(0, []string{"Signed out of " + at}, "logout")
+	if code, out, errs := k.run("logout"); code != 0 || out != "Signed out of "+at+".\n" || errs != "" {
+		t.Errorf("a sign-out that is finished ends with %d and says:\n%s%s", code, out, errs)
+	}
 	if open := k.cloud.Open(); len(open) != 0 || k.keychain.Len() != 0 {
 		t.Errorf("%q are signed in, and the keychain has %d items", open, k.keychain.Len())
+	}
+}
+
+// The command for another try ends whoever is signed in when it runs. So nobody hears of it
+// while somebody is.
+func TestAnOldSignOutIsNoReasonToSignOutNow(t *testing.T) {
+	k := newCloudDesk(t)
+	at := k.cloud.Address
+	k.want(0, nil, "login", "--url", at)
+	k.cloud.Forget("SignOut")
+	k.want(0, []string{" cloud logout"}, "logout")
+	k.want(0, nil, "login", "--url", at)
+	if code, out, errs := k.run("whoami"); code != 0 || !strings.HasPrefix(out, "Signed in to "+at) || strings.Contains(out+errs, "logout") {
+		t.Errorf("whoami ends with %d and says:\n%s%s", code, out, errs)
+	}
+	if n := len(k.cloud.Open()); n != 2 {
+		t.Errorf("the Cloud has %d sessions, want the one of before too", n)
+	}
+}
+
+// keptLink is a daemon whose keychain did not take the sign-out.
+type keptLink struct{ daemonv1beta1.CloudLinkService }
+
+func (keptLink) Logout(context.Context, *daemonv1beta1.LogoutRequest) (*daemonv1beta1.LogoutResponse, error) {
+	return &daemonv1beta1.LogoutResponse{Address: "https://a.example", Unfinished: "the keychain is locked", StillKept: true}, nil
+}
+
+func TestCloudLogoutWithoutTheKeychain(t *testing.T) {
+	var out, errs bytes.Buffer
+	c := cloudLinkCLI{dial: func() (daemonv1beta1.CloudLinkService, func(), error) { return keptLink{}, func() {}, nil }}
+	code := c.run(t.Context(), "logout", nil, &out, &errs)
+	if want := "it is not deleted from this computer yet; the daemon tries again: the keychain is locked. If the Cloud still has that session, "; code != 1 || !strings.Contains(errs.String(), want) || !strings.HasSuffix(errs.String(), " cloud logout\n") {
+		t.Errorf("it ends with %d and says:\n%s", code, errs.String())
 	}
 }
 
