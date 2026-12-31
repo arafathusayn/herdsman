@@ -40,11 +40,11 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 		}
 		check("the usual folder", advise(usual, nil), usual, what+". To install and start it: herdsman daemon", " install", "not", "daemon run")
 		check("the usual folder, by name", advise("", private(usual+"/")), usual, "herdsman daemon install")
-		check("another folder", advise("", private("/srv/own")), "/srv/own", "To start it there: herdsman daemon run", "with the same environment", "not", "install")
+		check("another folder", advise("", private("/srv/own")), "/srv/own", "To start it there: herdsman daemon --private-home /srv/own run", "with the same environment", "not", "install")
 		check("another folder, by option", advise("/srv/own", private(usual)), "/srv/own", "herdsman daemon --private-home /srv/own run", "not", "install")
 		check("another socket", advise("", private("/srv/own")), "/srv/other", what, "not", "herdsman")
 		state := map[string]string{"HERDSMAN_STATE_DIR": "/srv/state"}
-		check("a state folder", advise("", state), "/srv/state", "herdsman daemon run", "not", "install", "--private-home")
+		check("a state folder", advise("", state), "/srv/state", ": HERDSMAN_STATE_DIR=/srv/state herdsman daemon run", "not", "install", "--private-home")
 		s := &Supervisor{Home: home, PrivateHome: "/srv/state", Binary: "/opt/herdsman", GOOS: goos}
 		text, err := s.UnitText()
 		if err != nil {
@@ -52,7 +52,7 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 		}
 		writeUnit(t, s, text)
 		check("a state folder with a service file", advise("", state), "/srv/state", "herdsman daemon run", "not", "daemon start")
-		check("another folder with its own file", advise("", private("/srv/state")), "/srv/state", "herdsman daemon start", "not", "daemon run")
+		check("another folder with its own file", advise("", private("/srv/state")), "/srv/state", "herdsman daemon --private-home /srv/state start", "not", "state run")
 		none := advise("", map[string]string{"HERDSMAN_STATE_DIR": "relative"})
 		check("a folder that is not known", none, "relative", what, "not", "herdsman")
 		if got := none.Look(what); got != what {
@@ -61,7 +61,7 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 		if status, start, note := none.Commands(); status+start+note != "" {
 			t.Errorf("commands for no folder: %q %q %q", status, start, note)
 		}
-		if status, start, note := advise("", state).Commands(); status != "herdsman daemon status" || start != "herdsman daemon run" || !strings.Contains(note, "a terminal of its own") {
+		if status, start, note := advise("", state).Commands(); status != "HERDSMAN_STATE_DIR=/srv/state herdsman daemon status" || start != "HERDSMAN_STATE_DIR=/srv/state herdsman daemon run" || !strings.Contains(note, "a terminal of its own") {
 			t.Errorf("commands for a state folder: %q %q %q", status, start, note)
 		}
 	}
@@ -134,8 +134,8 @@ func TestTheDaemonCommandsExplainAFailure(t *testing.T) {
 		}
 		command := "herdsman daemon --private-home " + shellWord(c.ph)
 		out, errs, code := run("ops", "list")
-		says(t, errs, "the daemon is not running (socket "+SocketPath(c.ph)+")", command+" run", "not", "daemon start")
-		if says(t, out, `"daemon_down"`, command+" run"); code != 75 {
+		says(t, errs, "the daemon is not running (socket "+SocketPath(c.ph)+")", command+" install", "not", "daemon start")
+		if says(t, out, `"daemon_down"`, command+" install"); code != 75 {
 			t.Errorf("exit %d", code)
 		}
 		c.answersAs(older)
@@ -154,12 +154,12 @@ func TestTheDaemonCommandsExplainAFailure(t *testing.T) {
 func TestTheMessageCommandsExplainAnotherVersion(t *testing.T) {
 	ph := fakeDaemonWithout(t)
 	env := map[string]string{"HOME": t.TempDir(), "HERDSMAN_PRIVATE_HOME": ph, "HERDSMAN_ROUTE": "r", "HERDSMAN_NAME": "me"}
-	const look = "Look at the daemon with: /opt/herdsman daemon status"
+	look := "Look at the daemon with: /opt/herdsman daemon --private-home " + ph + " status"
 	run := func(asJSON bool, args ...string) (string, string, int) {
 		return runFake(t, &MessageEnv{Executable: "/opt/herdsman", JSON: asJSON}, env, 20*time.Second, args...)
 	}
 	out, _, code := run(false, "wait")
-	if line, _ := strings.CutSuffix(out, "\n"); code != 1 || !strings.HasPrefix(line, "HEALTH version-mismatch: ") || !strings.HasSuffix(line, look) || strings.Contains(line, "\n") || strings.Contains(line, "older") {
+	if line, _ := strings.CutSuffix(out, "\n"); code != 1 || !strings.HasPrefix(line, "HEALTH version-mismatch: ") || !strings.HasSuffix(line, look) || strings.Contains(line, "\n") || strings.Contains(line, "is older") {
 		t.Errorf("wait: %d, %q", code, out)
 	}
 	out, _, code = run(true, "wait")

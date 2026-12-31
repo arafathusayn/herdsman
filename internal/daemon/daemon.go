@@ -359,7 +359,11 @@ func (d *Daemon) takeLockFile(p string, holder func() AccountLock) (*os.File, er
 		refused := &ErrRunning{Holder: holder()}
 		if home := refused.Holder.PrivateHome; home != "" {
 			program := programWord(d.cfg.Executable, firstOnPath(os.Getenv("PATH")))
-			refused.words = refused.Holder.runs() + ". Use it, or look at it with: " + daemonCommand(program, home, "", "status")
+			state := ""
+			if filepath.Clean(d.cfg.Home) == filepath.Clean(d.cfg.PrivateHome) { // See statedir.Dir.LockHome.
+				state = d.cfg.PrivateHome
+			}
+			refused.words = refused.Holder.runs() + ". Use it, or look at it with: " + daemonCommand(program, home, "", state, "status")
 		}
 		return nil, refused
 	}

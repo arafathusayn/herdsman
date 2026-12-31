@@ -40,11 +40,18 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 			_, errs, _ := c.daemon("ops", "list")
 			return errs
 		}},
+		"a daemon command, another folder": {func(c *ensureCase) { c.s.Home = filepath.Join(c.dir, "h") }, "herdsman daemon --private-home", func(c *ensureCase) string {
+			_, errs, _ := c.daemon("ops", "list")
+			if !strings.HasSuffix(errs, " run\n") {
+				c.t.Error(errs)
+			}
+			return errs
+		}},
 		"its JSON": {another, "daemon install", func(c *ensureCase) string {
 			out, _, _ := c.daemon("--json", "ops", "list")
 			return out
 		}},
-		"a daemon command, no service": {nothing, "daemon run", func(c *ensureCase) string {
+		"a daemon command, no service": {nothing, "daemon install", func(c *ensureCase) string {
 			_, errs, _ := c.daemon("ops", "list")
 			return errs
 		}},
@@ -155,9 +162,23 @@ func TestOnlyTheAdviceNamesAStart(t *testing.T) {
 func TestNoExportFromAnEmptyFolder(t *testing.T) {
 	c := newEnsureCase(t, "linux")
 	c.s.PrivateHome = filepath.Join(c.home, "new")
+	now := c.s.Binary
+	c.s.Binary = "/opt/old/herdsman"
+	text, err := c.s.UnitText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeUnit(t, c.s, text)
+	c.s.Binary = now
+	anothers := c.s.serviceAdvice("start").String()
+	says(t, anothers, "The service file is for another program", " install")
+	if err := os.Remove(c.s.UnitPath()); err != nil {
+		t.Fatal(err)
+	}
 	for name, said := range map[string]string{
 		"no service":         c.s.serviceAdvice("start").String(),
 		"no service manager": c.s.runItYourself(errors.New("there is none")).Error(),
+		"another program":    anothers,
 	} {
 		if strings.Contains(said, "export") || strings.Contains(said, "..") || strings.Contains(said, ". . ") {
 			t.Errorf("%s: %s", name, said)

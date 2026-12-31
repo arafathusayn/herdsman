@@ -8,17 +8,23 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/arafathusayn/herdsman/internal/statedir"
 )
 
 // The rule for advice: a command names the program and the folder that it acts on, and is advised
 // only when it surely acts on those that are meant. Otherwise the advice is to look.
 
 // daemonCommand is `herdsman daemon <verb>` for the private home folder, as a person types it.
-// program is from programWord. plain is the folder of a command without --private-home in the
-// same environment, or "" when that is not known. A command must not move to another folder
-// because the option is missing.
-func daemonCommand(program, folder, plain, verb string) string {
-	if plain != "" && filepath.Clean(folder) == filepath.Clean(plain) {
+// program is from programWord. A person can copy it to a shell that has none of the variables of
+// this one, and it must reach the same folder there. So it names the folder, except for plain,
+// which is Supervisor.Plain. state is Supervisor.State: a daemon of that folder has its lock in
+// it, which only the variable says.
+func daemonCommand(program, folder, plain, state, verb string) string {
+	switch at := filepath.Clean(folder); {
+	case state != "" && at == filepath.Clean(state):
+		return statedir.Env + "=" + shellWord(folder) + " " + program + " daemon " + verb
+	case plain != "" && at == filepath.Clean(plain):
 		return program + " daemon " + verb
 	}
 	return program + " daemon --private-home " + shellWord(folder) + " " + verb
@@ -50,7 +56,7 @@ func firstOnPath(path string) string {
 }
 
 func (s *Supervisor) commandFor(folder, verb string) string {
-	return daemonCommand(programWord(s.Binary, s.OnPath), folder, s.Plain, verb)
+	return daemonCommand(programWord(s.Binary, s.OnPath), folder, s.Plain, s.State, verb)
 }
 
 func (s *Supervisor) command(verb string) string { return s.commandFor(s.PrivateHome, verb) }
@@ -209,7 +215,7 @@ func (s *Supervisor) serviceAdvice(verb string) way {
 	case this:
 		return way{lead: "To " + verb + " it with the service file that is there", command: s.command(verb)}
 	case another:
-		return way{"The service file is for another program, " + u.program, exportFirst, "To have a service for this one", s.command("install"), s.replaces() + ", and restarts the daemon"}
+		return way{"The service file is for another program, " + u.program, exportFrom(s.PrivateHome), "To have a service for this one", s.command("install"), s.replaces() + ", and restarts the daemon"}
 	case u.folder != "" && !sameFolder(u.folder, s.PrivateHome):
 		return way{why: fmt.Sprintf("The service file %s is for the private home %s", s.UnitPath(), u.folder), lead: "Look at that daemon with", command: s.commandFor(u.folder, "status")}
 	}

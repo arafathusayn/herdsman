@@ -99,7 +99,7 @@ func TestStatusOfAnUnknownVersion(t *testing.T) {
 	c.ph = fakeDaemonWithout(t)
 	c.s.PrivateHome = c.ph
 	_, errs, code := c.status("HERDSMAN_STATE_DIR")
-	says(t, errs, "its version is not known", "not", "older", "()")
+	says(t, errs, "its version is not known", "not", "is older", "()")
 	if code != 2 {
 		t.Errorf("exit %d", code)
 	}

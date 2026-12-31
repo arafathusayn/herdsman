@@ -157,8 +157,13 @@ func (a *AdminEnv) supervisor(home, privateHome string) *Supervisor {
 	if s == nil {
 		s = &Supervisor{Home: home, PrivateHome: privateHome, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
 	}
-	if plain, err := statedir.Resolve("", a.env); err == nil {
-		s.Plain = plain.Root
+	if dir, err := statedir.Resolve("", a.env); err == nil {
+		s.Plain, s.State = "", ""
+		if dir.Overridden {
+			s.State = dir.Root
+		} else if filepath.Clean(dir.Root) == filepath.Join(s.Home, ".herdsman-private") {
+			s.Plain = dir.Root
+		}
 	}
 	if path := a.env("PATH"); path != "" || a.Supervisor == nil {
 		s.OnPath = firstOnPath(path)

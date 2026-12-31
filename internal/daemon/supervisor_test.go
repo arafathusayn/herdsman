@@ -103,7 +103,12 @@ func (f *fakeSupervisor) index(sub string) int {
 }
 
 func newSup(t *testing.T, goos string) (*harness, *fakeSupervisor, *Supervisor) {
-	h := newHarness(t)
+	// The folder is the usual one of its home, so that the advice does not name it.
+	h := newAccountHarnessWith(t, func(dir string, cfg *Config) {
+		cfg.Home, cfg.PrivateHome = dir, filepath.Join(dir, ".herdsman-private")
+	})
+	h.home, h.ph = h.cfg.Home, h.cfg.PrivateHome
+	h.setDefaultBackend("herdr-tui")
 	f := &fakeSupervisor{h: h}
 	home := filepath.Join(h.dir, "uhome")
 	_ = os.MkdirAll(home, 0o700)

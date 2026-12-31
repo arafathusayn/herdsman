@@ -155,13 +155,15 @@ func TestTheCloudCommandsSayHowToGetADaemon(t *testing.T) {
 	herdsman := daemonAdvice().Program()
 	const service, self = "To install and start it: ", "To start it there: "
 	login := ". If you want to sign in: " + herdsman + " cloud login --url <url>, which starts it, or installs it first\n"
-	after := ". If you want to sign in, do that first, and then: " + herdsman + " cloud login --url <url>\n"
+	after := func(folder string) string {
+		return ". If you want to sign in, do that first, and then: " + folder + " " + herdsman + " cloud login --url <url>\n"
+	}
 	for name, k := range map[string]struct{ state, private, folder, says, whoami string }{
 		"the usual folder":          {"", "", usual, service + herdsman + " daemon install", login},
 		"the usual folder, by name": {"", usual + "/", usual, service + herdsman + " daemon install", login},
-		"another private home":      {"", "/srv/private", "/srv/private", self + herdsman + " daemon run", after},
-		"a folder of its own":       {"/srv/state", "", "/srv/state", self + herdsman + " daemon run", after},
-		"both are named":            {"/srv/state", usual, "/srv/state", self + herdsman + " daemon run", after},
+		"another private home":      {"", "/srv/private", "/srv/private", self + herdsman + " daemon --private-home /srv/private run", after("HERDSMAN_PRIVATE_HOME=/srv/private")},
+		"a folder of its own":       {"/srv/state", "", "/srv/state", self + "HERDSMAN_STATE_DIR=/srv/state " + herdsman + " daemon run", after("HERDSMAN_STATE_DIR=/srv/state")},
+		"both are named":            {"/srv/state", usual, "/srv/state", self + "HERDSMAN_STATE_DIR=/srv/state " + herdsman + " daemon run", after("HERDSMAN_STATE_DIR=/srv/state")},
 	} {
 		t.Setenv("HERDSMAN_STATE_DIR", k.state)
 		t.Setenv("HERDSMAN_PRIVATE_HOME", k.private)
@@ -299,7 +301,7 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 		unit = filepath.Join(u.home, "Library", "LaunchAgents", "ai.herdsman.daemon.plist")
 	}
 
-	if out := login("HERDSMAN_PRIVATE_HOME=" + filepath.Join(u.home, "other")); !strings.Contains(out, "herdsman daemon run") {
+	if out := login("HERDSMAN_PRIVATE_HOME=" + filepath.Join(u.home, "other")); !strings.Contains(out, "herdsman daemon --private-home "+filepath.Join(u.home, "other")+" run") {
 		t.Errorf("a folder of one's own:\n%s", out)
 	}
 	if _, err := os.Lstat(unit); err == nil || u.pid() != 0 || asked.Load() != 0 {

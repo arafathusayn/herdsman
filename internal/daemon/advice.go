@@ -42,6 +42,19 @@ func (a Advice) Program() string {
 	return programWord(a.s.Binary, a.s.OnPath)
 }
 
+// SignIn is the sign-in for this folder, as a person types it. It can start a daemon, so a copy of
+// it must not reach another folder. It has no --private-home, so a variable names the folder.
+func (a Advice) SignIn() string {
+	command := a.Program() + " cloud login --url <url>"
+	switch {
+	case a.s == nil || a.Usual():
+		return command
+	case a.dir.Overridden:
+		return statedir.Env + "=" + shellWord(a.dir.Root) + " " + command
+	}
+	return "HERDSMAN_PRIVATE_HOME=" + shellWord(a.dir.Root) + " " + command
+}
+
 // Look is what, and how to look at the daemon.
 func (a Advice) Look(what string) string {
 	if a.s == nil {

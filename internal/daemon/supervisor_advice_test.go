@@ -171,7 +171,11 @@ func TestEveryAdviceIsFollowed(t *testing.T) {
 					// Each state is there with both on one of the systems.
 					plain := (i%2 == 0) == (c.s.GOOS == "linux")
 					t.Log(file, plain)
-					followAdvice(t, c, file, plain, verbs[place][i], ask)
+					want := verbs[place][i]
+					if want == "run" && plain { // Only the usual folder can have the service without a file.
+						want = "install"
+					}
+					followAdvice(t, c, file, plain, want, ask)
 					c.stop()
 				}
 			})

@@ -293,7 +293,7 @@ func hintDaemon(err error, signIn bool) error {
 	}
 	advice := daemonAdvice()
 	text := advice.Explain(err)
-	switch login := advice.Program() + " cloud login --url <url>"; {
+	switch login := advice.SignIn(); {
 	case !signIn:
 	case advice.Usual():
 		text += ". If you want to sign in: " + login + ", which starts it, or installs it first"

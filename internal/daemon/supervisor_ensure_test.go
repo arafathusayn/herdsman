@@ -1051,7 +1051,7 @@ func TestEnsureRunningOnlyForTheUsualFolder(t *testing.T) {
 		{"HERDSMAN_STATE_DIR": "relative"}, {"HERDSMAN_PRIVATE_HOME": "relative"},
 	} {
 		said, err := c.ensureRunning(env)
-		if err == nil || said != "" || env["HERDSMAN_STATE_DIR"] != "relative" && !strings.Contains(err.Error(), "herdsman daemon run") {
+		if err == nil || said != "" || env["HERDSMAN_STATE_DIR"] != "relative" && !strings.HasSuffix(err.Error(), " run") {
 			t.Errorf("%v: %q, %v", env, said, err)
 		}
 	}
@@ -1060,7 +1060,7 @@ func TestEnsureRunningOnlyForTheUsualFolder(t *testing.T) {
 	oldAccount(t, old)
 	for _, name := range []string{"HERDSMAN_PRIVATE_HOME", "HERDSMAN_STATE_DIR"} {
 		_, err := c.ensureRunning(map[string]string{name: old})
-		if before, _, found := strings.Cut(err.Error(), "herdsman daemon run"); !found || strings.Count(before, exportFirst) != 1 {
+		if before, _, found := strings.Cut(err.Error(), "with the same environment: "); !found || strings.Count(before, exportFirst) != 1 {
 			t.Errorf("%s: no export before the command: %v", name, err)
 		}
 		if _, err = c.ensureRunning(map[string]string{name: "/srv/x"}); strings.Contains(err.Error(), "export") {
@@ -1076,8 +1076,10 @@ func TestEnsureRunningOnlyForTheUsualFolder(t *testing.T) {
 func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
 	user := shortDir(t) // A socket's path has to be short.
 	t.Setenv("HOME", user)
-	h := newAccountHarnessWith(t, func(_ string, cfg *Config) { cfg.PrivateHome = filepath.Join(user, ".herdsman-private") })
-	h.ph = h.cfg.PrivateHome
+	h := newAccountHarnessWith(t, func(_ string, cfg *Config) {
+		cfg.Home, cfg.PrivateHome = user, filepath.Join(user, ".herdsman-private")
+	})
+	h.home, h.ph = h.cfg.Home, h.cfg.PrivateHome
 	h.setDefaultBackend("herdr-tui")
 	f := &fakeSupervisor{h: h}
 	c := &ensureCase{harness: h, f: f, s: &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", OnPath: "/usr/local/bin/herdsman", Version: testVersion, GOOS: "linux", Run: f.run, Query: f.query, Wait: 3 * time.Second}}
