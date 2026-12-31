@@ -44,6 +44,15 @@ func snapshotDest(ctx context.Context, q ControlRequest, first stepData) (string
 // ErrNoRecovery means this build cannot undo a delete, so it refuses one.
 var ErrNoRecovery = errors.New("delete needs the recovery pipeline's snapshot and undo, which this build does not have")
 
+// wayBack is how a person gets back what a delete removed.
+const wayBack = "herdsman undo brings it back, as long as its snapshot is kept"
+
+// BeginAgain is what a person can do with a route that cannot go on: end its agents, if any still
+// run, and start it anew. The folder has the contracts, reports and reviews, so it stays.
+func BeginAgain(name string) string {
+	return "begin again with: herdsman delete " + name + " --force --keep-folder, then up. That ends the route's agents and removes its inbox; without --keep-folder the route folder goes too, with its contracts, reports and reviews. " + wayBack
+}
+
 // SnapshotRequest asks the recovery pipeline for a snapshot of a route.
 type SnapshotRequest struct {
 	Route, Repo, Operation, Dest string

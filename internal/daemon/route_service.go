@@ -349,7 +349,7 @@ func refuseResumed(name string, tries []attempt) error {
 	}
 	for _, try := range tries {
 		if try.start.State != ops.OpDone && slices.ContainsFunc(try.verbs, route.Relaunches) {
-			return rpc.Errorf(rpc.FailedPrecondition, "a start of the route did not finish and a resume has started its agents again since; up would launch or tell them a second time; end them and begin again with: herdsman delete %s --force, then up", name)
+			return rpc.Errorf(rpc.FailedPrecondition, "a start of the route did not finish and a resume has started its agents again since; up would launch or tell them a second time; %s", route.BeginAgain(name))
 		}
 	}
 	return nil
@@ -379,7 +379,7 @@ func (s *routeService) refuseUndelivered(name string, tries []attempt) error {
 	if got {
 		return nil
 	}
-	return rpc.Errorf(rpc.FailedPrecondition, "the route was stopped before its agents got its task, so there is no work to go on with; begin again with: herdsman delete %s --force, then up", name)
+	return rpc.Errorf(rpc.FailedPrecondition, "the route was stopped before its agents got its task, so there is no work to go on with; %s", route.BeginAgain(name))
 }
 
 // launchesBefore are the launches whose work a resume may carry on: those of
@@ -419,7 +419,7 @@ func (d *Daemon) launchesBefore(_ context.Context, resume string) ([]string, err
 // with the agents there are, since the new plan can differ.
 func refuseSecondPair(ctx context.Context, c *coreRuntime, q route.UpRequest, tries []attempt, goesOn bool) error {
 	var adopted *ops.Operation
-	ways := "end them and begin again with: herdsman delete " + q.Route + " --force, then up"
+	ways := route.BeginAgain(q.Route)
 	if goesOn {
 		adopted = tries[len(tries)-1].start
 	} else {
@@ -472,7 +472,7 @@ func refuseOther(plan *route.UpPlan, latest *ops.Operation, resume bool) error {
 	}
 	name := route.Describe(latest).Route
 	if !route.SamePlan(plan.Spec, latest) {
-		return rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, prompt, pairing and settings, %s, or delete the route first", goOnWith(name))
+		return rpc.Errorf(rpc.FailedPrecondition, "the route's start in progress has a different plan; finish it with the same commands, prompt, pairing and settings, %s, or %s", goOnWith(name), route.BeginAgain(name))
 	}
 	if !resume && route.WaitsForStartLine(latest) {
 		return rpc.Errorf(rpc.FailedPrecondition, "the route's start waits for a person, who says that it is done with: herdsman up %s --continue; it stopped with: %s", name, latest.Reason)

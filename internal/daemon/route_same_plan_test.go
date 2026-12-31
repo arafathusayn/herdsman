@@ -65,7 +65,7 @@ func TestUpGoesOnOnlyWithWhatItAsksFor(t *testing.T) {
 					}()
 					edit(r.req)
 					err := r.up(false, false)
-					if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "different plan") || !strings.Contains(err.Error(), "herdsman up harbor --continue") {
+					if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "different plan") || !strings.Contains(err.Error(), route.BeginAgain("harbor")) || !strings.Contains(err.Error(), "herdsman up harbor --continue") {
 						t.Fatalf("up: %v", err)
 					}
 					for _, secret := range []string{"WORK", "live-value", "test-value", "TARGET"} {

@@ -705,6 +705,32 @@ func TestForcedDeleteStopsAgentsFirst(t *testing.T) {
 	}
 }
 
+// A person sees what a delete takes away, and the way back, before it is confirmed.
+func TestThePlanOfADeleteNamesWhatItRemoves(t *testing.T) {
+	r, _ := recoverable(t)
+	p, start, _, done := deleted(t, r)
+	defer done()
+	const head, back = "\nremoves, with all that is in it:\n  ", "\nherdsman undo brings it back, as long as its snapshot is kept\n"
+	for _, force := range []bool{false, true} {
+		for keep, paths := range map[bool]string{false: p.Folder + "\n  " + p.Inbox, true: p.Inbox} {
+			got := control(t, start, route.VerbDelete, 2, func(q *route.ControlRequest) { q.Force, q.KeepFolder = force, keep }).Text
+			if !strings.HasSuffix(got, head+paths+back) {
+				t.Errorf("force %v, the folder kept %v:\n%s", force, keep, got)
+			}
+		}
+	}
+	if got := control(t, start, route.VerbStop, 2).Text; strings.Contains(got, "removes") {
+		t.Errorf("a stop removes nothing:\n%s", got)
+	}
+}
+
+func TestBeginAgainSaysWhatGoes(t *testing.T) {
+	const want = "begin again with: herdsman delete r1 --force --keep-folder, then up. That ends the route's agents and removes its inbox; without --keep-folder the route folder goes too, with its contracts, reports and reviews. herdsman undo brings it back, as long as its snapshot is kept"
+	if got := route.BeginAgain("r1"); got != want {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestKeepFolderAndKeepWorktrees(t *testing.T) {
 	r, _ := recoverable(t)
 	p, start, e, done := deleted(t, r)

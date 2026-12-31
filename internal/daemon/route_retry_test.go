@@ -274,7 +274,7 @@ func (r *soloRoute) refused(when string) []string {
 	for _, dry := range []bool{true, false} {
 		for _, goOn := range []bool{false, true} {
 			err := r.up(dry, goOn)
-			if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "herdsman delete harbor --force") {
+			if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), route.BeginAgain("harbor")) {
 				r.t.Fatalf("%s: up (dry run %v, continue %v): %v", when, dry, goOn, err)
 			}
 			said = append(said, err.Error())
@@ -311,7 +311,7 @@ func TestUpDoesNotStartOverWhatAResumeStartedAgain(t *testing.T) {
 			}
 
 			// The way out that the refusal names.
-			r.delete(false)
+			r.delete(true)
 			r.req.Prompt = "begin again"
 			if op := r.start(0); op.State != ops.OpDone {
 				t.Fatalf("up after the delete: %s: %s", op.State, op.Reason)
@@ -382,7 +382,7 @@ func TestAStoppedRouteWithoutItsTaskIsNotResumed(t *testing.T) {
 			before := r.operations()
 			for _, dry := range []bool{true, false} {
 				_, err := r.c.Route.Resume(t.Context(), &daemonv1.RouteServiceResumeRequest{Route: r.req.Route, Repo: r.repo, DryRun: dry, Caller: r.req.Caller})
-				if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "got its task") || !strings.Contains(err.Error(), "herdsman delete harbor --force") {
+				if codeOf(err) != rpc.FailedPrecondition || !strings.Contains(err.Error(), "got its task") || !strings.Contains(err.Error(), route.BeginAgain("harbor")) {
 					t.Fatalf("resume (dry run %v): %v", dry, err)
 				}
 			}
@@ -396,7 +396,7 @@ func TestAStoppedRouteWithoutItsTaskIsNotResumed(t *testing.T) {
 			}
 
 			// The way that both name gives the agents the task.
-			r.delete(false)
+			r.delete(true)
 			if op := r.start(0); op.State != ops.OpDone {
 				t.Fatalf("up after the delete: %s: %s", op.State, op.Reason)
 			}
