@@ -58,7 +58,10 @@ func startDaemonWith(t *testing.T, env ...string) (string, string) {
 		}
 	}
 	daemon := exec.Command(binary, "daemon", "run")
-	daemon.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "HERDSMAN_PRIVATE_HOME=" + private}, env...)
+	daemon.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "HERDSMAN_PRIVATE_HOME=" + private,
+		// Git in the daemon reads only local repositories, and no settings of the person.
+		"GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}, env...)
 	logFile, err := os.Create(filepath.Join(dir, "daemon.log"))
 	if err != nil {
 		t.Fatal(err)
