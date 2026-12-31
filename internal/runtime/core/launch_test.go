@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -289,6 +290,123 @@ func TestUncertainSpawnIsReconciled(t *testing.T) {
 		}
 	})
 	gateUncertainSpawn(t, func(t *testing.T) gate { return newWorld(t) })
+}
+
+// cutOff is a launch whose terminal runs and whose record lacks its address, as a
+// spawn step leaves it that was cut off. It returns the whole record too.
+func (w *world) cutOff(name string) (l core.Launch, whole runtime.Execution) {
+	w.t.Helper()
+	l = w.launchOf(name, name+"-o", "orchestrator", "claude")
+	whole = w.spawn(l)
+	bare := whole
+	bare.TerminalAddress, bare.InitialCreatedMS = "", 0
+	w.records = &core.MemRecords{} // a record never forgets when its terminal was made
+	w.p.Records = w.records
+	if _, err := w.records.Put(testCtx(w.t), bare); err != nil {
+		w.t.Fatal(err)
+	}
+	return l, whole
+}
+
+// The register step finds the terminal of a spawn that was cut off, and starts
+// none.
+func TestRegisterFindsTheTerminalOfACutOffSpawn(t *testing.T) {
+	// The step never polls here, so a refusal that waits for a poll does not come.
+	refused := func(t *testing.T, w *world, l core.Launch, code, says string) {
+		t.Helper()
+		runs := w.core.Calls(hc.MethodRun)
+		_, err := w.p.RegisterStep(testCtx(t), l, core.Timeouts{Register: 2 * time.Second, Poll: time.Hour})
+		if core.CodeOf(err) != code || !strings.Contains(err.Error(), says) {
+			t.Fatalf("register: %v", err)
+		}
+		if n := w.core.Calls(hc.MethodRun); n != runs {
+			t.Fatalf("the step started %d terminals", n-runs)
+		}
+	}
+	unchanged := func(t *testing.T, w *world, l core.Launch, before runtime.Execution) {
+		t.Helper()
+		if got := w.record(l.Intent); !reflect.DeepEqual(got, before) {
+			t.Fatalf("the record changed:\n%+v\n%+v", before, got)
+		}
+	}
+	t.Run("it runs", func(t *testing.T) {
+		w := newWorld(t)
+		w.reg.ArmWait = time.Second // a step that fails leaves the wrapper waiting
+		l, whole := w.cutOff("c1")
+		rec, run, err := w.register(l, whole.TerminalAddress, nil, nil)
+		if err != nil || run.code != 0 {
+			t.Fatalf("register: %v (wrapper %d)", err, run.code)
+		}
+		if whole.InitialCreatedMS == 0 || rec.TerminalAddress != whole.TerminalAddress || rec.InitialCreatedMS != whole.InitialCreatedMS || rec.Evidence.PID == 0 {
+			t.Fatalf("record %+v\nwant the terminal of %+v", rec, whole)
+		}
+		if n := w.core.Calls(hc.MethodRun); n != 1 {
+			t.Fatalf("runs = %d", n)
+		}
+	})
+	t.Run("it has ended", func(t *testing.T) {
+		w := newWorld(t)
+		l, whole := w.cutOff("c2")
+		w.core.Mutate(whole.TerminalAddress, func(m map[string]any) { m["state"], m["reason"] = "finished", "killed" })
+		refused(t, w, l, core.CodeLaunchFailed, "ended before the launch registered")
+		if got := w.record(l.Intent); got.TerminalAddress != whole.TerminalAddress || got.InitialCreatedMS != whole.InitialCreatedMS {
+			t.Fatalf("the ended terminal is not in the record: %+v", got)
+		}
+	})
+	t.Run("there are two", func(t *testing.T) {
+		w := newWorld(t)
+		l, _ := w.cutOff("c3")
+		labels, err := l.Labels().Map()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.core.Add(labels)
+		before := w.record(l.Intent)
+		refused(t, w, l, core.CodeConflict, "2 terminals carry the labels")
+		unchanged(t, w, l, before)
+	})
+	t.Run("there is none", func(t *testing.T) {
+		w := newWorld(t)
+		l, whole := w.cutOff("c4")
+		w.core.Mutate(whole.TerminalAddress, func(m map[string]any) { m["labels"] = map[string]string{} })
+		before := w.record(l.Intent)
+		refused(t, w, l, core.CodeLaunchFailed, "has no terminal to register")
+		unchanged(t, w, l, before)
+	})
+	t.Run("it is another execution's", func(t *testing.T) {
+		w := newWorld(t)
+		l, _ := w.cutOff("c5")
+		other := w.launchOf("c5", "c5-o", "orchestrator", "claude")
+		other.Intent, other.Descriptor.Intent = l.Intent, l.Intent
+		if _, err := core.Spawn(testCtx(t), w.dial(), other); err != nil {
+			t.Fatal(err)
+		}
+		before := w.record(l.Intent)
+		refused(t, w, other, core.CodeConflict, "is recorded as execution "+l.Execution)
+		unchanged(t, w, l, before)
+	})
+	t.Run("it was reserved on another core", func(t *testing.T) {
+		w := newWorld(t)
+		l, _ := w.cutOff("c6")
+		rec := w.record(l.Intent)
+		rec.EndpointID = "another-core"
+		if _, err := w.records.Put(testCtx(t), rec); err != nil {
+			t.Fatal(err)
+		}
+		before := w.record(l.Intent)
+		refused(t, w, l, core.CodeConflict, "was reserved on core another-core")
+		unchanged(t, w, l, before)
+	})
+	t.Run("there is no record", func(t *testing.T) {
+		w := newWorld(t)
+		l, _ := w.cutOff("c7")
+		w.records = &core.MemRecords{}
+		w.p.Records = w.records
+		refused(t, w, l, core.CodeLaunchFailed, "has no terminal to register")
+		if all, err := w.records.List(testCtx(t), "", ""); err != nil || len(all) != 0 {
+			t.Fatalf("a record was made: %+v %v", all, err)
+		}
+	})
 }
 
 // The registrar's evidence is the store's: a second running execution with
