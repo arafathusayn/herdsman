@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+// What is no folder is no lock, so the refusal names it and speaks of no owner.
+func TestAFileInThePlaceOfALock(t *testing.T) {
+	for _, what := range []string{"file", "link"} {
+		t.Run(what, func(t *testing.T) {
+			c := newCase(t, true)
+			lock := c.in("courier.lock")
+			if what == "file" {
+				c.write(lock, "mine\n")
+			} else if err := os.Symlink(t.TempDir(), lock); err != nil {
+				t.Fatal(err)
+			}
+			out, code := c.courier()
+			if code != 2 || !strings.Contains(out, lock) || !strings.Contains(out, "is not a folder") || strings.Contains(out, "courier lock exists") {
+				t.Errorf("exit %d: %q", code, out)
+			}
+			if _, err := os.Lstat(lock); err != nil {
+				t.Error("the refused courier took it away")
+			}
+		})
+	}
+}
+
 // The refusal names a process only when the lock names one in plain digits, and
 // never says that the owner is dead.
 func TestALockInTheWayOfAService(t *testing.T) {
