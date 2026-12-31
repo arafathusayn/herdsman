@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -95,12 +96,21 @@ func noneElsewhere(snapshot herdr.Snapshot, d stepData, agents []string, failed 
 			if failed {
 				again = "run: herdsman stop " + d.Route + ", then resume again"
 			}
-			back = fmt.Sprintf("If that workspace only has another name now, name it back with: herdr workspace rename %s %s, then %s. If not, ", a.WorkspaceID, shellQuote(d.Workspace), again)
+			back = fmt.Sprintf("If that workspace only has another name now, name it back with: %s, then %s. If not, ", herdrCommand(d, "workspace rename "+shellQuote(a.WorkspaceID)+" "+shellQuote(d.Workspace)), again)
 		}
-		return fmt.Errorf("%s still runs in the pane %s, which is not in the route's workspace %s. %slook at the pane, and close it with: herdr pane close %s, then resume again",
-			*a.Name, a.PaneID, d.Workspace, back, a.PaneID)
+		return fmt.Errorf("%s still runs in the pane %s, which is not in the route's workspace %s. %slook at the pane, and close it with: %s, then resume again",
+			*a.Name, a.PaneID, d.Workspace, back, herdrCommand(d, "pane close "+shellQuote(a.PaneID)))
 	}
 	return nil
+}
+
+// herdrCommand is a command for a shell that goes to the route's Herdr, whichever one the person
+// who runs it has open.
+func herdrCommand(d stepData, command string) string {
+	if d.Socket == "" {
+		return "herdr " + command
+	}
+	return "HERDR_SOCKET_PATH=" + shellQuote(d.Socket) + " herdr " + command
 }
 
 // noPane stands in the record of a label whose pane ended with a stop. It is no pane's id, so
@@ -120,7 +130,16 @@ func released(d stepData) (bool, error) {
 
 // releasePanes forgets the panes of a stopped route and its services. A pane that is open in
 // the route's workspace and has its label stays: a resume that failed after the stop opened it.
+// With another terminal only its id stays, so that a stop can still close it: whatever ran in
+// it has ended.
 func releasePanes(snapshot herdr.Snapshot, d stepData) error {
+	// The folder can have gone while Herdr and the keychain answered.
+	if err := inPlace(d); err != nil {
+		return err
+	}
+	if err := makeSteps(d); err != nil {
+		return err
+	}
 	open := map[string]herdr.Pane{}
 	if within := workspaceID(snapshot, d.Workspace); within != "" {
 		for _, p := range snapshot.Panes {
@@ -141,8 +160,7 @@ func releasePanes(snapshot herdr.Snapshot, d stepData) error {
 				} else if same {
 					continue
 				}
-			}
-			if err := replaceFile(openedRecord(d), []byte(noPane)); err != nil {
+			} else if err := replaceFile(openedRecord(d), []byte(noPane)); err != nil {
 				return err
 			}
 			for _, record := range []string{serviceStamp(d), reopenRecord(d)} {
@@ -155,9 +173,20 @@ func releasePanes(snapshot herdr.Snapshot, d stepData) error {
 	return replaceFile(releasedRecord(d), []byte(d.Op))
 }
 
+// makeSteps makes the folders for the records of a start. It makes no route folder: when that is
+// gone, an empty one in its place would look like the route.
+func makeSteps(d stepData) error {
+	for _, dir := range []string{filepath.Join(d.Folder, ".steps"), filepath.Dir(stepRecord(d, "x"))} {
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 // replaceFile writes a file in one move, so that a failed write leaves the earlier one.
 func replaceFile(path string, data []byte) error {
-	if err := writeFileNew(path+".tmp", data); err != nil {
+	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(path+".tmp", path)

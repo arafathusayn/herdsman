@@ -152,8 +152,12 @@ type openedPane struct {
 	TerminalID string `json:"terminal_id"`
 }
 
-// terminalRecord is the file with the terminal of one pane. A new Herdr server gives the ids of
-// panes again, but not those of terminals.
+// terminalRecord is the file with the terminal of one pane. After a restart Herdr brings every
+// pane back with the same id, label and name of its workspace, and starts agents again whose
+// session it knows. The terminal is a new one, and the environment that the pane was opened with
+// is lost. So another terminal says that a pane is not usable as it was opened: it is a restored
+// one, or a person's on another server. It does not say whose it is. A stop and a pause go by id
+// and label, because a restored agent that they leave alone would run on.
 func terminalRecord(d stepData, pane string) string {
 	return filepath.Join(d.Folder, ".steps", "pane-terminal-"+url.PathEscape(pane))
 }
@@ -161,28 +165,50 @@ func terminalRecord(d stepData, pane string) string {
 // sameTerminal says whether the pane is still the one that was opened. An earlier version kept
 // no terminal, and then the id has to do.
 func sameTerminal(d stepData, p herdr.Pane) (bool, error) {
-	opened, err := os.ReadFile(terminalRecord(d, p.ID))
+	opened, err := recordedTerminal(d, p.ID)
+	return err == nil && (opened == "" || opened == p.TerminalID), err
+}
+
+// recordedTerminal is the terminal on record of a pane, or empty.
+func recordedTerminal(d stepData, pane string) (string, error) {
+	terminal, err := os.ReadFile(terminalRecord(d, pane))
 	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
+		return "", nil
 	}
-	return err == nil && string(opened) == p.TerminalID, err
+	return string(terminal), err
+}
+
+// afterPause says that the step starts a service again after a pause. People pause a route to go
+// on later, so it takes a restored pane as it is.
+func (d stepData) afterPause() bool { return d.Control != nil && d.Control.Paused }
+
+// errRestored refuses a pane that has the label and the id on record, and another terminal.
+func errRestored(d stepData, pane string) error {
+	again := "Look at the pane, close it with: " + herdrCommand(d, "pane close "+shellQuote(pane)) + ", then run the same command again"
+	if d.Control != nil {
+		again = "Look at the pane. If nothing in it is needed, run: herdsman stop " + d.Route + ", which closes it, then resume again"
+	}
+	return fmt.Errorf("the pane %s has the label %s and the id that this route has on record, but another terminal. After a restart of Herdr that is so, and the pane has lost its environment; or it is not the route's. %s", pane, d.Label, again)
 }
 
 // recordPane writes how the pane was opened. It comes before the pane gets its
-// label, so a crash leaves either a record or a pane that no step takes. The id comes last and
-// in one move: an empty one would make any pane with the label the route's.
+// label, so a crash leaves either a record or a pane that no step takes. The terminal comes
+// first: a checksum without one is of an earlier version. The id comes last, and each in one
+// move: an empty id would make any pane with the label the route's.
 func recordPane(d stepData, p openedPane) error {
-	if err := writeFileNew(paneRecord(d, p.PaneID), []byte(opening(d))); err != nil {
+	if err := makeSteps(d); err != nil {
 		return err
 	}
 	terminal := terminalRecord(d, p.PaneID)
-	if err := removeFile(terminal); err != nil {
-		return err
-	}
-	if p.TerminalID != "" {
-		if err := replaceFile(terminal, []byte(p.TerminalID)); err != nil {
+	if p.TerminalID == "" {
+		if err := removeFile(terminal); err != nil {
 			return err
 		}
+	} else if err := replaceFile(terminal, []byte(p.TerminalID)); err != nil {
+		return err
+	}
+	if err := replaceFile(paneRecord(d, p.PaneID), []byte(opening(d))); err != nil {
+		return err
 	}
 	return replaceFile(openedRecord(d), []byte(p.PaneID))
 }
@@ -272,6 +298,13 @@ func ensurePane(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (st
 		case label == d.Label && known && p.ID != own:
 			return "", fmt.Errorf("the %s has to start again in a new pane, but the pane %s has its label and is not one that this route opened for it; give that pane another label with herdr pane rename %s <label>, or close it if nothing in it is needed, and run up again", d.Label, p.ID, p.ID)
 		case label == d.Label:
+			same, err := sameTerminal(d, p)
+			if err != nil {
+				return "", err
+			}
+			if !same && !d.afterPause() {
+				return "", errRestored(d, p.ID)
+			}
 			return p.ID, checkOpening(d, p.ID)
 		case label == "" && known && p.ID != own:
 		case label == "":
@@ -389,6 +422,12 @@ func applyService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) e
 		if err != nil || ok {
 			return err
 		}
+		if ask == "" {
+			// Before the id goes: without it a stop would take any pane with the label.
+			if err := refuseRestored(ctx, c, d); err != nil {
+				return err
+			}
+		}
 		if err := writeFileNew(reopenRecord(d), nil); err != nil {
 			return err
 		}
@@ -467,6 +506,20 @@ func askToClose(d stepData, pane, now string) string {
 	return fmt.Sprintf("%s has the new pane %s, and the %s in the pane %s does not work on that one; close it with herdr pane close %s, or give it another label if something else runs there, and run up again", d.Name, now, d.Label, pane, pane)
 }
 
+// refuseRestored refuses to start a service again whose pane is there with its id and its label.
+// The service is not in it any more, so the terminal is another one.
+func refuseRestored(ctx context.Context, c *herdr.Client, d stepData) error {
+	own, err := openedFor(d)
+	if err != nil || own == "" || d.afterPause() {
+		return err
+	}
+	open, err := openPane(ctx, c, own, "")
+	if err != nil || open == nil || labelOf(*open) != d.Label {
+		return err
+	}
+	return errRestored(d, own)
+}
+
 // servingEarlier is serving for a record of an earlier version, which names no
 // pane. That version kept no record of the panes it opened either: an agent's
 // pane that has one was made later, so the checkpointer works on another. Any
@@ -520,7 +573,13 @@ func probeService(ctx context.Context, deps Deps, c *herdr.Client, d stepData) (
 	}
 	if pane != "" || exists(reopenRecord(d)) {
 		// The line goes out only to that pane, and after it has a label.
-		open, err := openPane(ctx, c, pane, "")
+		terminal := ""
+		if !d.afterPause() {
+			if terminal, err = recordedTerminal(d, pane); err != nil {
+				return ops.Unknown, "", err
+			}
+		}
+		open, err := openPane(ctx, c, pane, terminal)
 		switch {
 		case err != nil:
 			return ops.Unknown, "", err

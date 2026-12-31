@@ -87,6 +87,9 @@ type controlData struct {
 	// Start is the start the verb acts on, which owns the verb's records. A
 	// verb journaled before records had an owner has none.
 	Start string `json:"start,omitempty"`
+	// Paused is a resume of a paused route, in the step that it repeats. An
+	// earlier version ignores it.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // KindOf returns the operation kind of a verb.
@@ -506,6 +509,9 @@ func (b *controlBuilder) repeat(st ops.Step) error {
 		// A halt there names resume, not up, and a new agent leaves the
 		// records of the start's own texts alone.
 		d.Control = b.control()
+	case effectService:
+		d.Control = b.control()
+		d.Control.Paused = b.q.From == ControlPaused
 	case effectWorkspace:
 		d.Control = b.control()
 		if d.Label, err = b.firstLabel(); err != nil {

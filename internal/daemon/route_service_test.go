@@ -774,7 +774,7 @@ func TestAResumeRefusesAnAgentInARenamedWorkspace(t *testing.T) {
 				if codeOf(err) != rpc.FailedPrecondition {
 					t.Fatalf("dry %v: %v %v", dry, res, err)
 				}
-				says(t, err.Error(), "still runs in the pane "+pane, "herdr workspace rename "+workspace+" '"+name+"', then resume again", "herdr pane close "+pane, "not", "an earlier resume failed")
+				says(t, err.Error(), "still runs in the pane "+pane, "HERDR_SOCKET_PATH='"+h.srv.Socket+"' herdr workspace rename '"+workspace+"' '"+name+"', then resume again", "HERDR_SOCKET_PATH='"+h.srv.Socket+"' herdr pane close '"+pane+"', then", "not", "an earlier resume failed")
 			}
 			if way == "close" {
 				call("pane.close", map[string]any{"pane_id": pane})

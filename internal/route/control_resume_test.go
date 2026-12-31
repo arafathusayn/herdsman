@@ -273,46 +273,43 @@ func TestAResumeAfterAFailedOneTakesItsOpenPanes(t *testing.T) {
 	s.wantLabels(1, routeLabels...)
 }
 
-// Another server has a workspace of the same name, whose panes have the ids that are on record.
-// They are a person's: only the same terminal is the same pane.
+// Another server has a workspace of the same name, whose first pane has the id on record. It is
+// a person's: only the same terminal is the pane that was opened.
 func TestTheSameIDOnAnotherServerIsAnotherPane(t *testing.T) {
 	for _, point := range []string{"step:0:applied", "step:0:done"} {
-		t.Run(point, func(t *testing.T) {
-			s := newStoppedRoute(t)
-			s.crashOn = point
-			crashDrive(t, s.e, s.plan())
-			theirs, err := os.ReadFile(s.record("pane-for-adjutant"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.world.NewServer()
-			if err := s.e.Recover(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			s.wantLabels(1, append([]string{""}, routeLabels...)...)
-			if s.world.PaneByLabel("adjutant") == string(theirs) {
-				t.Error("the adjutant took the person's pane")
-			}
-			s.stop()
-			s.wantLabels(1, "")
-		})
+		for _, label := range []string{"", "adjutant"} {
+			t.Run(point+" label "+label, func(t *testing.T) {
+				s := newStoppedRoute(t)
+				s.crashOn = point
+				crashDrive(t, s.e, s.plan())
+				theirs, err := os.ReadFile(s.record("pane-for-adjutant"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.world.NewServer()
+				if label != "" {
+					s.call("pane.rename", map[string]any{"pane_id": string(theirs), "label": label})
+				}
+				if err := s.e.Recover(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				starts := s.world.Starts(s.p.AdjutantName)
+				if label != "" {
+					if starts != 1 {
+						t.Errorf("the adjutant was started %d times", starts)
+					}
+					s.wantLabels(1, label)
+					return
+				}
+				s.wantLabels(1, append([]string{""}, routeLabels...)...)
+				if s.world.PaneByLabel("adjutant") == string(theirs) {
+					t.Error("the adjutant took the person's pane")
+				}
+				s.stop()
+				s.wantLabels(1, "")
+			})
+		}
 	}
-	t.Run("after a failed resume", func(t *testing.T) {
-		s := newStoppedRoute(t)
-		s.fix.Fail("tab.create", "internal")
-		s.ends(s.resume(), ops.OpFailed)
-		s.fix.Fail("tab.create", "")
-		theirs := s.world.PaneByLabel("adjutant")
-		for _, label := range []string{"adjutant", "orchestrator"} {
-			s.fix.SetAgent(s.world.PaneByLabel(label), nil)
-		}
-		s.world.NewServer()
-		if op := s.resume(); op.State != ops.OpFailed || !strings.Contains(op.Reason, "the pane "+theirs+" has its label") {
-			t.Errorf("%s: %s", op.State, op.Reason)
-		}
-		s.stop()
-		s.wantLabels(1, "adjutant", "orchestrator")
-	})
 	t.Run("a start that recorded no terminal", func(t *testing.T) {
 		s := newStoppedRoute(t)
 		s.crashOn = "step:0:done"
@@ -331,6 +328,282 @@ func TestTheSameIDOnAnotherServerIsAnotherPane(t *testing.T) {
 		}
 		s.wantLabels(1, routeLabels...)
 	})
+}
+
+// The fake restarts as Herdr does. The other tests of a restart stand on this.
+func TestARestartOfHerdrBringsThePanesBack(t *testing.T) {
+	s := newStoppedRoute(t)
+	s.ends(s.resume(), ops.OpDone)
+	read := func() herdr.Snapshot {
+		t.Helper()
+		snapshot, err := s.c.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	before := read()
+	if len(s.world.Env(before.Panes[0].ID)) == 0 {
+		t.Fatal("a pane without an environment proves nothing")
+	}
+	s.world.Restart()
+	after := read()
+	if len(after.Panes) != len(before.Panes) || len(after.Agents) != 2 || len(before.Agents) != 2 {
+		t.Fatalf("%d panes and %d agents, before %d and %d", len(after.Panes), len(after.Agents), len(before.Panes), len(before.Agents))
+	}
+	for i, p := range after.Panes {
+		was := before.Panes[i]
+		if p.ID != was.ID || *p.Label != *was.Label || p.WorkspaceID != was.WorkspaceID || p.TerminalID == was.TerminalID || len(s.world.Env(p.ID)) != 0 {
+			t.Errorf("%+v, before %+v", p, was)
+		}
+	}
+}
+
+// A stop after a restart ends the agents that Herdr started again.
+func TestAStopAfterARestartOfHerdrClosesTheRoutesPanes(t *testing.T) {
+	s := newStoppedRoute(t)
+	for range 2 {
+		s.ends(s.resume(), ops.OpDone)
+		s.world.Restart()
+		s.stop()
+		s.wantLabels(0)
+	}
+}
+
+// A restored pane has lost its environment, so no agent is started in it. The panes stay the
+// route's, and a stop closes them.
+func TestAResumeAfterAFailedOneAndARestartOfHerdr(t *testing.T) {
+	s := newStoppedRoute(t)
+	s.fix.Fail("tab.create", "internal")
+	s.ends(s.resume(), ops.OpFailed)
+	s.fix.Fail("tab.create", "")
+	pane := s.world.PaneByLabel("adjutant")
+	for _, label := range []string{"adjutant", "orchestrator"} {
+		s.fix.SetAgent(s.world.PaneByLabel(label), nil)
+	}
+	s.world.Restart()
+	want := "the pane " + pane + " has the label adjutant"
+	if op := s.resume(); op.State != ops.OpFailed || !strings.Contains(op.Reason, "herdsman stop harbor, which closes it, then resume again") || !strings.Contains(op.Reason, want) {
+		t.Errorf("%s: %s", op.State, op.Reason)
+	}
+	s.wantLabels(1, "adjutant", "orchestrator")
+	s.stop()
+	s.wantLabels(0)
+	s.ends(s.resume(), ops.OpDone)
+	s.wantLabels(1, routeLabels...)
+}
+
+// Herdr starts agents again by itself. A resume takes such an agent by its name, as before, and
+// then refuses the restored pane of the courier. The id of that pane stays on record, so a stop
+// closes that pane and no other one with its label.
+func TestARestoredServicePaneStaysOnRecord(t *testing.T) {
+	refused := func(t *testing.T, older bool) (*stoppedRoute, string) {
+		s := newStoppedRoute(t)
+		s.ends(s.resume(), ops.OpDone)
+		pane := s.world.PaneByLabel("courier")
+		starts, typed := s.world.Starts(s.p.AdjutantName), len(s.world.Inputs(pane))
+		if older { // Such a version only recorded that it started the service.
+			s.write(s.record("service-courier"), "")
+		}
+		s.world.Restart()
+		if op := s.resume(); op.State != ops.OpFailed || !strings.Contains(op.Reason, "the pane "+pane+" has the label courier") {
+			t.Fatalf("%s: %s", op.State, op.Reason)
+		}
+		if n := s.world.Starts(s.p.AdjutantName); n != starts {
+			t.Errorf("the adjutant that Herdr started again was started %d times more", n-starts)
+		}
+		if n := len(s.world.Inputs(pane)); n != typed {
+			t.Errorf("%d lines went into the restored pane", n-typed)
+		}
+		return s, pane
+	}
+	for _, older := range []bool{false, true} {
+		t.Run("the pane has its label, older "+strconv.FormatBool(older), func(t *testing.T) {
+			s, _ := refused(t, older)
+			s.stop()
+			s.wantLabels(0)
+			s.ends(s.resume(), ops.OpDone)
+			s.wantLabels(1, routeLabels...)
+		})
+	}
+	t.Run("another pane has the label", func(t *testing.T) {
+		s, pane := refused(t, false)
+		s.call("pane.rename", map[string]any{"pane_id": pane, "label": "mine"})
+		s.call("pane.split", map[string]any{"target_pane_id": pane, "direction": "right"})
+		s.call("pane.rename", map[string]any{"pane_id": s.world.PaneByLabel(""), "label": "courier"})
+		s.stop()
+		s.wantLabels(1, "courier", "mine")
+	})
+}
+
+// The same for a failed start that up runs again, also when the start is of a version that
+// recorded the terminal only with the service.
+func TestUpAgainAfterARestartOfHerdrKeepsTheServiceID(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		t.Run("older "+strconv.FormatBool(older), func(t *testing.T) {
+			r := newRig(t)
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			e, done := r.engine()
+			defer done()
+			spec := failingAfter(t, p.Spec, slices.IndexFunc(p.Spec.Steps, func(s ops.StepSpec) bool { return s.Key == "service:courier" }))
+			failed := drive(t, e, spec)
+			if failed.State != ops.OpFailed {
+				t.Fatalf("%s: %s", failed.State, failed.Reason)
+			}
+			pane := r.world.PaneByLabel("courier")
+			if older {
+				if err := os.Remove(filepath.Join(p.Folder, ".steps", "pane-terminal-"+pane)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.world.Restart()
+			op := drive(t, e, retried(t, p.Spec, failed, 2))
+			want := "HERDR_SOCKET_PATH='" + r.srv.Socket + "' herdr pane close '" + pane + "', then run the same command again"
+			if op.State != ops.OpFailed || !strings.Contains(op.Reason, want) {
+				t.Errorf("%s: %s", op.State, op.Reason)
+			}
+			if raw, err := os.ReadFile(filepath.Join(p.Folder, ".steps", failed.ID, "pane-for-courier")); err != nil || string(raw) != pane {
+				t.Errorf("the pane on record is %q, want %s: %v", raw, pane, err)
+			}
+		})
+	}
+}
+
+// People pause a route to go on later, also after a restart of the computer.
+func TestAPauseARestartOfHerdrAndAResume(t *testing.T) {
+	s := newStoppedRoute(t)
+	s.ends(s.resume(), ops.OpDone)
+	pane := s.world.PaneByLabel("checkpointer")
+	s.gen++
+	s.world.Restart()
+	s.ends(drive(t, s.e, control(t, s.start, route.VerbPause, s.gen).Spec), ops.OpDone)
+	if got := s.keysSent("ctrl+c"); !slices.Contains(got, pane) {
+		t.Errorf("the pause reached %q, not the checkpointer in %s", got, pane)
+	}
+	s.world.Restart()
+	typed := len(s.world.Inputs(pane))
+	s.gen++
+	s.ends(drive(t, s.e, control(t, s.start, route.VerbResume, s.gen, func(q *route.ControlRequest) { q.From = route.ControlPaused }).Spec), ops.OpDone)
+	s.wantLabels(1, routeLabels...)
+	if got := s.world.Inputs(pane); len(got) != typed+1 || !strings.Contains(got[typed], "checkpointer") {
+		t.Errorf("the checkpointer's pane got %q", got[typed:])
+	}
+}
+
+// A crash between two of the three writes about a new pane never makes a pane of another server
+// look like one that an earlier version opened.
+func TestAPaneIsOnRecordByItsTerminalFirst(t *testing.T) {
+	for _, c := range []struct {
+		stuck string
+		moved bool // to another server
+	}{{"terminal", true}, {"id", true}, {"for", true}, {"for", false}} {
+		stuck := c.stuck
+		t.Run(stuck+" moved "+strconv.FormatBool(c.moved), func(t *testing.T) {
+			r := newRig(t)
+			p := r.plan(r.request("claude --model opus", "codex"))
+			r.attest(p.Key)
+			e, done := r.engine()
+			defer done()
+			spec, first := p.Spec, "p3" // A workspace, a tab and a pane take a number each.
+			at := stepIndex(t, spec, "route.workspace")
+			r.crashOn = "step:" + strconv.Itoa(at) + ":intended"
+			crashDrive(t, e, spec)
+			op, err := e.Submit(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block := filepath.Join(p.Folder, ".steps", "pane-"+stuck+"-"+first+".tmp")
+			if stuck == "for" {
+				block = filepath.Join(p.Folder, ".steps", op.ID, "pane-for-.tmp")
+			}
+			if err := os.MkdirAll(block, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			r.onFault = func(point string) { // The write fails as if the daemon ended there.
+				if point == "step:"+strconv.Itoa(at)+":done" || point == "step:"+strconv.Itoa(at+1)+":intended" {
+					r.onFault = nil
+					if err := os.Remove(block); err != nil {
+						t.Error(err)
+					}
+					if c.moved {
+						r.world.NewServer()
+					}
+				}
+			}
+			op, err = e.Drive(t.Context(), op.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := herdr.New(r.srv.Socket).Snapshot(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.onFault != nil || snapshot.Panes[0].ID != first {
+				t.Fatalf("the write did not fail at %s: %s %s, first pane %s", block, op.State, op.Reason, snapshot.Panes[0].ID)
+			}
+			if label := snapshot.Panes[0].Label; c.moved == (label != nil && *label != "") {
+				t.Errorf("the first pane has the label %v, on another server: %v", label, c.moved)
+			}
+		})
+	}
+}
+
+// A pane is put on record once more before it gets its label. When that fails, the terminal that
+// was on record stays, so the pane with this id on another server is not taken.
+func TestAFailedWriteKeepsTheTerminalOnRecord(t *testing.T) {
+	r := newRig(t)
+	p := r.plan(r.request("claude --model opus", "codex"))
+	r.attest(p.Key)
+	e, done := r.engine()
+	defer done()
+	at, pane, block := stepIndex(t, p.Spec, "route.workspace"), "", ""
+	r.onFault = func(point string) {
+		if point != "step:"+strconv.Itoa(at)+":done" {
+			return
+		}
+		r.onFault = nil
+		pane = r.world.PaneByLabel("")
+		block = filepath.Join(p.Folder, ".steps", "pane-terminal-"+pane+".tmp")
+		if err := os.Mkdir(block, 0o700); err != nil {
+			t.Error(err)
+		}
+	}
+	failed := drive(t, e, p.Spec)
+	if failed.State != ops.OpFailed || !strings.Contains(failed.Reason, "pane-terminal-"+pane) {
+		t.Fatalf("%s: %s", failed.State, failed.Reason)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	r.world.NewServer()
+	if op := drive(t, e, retried(t, p.Spec, failed, 2)); op.State != ops.OpDone {
+		t.Fatalf("%s: %s", op.State, op.Reason)
+	}
+	if got := r.world.PaneByLabel(""); got != pane {
+		t.Errorf("the start took the person's pane %s; without a label is %q", pane, got)
+	}
+}
+
+// The folder can go away while Herdr answers. It is not made again then.
+func TestAFolderThatGoesAwayWhileHerdrAnswers(t *testing.T) {
+	s := newStoppedRoute(t)
+	spec := s.plan()
+	s.world.OnSnapshot(func() {
+		if err := os.Rename(s.p.Folder, s.p.Folder+".moved"); err != nil {
+			t.Error(err)
+		}
+	})
+	if op := drive(t, s.e, spec); op.State != ops.OpFailed || !strings.Contains(op.Reason, "00-route.md") {
+		t.Errorf("%s: %s", op.State, op.Reason)
+	}
+	s.wantLabels(0)
+	if _, err := os.Stat(s.p.Folder); !os.IsNotExist(err) {
+		t.Errorf("the folder was made again: %v", err)
+	}
 }
 
 // A first start that was cut off takes its first pane by the terminal too.
@@ -486,10 +759,10 @@ func TestTheNameInTheAdviceIsOneWord(t *testing.T) {
 		if err == nil {
 			t.Fatal("no refusal")
 		}
-		_, command, _ := strings.Cut(err.Error(), "name it back with: herdr ")
+		_, command, _ := strings.Cut(err.Error(), "name it back with: ")
 		command, _, _ = strings.Cut(command, ", then resume again")
-		out, err := exec.Command("/bin/sh", "-c", `for a in `+command+`; do printf '%s\n' "$a"; done`).CombinedOutput()
-		if want := "workspace\nrename\n" + snapshot.Workspaces[0].ID + "\n" + name + "\n"; err != nil || string(out) != want {
+		out, err := exec.Command("/bin/sh", "-c", `herdr() { printf '%s\n' "$HERDR_SOCKET_PATH" "$@"; }; `+command).CombinedOutput()
+		if want := s.srv.Socket + "\nworkspace\nrename\n" + snapshot.Workspaces[0].ID + "\n" + name + "\n"; err != nil || string(out) != want {
 			t.Errorf("a shell reads\n%s%v, want\n%s", out, err, want)
 		}
 	}
