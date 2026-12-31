@@ -625,7 +625,7 @@ func TestCloudPeopleSaysWhyTheCloudRefuses(t *testing.T) {
 	}
 	k.did()
 	k.want(0, nil, "logout")
-	k.do(1, []string{"nobody is signed in to a Cloud", "herdsman cloud login --url"})
+	k.do(1, []string{"nobody is signed in to a Cloud", " cloud login --url"})
 	k.do(1, []string{"nobody is signed in to a Cloud"}, "end-access", bobID)
 }
 

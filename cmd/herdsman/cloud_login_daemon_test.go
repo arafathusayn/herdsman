@@ -364,3 +364,26 @@ func TestTheProgramInstallsTheDaemonForACloudLogin(t *testing.T) {
 		t.Errorf("the second sign-in, with pid %d after %d, says:\n%s", u.pid(), pid, out)
 	}
 }
+
+// The texts of the other cloud commands name the sign-in for the folder that they asked. A copy in
+// a shell without the variable must not install the service of the usual folder.
+func TestTheOtherCloudTextsNameTheFolderOfTheSignIn(t *testing.T) {
+	const address = "https://cloud.example.com"
+	texts := func() map[string]string {
+		var none, ended bytes.Buffer
+		showCloudLink(&daemonv1beta1.CloudLink{State: daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_OUT}, &none)
+		showCloudLink(&daemonv1beta1.CloudLink{State: daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_ENDED, Address: address}, &ended)
+		return map[string]string{signInFirst(): "<url>", strings.TrimSpace(none.String()): "<url>", strings.TrimSpace(ended.String()): address}
+	}
+	for name, before := range map[string]string{"": "", "HERDSMAN_STATE_DIR": "HERDSMAN_STATE_DIR='/srv/a folder' ", "HERDSMAN_PRIVATE_HOME": "HERDSMAN_PRIVATE_HOME='/srv/a folder' "} {
+		inUsualFolder(t)
+		if name != "" {
+			t.Setenv(name, "/srv/a folder")
+		}
+		for text, url := range texts() {
+			if want := " with: " + before + daemonAdvice().Program() + " cloud login --url " + url; !strings.HasSuffix(text, want) {
+				t.Errorf("%s: %q does not end with %q", name, text, want)
+			}
+		}
+	}
+}

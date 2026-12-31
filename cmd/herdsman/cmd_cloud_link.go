@@ -369,9 +369,9 @@ func showCloudLink(link *daemonv1beta1.CloudLink, stdout io.Writer) int {
 	case daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_SIGNED_IN:
 		fmt.Fprintf(stdout, "Signed in to %s as %s until %s.\n", address, email, time.UnixMilli(link.GetSessionEndsAtMs()).Local().Format("Mon 2 Jan 2006 15:04 MST"))
 	case daemonv1beta1.CloudLinkState_CLOUD_LINK_STATE_ENDED:
-		fmt.Fprintf(stdout, "The sign-in at %s has ended. Sign in again with: herdsman cloud login --url %s\n", address, address)
+		fmt.Fprintf(stdout, "The sign-in at %s has ended. Sign in again with: %s\n", address, strings.TrimSuffix(daemonAdvice().SignIn(), "<url>")+address)
 	default:
-		fmt.Fprintln(stdout, "Nobody is signed in to a Cloud. Sign in with: herdsman cloud login --url <url>")
+		fmt.Fprintln(stdout, "Nobody is signed in to a Cloud. Sign in with: "+daemonAdvice().SignIn())
 	}
 	switch {
 	case link.GetUnconfirmed() == "":
