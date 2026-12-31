@@ -192,7 +192,7 @@ func TestAStartRecordedWithoutAPolicyFileIsNotContinued(t *testing.T) {
 		key := route.UpKey(r.repo, "harbor")
 		same := func() {
 			t.Helper()
-			if now := r.starts(); len(now) != 1 || now[0].ID != was.ID || now[0].Steps[1].Spec != was.Steps[1].Spec {
+			if now := r.starts(); len(now) != 1 || now[0].ID != was.ID || channelStep(t, now[0]).Spec != channelStep(t, was).Spec {
 				t.Errorf("the journal changed: %d starts", len(now))
 			}
 			if _, there := r.h.d.callers.Get(key); there {

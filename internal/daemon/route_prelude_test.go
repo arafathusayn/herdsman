@@ -17,6 +17,11 @@ import (
 func TestTwoCheckoutsNeverShareAnInbox(t *testing.T) {
 	setup := func(t *testing.T) (request func(parent, name string) *daemonv1.UpRequest, up func(*daemonv1.UpRequest) *daemonv1.RouteStart) {
 		h := newHarness(t)
+		// The inbox's setup proof needs a sandbox policy file to prove.
+		if err := os.MkdirAll(filepath.Join(h.home, ".claude"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, filepath.Join(h.home, ".claude", "settings.json"), "{}\n")
 		c := routeClient(t, h)
 		herdrtest.ServeWorld(h.fx)
 		request = func(parent, name string) *daemonv1.UpRequest {
