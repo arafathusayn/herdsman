@@ -346,7 +346,11 @@ func TestASnapshotThatCannotBeMadeVoid(t *testing.T) {
 			if l.known() {
 				l.uses(2)
 			}
-			l.restart()
+			before := l.snapshot()
+			if l.inner.stop(); c.name && l.snapshot() != before {
+				t.Error("a daemon that could not write its name leaves a snapshot")
+			}
+			l.start()
 			// A daemon without a name leaves nothing, and the next one says so. When nothing was
 			// done to the snapshot at all, that one has it.
 			goesOn := c.name == c.place
