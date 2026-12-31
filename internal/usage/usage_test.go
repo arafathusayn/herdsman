@@ -107,6 +107,26 @@ func (b *bench) line(session string, percent float64) []byte {
 	return usagetest.ClaudeLine(session, percent, time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC))
 }
 
+// Of two limits at most one replaces the other, and none of two that are the same.
+func TestALimitReplacesOnlyALesserOne(t *testing.T) {
+	limit := func(hour int, plan any) usage.Event {
+		return usage.Event{Name: usage.EventLimit, Time: time.Date(2026, 12, 29, hour, 0, 0, 0, time.UTC), Attributes: map[string]any{"plan": plan}}
+	}
+	inOrder := []usage.Event{limit(0, nil), limit(0, "max"), limit(0, "pro"), limit(1, nil), limit(1, "max")}
+	for i, e := range inOrder {
+		for j, held := range inOrder {
+			if got := e.Replaces(held); got != (i > j) {
+				t.Errorf("%d replaces %d: %v", i, j, got)
+			}
+		}
+	}
+	elsewhere := inOrder[0]
+	elsewhere.Time = elsewhere.Time.In(time.FixedZone("", 3600))
+	if elsewhere.Replaces(inOrder[0]) || inOrder[0].Replaces(elsewhere) {
+		t.Error("one moment in two zones is not the same")
+	}
+}
+
 func TestActiveOncePerPersonAndDay(t *testing.T) {
 	b := newBench(t)
 	b.begin("claude")

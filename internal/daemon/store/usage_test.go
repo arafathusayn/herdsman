@@ -95,6 +95,44 @@ func TestUsageEventIsQueuedAgainOnlyWithAnotherBody(t *testing.T) {
 	wantUsageRows(t, c, "a=2:queued", "b=1:refused")
 }
 
+// noRead fails when a body is asked for.
+type noRead struct{ Conn }
+
+var errNoRead = errors.New("the disk does not answer")
+
+func (c noRead) Query(query string, args []any, row func(Row) error) error {
+	if strings.HasPrefix(query, "SELECT body") {
+		return errNoRead
+	}
+	return c.Conn.Query(query, args, row)
+}
+
+func TestUsageEventCanGiveWayToTheOneThatIsThere(t *testing.T) {
+	c := usageStore(t, filepath.Join(dir(t), "a.db"))
+	put := func(tx Conn, body string, replaces func([]byte) bool) error {
+		return PutUsageEventIn(tx, usageAt, NewUsageEvent{ID: "a", Body: []byte(body), Replaces: replaces})
+	}
+	never := func([]byte) bool { return false }
+	for _, step := range []struct {
+		body     string
+		replaces func([]byte) bool
+		want     string
+	}{
+		{"1", never, "a=1:queued"}, // None is there to ask about.
+		{"2", never, "a=1:queued"},
+		{"3", func(held []byte) bool { return string(held) == "1" }, "a=3:queued"},
+	} {
+		if err := c.Tx(func(tx Conn) error { return put(tx, step.body, step.replaces) }); err != nil {
+			t.Fatal(err)
+		}
+		wantUsageRows(t, c, step.want)
+	}
+	if err := c.Tx(func(tx Conn) error { return put(noRead{tx}, "4", func([]byte) bool { return true }) }); !errors.Is(err, errNoRead) {
+		t.Errorf("a body that could not be asked for: %v", err)
+	}
+	wantUsageRows(t, c, "a=3:queued")
+}
+
 // A late answer never meets another event under the number of one that is gone.
 func TestUsageAnswerNeverMeetsAnotherEvent(t *testing.T) {
 	c := usageStore(t, filepath.Join(dir(t), "a.db"))
