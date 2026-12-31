@@ -339,11 +339,11 @@ func TestUsageMigrationKeepsNoOldYes(t *testing.T) {
 	if p, found, err := ReadUsagePerson(c, "acme"); err != nil || !found || p.SignIn == "" {
 		t.Errorf("%+v, %v, %v", p, found, err)
 	}
-	if err := KeepUsageEvents(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(string) bool { return true }); err != nil {
+	if err := KeepUsageEventsIn(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(string) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	wantUsageRows(t, c, `limit={"name":"herdsman.usage.limit","attributes":{"service":"claude"}}:queued`, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
-	if err := KeepUsageEvents(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(service string) bool { return service != "claude" }); err != nil {
+	if err := KeepUsageEventsIn(c, "acme", []string{usageAt.Endpoint}, func(string) bool { return true }, func(service string) bool { return service != "claude" }); err != nil {
 		t.Fatal(err)
 	}
 	wantUsageRows(t, c, `today={"name":"herdsman.usage.active"}:sent`, "bad=1:queued", "worse={:queued")
@@ -577,7 +577,7 @@ func TestUsageQueuesFollowTheSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	markUsage(t, c, events[0], UsageSent, true)
-	if err := KeepUsageEvents(c, usageAt.Org, []string{stays.Endpoint, "https://new.example"}, func(about string) bool { return about != "x" }, func(service string) bool { return service != "y" }); err != nil {
+	if err := KeepUsageEventsIn(c, usageAt.Org, []string{stays.Endpoint, "https://new.example"}, func(about string) bool { return about != "x" }, func(service string) bool { return service != "y" }); err != nil {
 		t.Fatal(err)
 	}
 	wantUsageRows(t, c, "acme=1:queued", "other=1:queued", "otherx=1:queued", "othery=1:queued")

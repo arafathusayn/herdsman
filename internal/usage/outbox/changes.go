@@ -68,30 +68,39 @@ func (c *Changes) Add(rules map[string]usage.Rules, list []string) {
 }
 
 // Follow makes all queues fit what they owe, and returns the organisations that owed
-// anything. What fails is still owed.
+// anything. It is all or nothing, because an account can go from one to another. What fails
+// is still owed.
 func (c *Changes) Follow(db store.Conn) (changed []string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.kept != nil {
-		queued, err := store.UsageOutboxOrgs(db)
-		if err != nil {
-			return nil, err
-		}
-		for _, org := range queued {
-			if !slices.Contains(c.kept, org) {
-				owed := c.owed[org]
-				owed.Retire()
-				c.owed[org] = owed
+	if c.kept == nil && len(c.owed) == 0 {
+		return nil, nil
+	}
+	owed := maps.Clone(c.owed)
+	err = db.Tx(func(tx store.Conn) error {
+		if c.kept != nil {
+			queued, err := store.UsageOutboxOrgs(tx)
+			if err != nil {
+				return err
+			}
+			for _, org := range queued {
+				if !slices.Contains(c.kept, org) {
+					all := owed[org]
+					all.Retire()
+					owed[org] = all
+				}
 			}
 		}
-		c.kept = nil
-	}
-	for org, owed := range c.owed {
-		changed = append(changed, org)
-		if err := New(db, org).Follow(owed.Rules()); err != nil {
-			return changed, err
+		for _, org := range slices.Sorted(maps.Keys(owed)) {
+			if err := New(tx, org).Follow(owed[org].Rules()); err != nil {
+				return err
+			}
 		}
-		delete(c.owed, org)
+		return nil
+	})
+	if err == nil {
+		c.kept = nil
+		clear(c.owed)
 	}
-	return changed, nil
+	return slices.Sorted(maps.Keys(owed)), err
 }

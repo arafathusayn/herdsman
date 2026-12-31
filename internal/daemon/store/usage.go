@@ -233,7 +233,7 @@ func deleteUsageConsent(tx Conn, org, service string) error {
 // NewUsageEvent is an event for PutUsageEventIn.
 type NewUsageEvent struct {
 	ID       string
-	About    string // names its accounts, for KeepUsageEvents
+	About    string // names its accounts, for KeepUsageEventsIn
 	Service  string // whose use it is about; empty for none
 	Personal bool   // it is about the person's own account
 	Body     []byte
@@ -289,36 +289,34 @@ func UsageOutboxOrgs(c Conn) (orgs []string, err error) {
 	return orgs, err
 }
 
-// KeepUsageEvents deletes the queues of an organisation's addresses that are not
+// KeepUsageEventsIn deletes the queues of an organisation's addresses that are not
 // in endpoints, and the events that wait in the others when keep refuses what they
-// are about, or reports refuses their service.
-func KeepUsageEvents(c Conn, org string, endpoints []string, keep, reports func(string) bool) error {
-	return c.Tx(func(tx Conn) error {
-		for _, step := range []struct {
-			list, remove string
-			keep         func(string) bool
-		}{
-			{"SELECT DISTINCT endpoint FROM usage_outbox WHERE org = ?", "DELETE FROM usage_outbox WHERE org = ? AND endpoint = ?", func(endpoint string) bool { return slices.Contains(endpoints, endpoint) }},
-			{"SELECT DISTINCT about FROM usage_outbox WHERE org = ? AND state = 'queued'", "DELETE FROM usage_outbox WHERE org = ? AND about = ? AND state = 'queued'", keep},
-			{"SELECT DISTINCT service FROM usage_outbox WHERE org = ? AND service <> '' AND state = 'queued'", "DELETE FROM usage_outbox WHERE org = ? AND service = ? AND state = 'queued'", reports},
-		} {
-			var gone []string
-			if err := tx.Query(step.list, []any{org}, func(r Row) error {
-				if value := r.Text(0); !step.keep(value) {
-					gone = append(gone, value)
-				}
-				return nil
-			}); err != nil {
+// are about, or reports refuses their service. It needs a transaction that is open.
+func KeepUsageEventsIn(tx Conn, org string, endpoints []string, keep, reports func(string) bool) error {
+	for _, step := range []struct {
+		list, remove string
+		keep         func(string) bool
+	}{
+		{"SELECT DISTINCT endpoint FROM usage_outbox WHERE org = ?", "DELETE FROM usage_outbox WHERE org = ? AND endpoint = ?", func(endpoint string) bool { return slices.Contains(endpoints, endpoint) }},
+		{"SELECT DISTINCT about FROM usage_outbox WHERE org = ? AND state = 'queued'", "DELETE FROM usage_outbox WHERE org = ? AND about = ? AND state = 'queued'", keep},
+		{"SELECT DISTINCT service FROM usage_outbox WHERE org = ? AND service <> '' AND state = 'queued'", "DELETE FROM usage_outbox WHERE org = ? AND service = ? AND state = 'queued'", reports},
+	} {
+		var gone []string
+		if err := tx.Query(step.list, []any{org}, func(r Row) error {
+			if value := r.Text(0); !step.keep(value) {
+				gone = append(gone, value)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, value := range gone {
+			if _, err := tx.Exec(step.remove, org, value); err != nil {
 				return err
 			}
-			for _, value := range gone {
-				if _, err := tx.Exec(step.remove, org, value); err != nil {
-					return err
-				}
-			}
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // NextUsageEvents returns the oldest events that wait in a queue, at most limit of

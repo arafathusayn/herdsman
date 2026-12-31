@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -87,4 +88,51 @@ func TestARemovedOrganisationTakesNothingAtOnce(t *testing.T) {
 	if _, err := box.Deliver(o.rules, h); err != nil {
 		t.Errorf("after it: %v", err)
 	}
+}
+
+// An account can go from one organisation to another. A daemon that dies between their
+// queues, and finds the settings of before, would send what one of them gave away.
+func TestAllQueuesFollowTogether(t *testing.T) {
+	o := open(t)
+	put := func(org string) {
+		o.must(store.PutUsageEvent(o.db, store.UsageQueue{Org: org, Endpoint: first}, "one", []byte("{}")))
+	}
+	for _, org := range []string{"gone", "zeta"} {
+		put(org)
+	}
+	queues := func(what string, want ...string) {
+		t.Helper()
+		if orgs, err := store.UsageOutboxOrgs(o.db); err != nil || !slices.Equal(orgs, want) {
+			t.Errorf("%s: %v have a queue, want %v (%v)", what, orgs, want, err)
+		}
+	}
+	elsewhere := o.rules
+	elsewhere.Endpoints = []string{second}
+	var changes Changes
+	changes.Add(map[string]usage.Rules{"acme": elsewhere, "zeta": elsewhere}, []string{"acme", "zeta"})
+	_, err := o.db.Exec("CREATE TRIGGER refused BEFORE DELETE ON usage_outbox WHEN OLD.org = 'zeta' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END")
+	o.must(err)
+	if _, err := changes.Follow(o.db); err == nil {
+		t.Fatal("no error")
+	}
+	queues("one of them failed", "acme", "gone", "zeta")
+	for _, org := range []string{"acme", "gone", "zeta"} {
+		if _, err := changes.Outbox(o.db, org).Deliver(o.rules, usage.Handover{Service: "claude"}); !errors.Is(err, errBehind) {
+			t.Errorf("%s takes a report: %v", org, err)
+		}
+	}
+	changes.Add(map[string]usage.Rules{"acme": o.rules, "gone": o.rules, "zeta": o.rules}, []string{"acme", "gone", "zeta"})
+	_, err = o.db.Exec("DROP TRIGGER refused")
+	o.must(err)
+	changed, err := changes.Follow(o.db)
+	o.must(err)
+	if !slices.Equal(changed, []string{"acme", "gone", "zeta"}) {
+		t.Errorf("%v changed", changed)
+	}
+	queues("after settings of before")
+	put("acme")
+	if changed, err := changes.Follow(o.db); err != nil || len(changed) != 0 {
+		t.Errorf("%v changed again, %v", changed, err)
+	}
+	queues("nothing is owed any more", "acme")
 }
