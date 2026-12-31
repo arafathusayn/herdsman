@@ -200,7 +200,7 @@ func (s *Supervisor) taken() (by string, err error) {
 // look holds a lock for a moment, in which a daemon that starts cannot take it.
 func (s *Supervisor) waitFor(by string) error {
 	if _, err := s.waitHello(); err != nil {
-		return fmt.Errorf("%w; %s. It was left alone; look at it with: herdsman daemon status", err, by)
+		return fmt.Errorf("%w; %s. It was left alone; look at it with: %s", err, by, s.command("status"))
 	}
 	return nil
 }
@@ -211,7 +211,7 @@ func (s *Supervisor) startOnce(out *EnsureOutcome) error {
 	out.Enabled, out.Started = did.enabled, did.started
 	if startErr == nil {
 		if _, err := s.waitHello(); err != nil {
-			return fmt.Errorf("%w. Look at it with herdsman daemon status and in %s", err, s.logPath())
+			return fmt.Errorf("%w. Look at it with %s and in %s", err, s.command("status"), s.logPath())
 		}
 		return nil
 	}
@@ -307,14 +307,14 @@ func (s *Supervisor) ownFile() (installed bool, err error) {
 		if to, err := os.Readlink(path); err == nil && to == os.DevNull && s.goos() != "darwin" {
 			return false, fmt.Errorf("somebody masked %s, so it was left alone; %s", systemdUnit, unmask)
 		}
-		return false, fmt.Errorf("the service file %s is not a regular file, so it was left alone, and herdsman daemon install refuses it too. Look at what it is, and move it away when you do not need it", path)
+		return false, fmt.Errorf("the service file %s is not a regular file, so it was left alone, and %s refuses it too. Look at what it is, and move it away when you do not need it", path, s.command("install"))
 	}
 	have, err := readSmall(path, maxUnit)
 	if err != nil {
-		return false, fmt.Errorf("the service file cannot be read (%v); herdsman daemon install replaces it", err)
+		return false, fmt.Errorf("the service file cannot be read (%v). %s", err, s.writeAgain())
 	}
 	if !s.wouldWrite(string(have)) {
-		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone; herdsman daemon install replaces it", path, s.Binary)
+		return false, fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes, so it was left alone. %s", path, s.Binary, s.writeAgain())
 	}
 	return true, nil
 }
@@ -327,7 +327,7 @@ func (s *Supervisor) checkLoaded() error {
 	if text, err := readSmall(path, maxUnit); err != nil {
 		return fmt.Errorf("the service file cannot be read (%v)", err)
 	} else if !s.wouldWrite(string(text)) {
-		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more; herdsman daemon install replaces it", path, s.Binary)
+		return fmt.Errorf("the service file %s is not the one that this herdsman (%s) writes any more. %s", path, s.Binary, s.writeAgain())
 	}
 	u, err := s.loadedUnit()
 	if err != nil {
@@ -358,9 +358,9 @@ func (s *Supervisor) notOurs(u loadedUnit) error {
 		// The link of this user in the usual folder is found before. This one is somewhere else.
 		next = fmt.Sprintf("for a mask that stays after a restart of the computer, run systemctl --user unmask %s. For one that does not, run systemctl --user unmask --runtime %s. When neither helps, the mask is for every user, so ask the administrator of this computer", systemdUnit, systemdUnit)
 	case installed && err == nil:
-		next += ". To start it with these settings: herdsman daemon start"
+		next += ". To start it with these settings: " + s.command("start")
 	default:
-		next += ". To install and start it with these settings: herdsman daemon install"
+		next += ". To install and start it with these settings: " + s.command("install")
 	}
 	return fmt.Errorf("systemd has %s with the state %q from %q, the drop-ins %q and a reload needed %q, which is not the service that this herdsman writes, so it was left alone; %s", systemdUnit, u.state, u.file, u.dropIns, u.stale, next)
 }
@@ -451,9 +451,9 @@ func (s *Supervisor) checkAccount() error {
 		}
 		return nil
 	}
-	anyway := "herdsman daemon install"
-	if s.Installed() {
-		anyway = "herdsman daemon start"
+	anyway := s.command("install")
+	if this, _ := s.installedUnit().runs(s.Binary, s.PrivateHome); this {
+		anyway = s.command("start")
 	}
 	c, err := store.Open(path, store.Reader, store.KindAccount)
 	if err == nil {
@@ -486,14 +486,15 @@ func (a *AdminEnv) EnsureRunning(ctx context.Context) error {
 		return err
 	}
 	if dir.Overridden || filepath.Clean(dir.Root) != usual.Root {
-		return fmt.Errorf("no daemon runs for the folder %s, and only the one for %s is started by itself. Start this one in another terminal, with the same environment: herdsman daemon run", dir.Root, usual.Root)
+		return fmt.Errorf("no daemon runs for the folder %s, and only the one for %s is started by itself. Start this one in another terminal, with the same environment: %s", dir.Root, usual.Root, daemonCommand(dir.Root, dir.Root, "run"))
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	out, err := a.supervisor(home, usual.Root).Ensure(ctx, a.announce)
-	for _, line := range out.Words(err) {
+	s := a.supervisor(home, usual.Root)
+	out, err := s.Ensure(ctx, func(what Ensured) { a.announce(what, s.command) })
+	for _, line := range out.Words(err, s.command) {
 		fmt.Fprintln(a.Stderr, "herdsman: "+line)
 	}
 	if err != nil {
@@ -505,12 +506,12 @@ func (a *AdminEnv) EnsureRunning(ctx context.Context) error {
 
 // announce says what a person did not ask for by name, and how to undo it. Another command can
 // still be faster, so the way back is only for what this one really does.
-func (a *AdminEnv) announce(what Ensured) {
+func (a *AdminEnv) announce(what Ensured, command func(verb string) string) {
 	text := "herdsman: the daemon was not running, so its service is being started. It goes on with recorded work, and starts at each login from now on\n" +
-		"herdsman: if this command starts it, stop it again with: herdsman daemon stop\n"
+		"herdsman: if this command starts it, stop it again with: " + command("stop") + "\n"
 	if what == Installs {
 		text = "herdsman: the daemon was not installed, so it is being installed as your service and started. It goes on with recorded work, and starts at each login from now on\n" +
-			"herdsman: if this command installs it, undo that with: herdsman daemon uninstall\n"
+			"herdsman: if this command installs it, undo that with: " + command("uninstall") + "\n"
 	}
 	fmt.Fprint(a.Stderr, text)
 }

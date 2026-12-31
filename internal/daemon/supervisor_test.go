@@ -107,7 +107,7 @@ func newSup(t *testing.T, goos string) (*harness, *fakeSupervisor, *Supervisor) 
 	f := &fakeSupervisor{h: h}
 	home := filepath.Join(h.dir, "uhome")
 	_ = os.MkdirAll(home, 0o700)
-	s := &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", Version: testVersion, GOOS: goos,
+	s := &Supervisor{Home: h.home, PrivateHome: h.ph, Binary: "/usr/local/bin/herdsman", Version: testVersion, GOOS: goos, Plain: h.ph,
 		Run: f.run, Query: f.query, Wait: 3 * time.Second,
 		Identity: func(int) (ProcID, error) {
 			return ProcID{}, errors.New("no identity in this test")

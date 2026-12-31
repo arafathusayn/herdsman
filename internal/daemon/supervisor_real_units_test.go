@@ -87,7 +87,7 @@ WantedBy=default.target
 				if k.reads {
 					want = folder
 				}
-				if got := c.s.unitFolder(text); got != want {
+				if got := c.s.installedUnit().folder; got != want {
 					t.Errorf("it reads the folder %q, want %q", got, want)
 				}
 				out, errb, code := adminRun(c.harness, c.s, nil, nil, false, "start")

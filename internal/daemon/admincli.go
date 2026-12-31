@@ -147,10 +147,14 @@ func (a *AdminEnv) usage(msg string) int {
 }
 
 func (a *AdminEnv) supervisor(home, privateHome string) *Supervisor {
-	if a.Supervisor != nil {
-		return a.Supervisor
+	s := a.Supervisor
+	if s == nil {
+		s = &Supervisor{Home: home, PrivateHome: privateHome, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
 	}
-	return &Supervisor{Home: home, PrivateHome: privateHome, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
+	if plain, err := statedir.Resolve("", a.env); err == nil {
+		s.Plain = plain.Root
+	}
+	return s
 }
 
 // RunDaemon is `herdsman daemon <command>`.
@@ -270,27 +274,26 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		}
 		a.out(did, "stopped")
 		if state != "" {
-			fmt.Fprintf(a.Stderr, "herdsman daemon: At the last check the service was %s, but still enabled. It can start when you log in to this computer. To keep it stopped, wait until every other command that starts the daemon has ended, such as herdsman cloud login. Then run herdsman daemon stop again\n", state)
+			fmt.Fprintf(a.Stderr, "herdsman daemon: At the last check the service was %s, but still enabled. It can start when you log in to this computer. To keep it stopped, wait until every other command that starts the daemon has ended, such as herdsman cloud login. Then run again: %s\n", state, sup.command("stop"))
 		}
 		if _, path, err := sup.holdsFolder(0); err != nil {
-			fmt.Fprintf(a.Stderr, "herdsman daemon: The service is stopped, but %v\n", err)
+			fmt.Fprintf(a.Stderr, "herdsman daemon: after the stop: %v\n", err)
 		} else if path != "" {
-			fmt.Fprintf(a.Stderr, "herdsman daemon: The service is stopped, but a daemon still holds %s. End it where it was started. See what it is: %s\n", path, sup.statusHere())
+			fmt.Fprintf(a.Stderr, "herdsman daemon: After the stop a daemon held %s. See what it is: %s\n", path, sup.command("status"))
 		}
 		return 0
 	case "restart":
 		v, err := sup.Restart()
-		const back = "The installed service is disabled. To return to the service, run herdsman daemon stop, then herdsman daemon start"
 		if err != nil {
 			code := a.fail(err)
 			if sup.off {
-				fmt.Fprintln(a.Stderr, "herdsman daemon: "+back)
+				fmt.Fprintln(a.Stderr, "herdsman daemon: The installed service is disabled. "+sup.backToTheService(false))
 			}
 			return code
 		}
 		a.outWithStale(map[string]any{"restarted": true, "version": v}, "restarted herdsman "+v, ph, option)
 		if sup.off {
-			fmt.Fprintf(a.Stderr, "herdsman daemon: Restarted herdsman %s outside the service manager. %s\n", v, back)
+			fmt.Fprintf(a.Stderr, "herdsman daemon: Restarted herdsman %s outside the service manager. The installed service is disabled. %s\n", v, sup.backToTheService(true))
 		}
 		return 0
 	case "status":
@@ -300,18 +303,10 @@ func RunDaemon(a *AdminEnv, args []string) int {
 				a.out(map[string]any{"status": "down"}, "daemon down")
 				return 1
 			}
-			if e, ok := AsAPIError(err); ok && e.Update == "daemon" && !dir.Overridden {
-				// Do not send the person to a restart that would refuse.
-				if refusal := sup.restartRefusal(); refusal != nil {
-					l, _ := ReadAccountLock(lockHome)
-					e.Message = fmt.Sprintf("The running herdsman daemon (%s) does not fit this client (%s), and herdsman daemon restart cannot replace it yet: %v", l.Version, a.Version, refusal)
-					return a.fail(e)
-				}
-				if sup.startsAnother() {
-					l, _ := ReadAccountLock(lockHome)
-					e.Message = fmt.Sprintf("The herdsman daemon (%s) is older than this client (%s), and its service file %s does not name this herdsman (%s). Write the file again, which also restarts the daemon: herdsman daemon install.", l.Version, a.Version, sup.UnitPath(), sup.Binary)
-					return a.fail(e)
-				}
+			if e, ok := AsAPIError(err); ok && e.Update == "daemon" {
+				l, _ := ReadAccountLock(lockHome)
+				e.Message = sup.olderDaemon(e, l, dir.Overridden)
+				return a.fail(e)
 			}
 			return a.fail(err)
 		}

@@ -35,8 +35,8 @@ func asManagerError(err error) error {
 
 // runItYourself adds the way without a service manager. It is only for a command that wants a
 // daemon to run, and only where nothing says that a service or another daemon is there.
-func runItYourself(err error) error {
-	return fmt.Errorf("%w. When no other daemon runs or starts, you can run it yourself in the foreground: herdsman daemon run. If an earlier herdsman ran here, first make an export with that one, because a start can convert its data for good", err)
+func (s *Supervisor) runItYourself(err error) error {
+	return fmt.Errorf("%w. When no other daemon runs or starts, you can run it yourself in the foreground: %s. If an earlier herdsman ran here, first make an export with that one, because a start can convert its data for good", err, s.command("run"))
 }
 
 // answers asks for the hello once, and shortly.
@@ -50,7 +50,7 @@ func (s *Supervisor) answers() (version string, ok bool) {
 }
 
 // startedWords say what start saw: the version that answered before it, when one did, whether
-// the service manager had the service already, and the version that answers now.
+// the service manager had the service loaded already, and the version that answers now.
 func startedWords(before string, answered bool, now string, loaded bool) string {
 	name := func(v string) string {
 		if v == "" {
@@ -64,40 +64,39 @@ func startedWords(before string, answered bool, now string, loaded bool) string 
 	case answered:
 		return name(before) + " answered before this command, and " + name(now) + " answers now"
 	case loaded:
-		return name(now) + " answers now; its service was running or starting already"
+		return name(now) + " answers now; the service manager had its service loaded already"
 	}
 	return "started " + name(now)
 }
 
 // otherVersion says what a person can do when the daemon that answers is of the version v and
 // this herdsman is of another one, or "". It never advises a change to an older one, and names
-// the same command as status.
+// the same command as status. It looks once, within the time that start has left.
 func (s *Supervisor) otherVersion(v string) string {
-	const look = " Look at it with: herdsman daemon status"
+	look := " Look at it with: " + s.command("status")
 	if v == "" {
 		return "The daemon does not say its version." + look
 	}
 	if v == s.Version {
 		return ""
 	}
+	text := fmt.Sprintf("This is herdsman %s, and the daemon is ", s.Version)
 	daemon, err1 := ParseVersion(v)
 	own, err2 := ParseVersion(s.Version)
-	if err1 != nil || err2 != nil || daemon.Devel || own.Devel {
-		return fmt.Sprintf("This is herdsman %s, and the daemon is herdsman %s.%s", s.Version, v, look)
+	order := compareVersions(own, daemon)
+	switch {
+	case err1 != nil || err2 != nil || daemon.Devel || own.Devel || order == 0:
+		return text + "herdsman " + v + "." + look
+	case order < 0:
+		return fmt.Sprintf("%sthe newer herdsman %s. To use it, install herdsman %s on PATH.", text, v, v)
 	}
-	if compareVersions(own, daemon) < 0 {
-		return fmt.Sprintf("This is herdsman %s, and the daemon is the newer herdsman %s. To use it, install herdsman %s on PATH.", s.Version, v, v)
-	}
-	text := fmt.Sprintf("This is herdsman %s, and the daemon is the older herdsman %s.", s.Version, v)
+	text += "the older herdsman " + v + "."
 	found, err := s.look()
-	if err != nil || !found.held || found.manual() || s.restartRefusal() != nil {
+	next := s.changeOver(found)
+	if err != nil || next == "" {
 		return text + look
 	}
-	text += " To change to this one, first let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then run: herdsman daemon "
-	if s.startsAnother() {
-		return text + fmt.Sprintf("install. It replaces the service file %s, also your own changes in it, and restarts the daemon", s.UnitPath())
-	}
-	return text + "restart"
+	return text + " To change to this one, first let running work finish and make an export with the herdsman that runs now, because this one can convert the data for good. Then run: " + next
 }
 
 // stillEnabled looks once more after a stop: another command can have enabled the service

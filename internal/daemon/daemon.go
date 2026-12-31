@@ -241,7 +241,7 @@ type AccountLock struct {
 // ErrRunning is a second daemon of this account (3.6).
 type ErrRunning struct {
 	Holder AccountLock
-	// words replace the usual ones, which advise a stop, where a stop does not surely work.
+	// words replace the usual ones, where the command knows more about the way out.
 	words string
 }
 
@@ -249,7 +249,10 @@ func (e *ErrRunning) Error() string {
 	if e.words != "" {
 		return e.words
 	}
-	return e.Holder.runs() + "; stop it with herdsman daemon stop, or use it"
+	if e.Holder.PrivateHome == "" {
+		return e.Holder.runs()
+	}
+	return e.Holder.runs() + ". Use it, or look at it with: " + daemonCommand(e.Holder.PrivateHome, "", "status")
 }
 
 // ReadAccountLock reads the account lock's content (informative only), as

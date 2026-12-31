@@ -91,6 +91,9 @@ type Supervisor struct {
 	Binary      string
 	Version     string
 	GOOS        string
+	// Plain is the private home of a command without --private-home, for the
+	// advice ("": not known, so each command that is advised names its folder).
+	Plain string
 	// Run runs a supervisor program (nil: exec, bounded by the
 	// operation's deadline).
 	Run func(name string, args ...string) error
@@ -310,7 +313,7 @@ func (s *Supervisor) look() (running, error) {
 	}
 	r.loaded, r.pid, err = s.managed()
 	if _, none := errors.AsType[*managerError](err); none && !s.Installed() {
-		r.noManager, err = runItYourself(err), nil
+		r.noManager, err = s.runItYourself(err), nil
 	}
 	return r, err
 }
@@ -371,7 +374,7 @@ func (s *Supervisor) besideFolder(own int) error {
 		return err
 	}
 	// Stop does not know this lock, so it is no advice.
-	return &ErrRunning{Holder: l, words: "a daemon that is not the service's holds " + path + "; the service is unchanged. See what it is: " + s.statusHere()}
+	return &ErrRunning{Holder: l, words: "a daemon that is not the service's holds " + path + "; the service is unchanged. See what it is: " + s.command("status")}
 }
 
 // holdsFolder is the lock of the folder, with what its record says, when a daemon with another
@@ -391,20 +394,17 @@ func (s *Supervisor) holdsFolder(own int) (l AccountLock, path string, err error
 	return l, path + fmt.Sprintf(" (pid %d, version %s)", l.PID, l.Version), nil
 }
 
-func (s *Supervisor) statusHere() string {
-	return "herdsman daemon --private-home " + shellWord(s.PrivateHome) + " status"
-}
-
 // besideAccount is the refusal for the holder of the account lock. It advises a stop only where
 // Stop can work.
 func (s *Supervisor) besideAccount(l AccountLock) error {
 	refused := &ErrRunning{Holder: l}
 	switch {
 	case s.checkIdentity(l) == nil: // Stop can signal it.
+		refused.words = l.runs() + "; the service is unchanged. Stop it with " + s.command("stop") + ", or use it"
 	case s.cannotAsk(l) == nil: // Stop asks it, and it can say no.
-		refused.words = l.runs() + "; the service is unchanged. To end it, try herdsman daemon stop, or use it"
+		refused.words = l.runs() + "; the service is unchanged. To end it, try " + s.command("stop") + ", or use it"
 	case l.PID == 0:
-		refused.words = fmt.Sprintf("a daemon holds %s, and its record does not say which one; the service is unchanged. See what answers: herdsman daemon status", AccountLockPath(s.Home))
+		refused.words = fmt.Sprintf("a daemon holds %s, and its record does not say which one; the service is unchanged. See what answers: %s", AccountLockPath(s.Home), s.command("status"))
 	default:
 		refused.words = l.runs() + "; the service is unchanged" + s.lookAt(l)
 	}
@@ -413,69 +413,6 @@ func (s *Supervisor) besideAccount(l AccountLock) error {
 
 func (l AccountLock) runs() string {
 	return fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s)", l.PID, l.Version, l.Socket)
-}
-
-// lookAt is the sentence with the command that looks at the daemon of l, in the folder that its
-// record names. Without a folder there is none.
-func (s *Supervisor) lookAt(l AccountLock) string {
-	switch l.PrivateHome {
-	case "":
-		return ""
-	case s.PrivateHome:
-		return ". See what it is: herdsman daemon status"
-	}
-	return ". See what it is: herdsman daemon --private-home " + shellWord(l.PrivateHome) + " status"
-}
-
-// otherFolder is an error when the installed unit surely runs the daemon in another private home
-// than this one. A start or restart would change that service, look at the locks of the wrong
-// folder and wait here for an answer that never comes. The error names command for that folder.
-func (s *Supervisor) otherFolder(command string) error {
-	text, err := readSmall(s.UnitPath(), maxUnit)
-	if err != nil {
-		return nil // The service manager says what is wrong with it.
-	}
-	folder := s.unitFolder(string(text))
-	if folder == "" || sameFolder(folder, s.PrivateHome) {
-		return nil
-	}
-	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. For that service: herdsman daemon --private-home %s %s. To have one for this folder instead: herdsman daemon --private-home %s install",
-		s.UnitPath(), folder, s.PrivateHome, shellWord(folder), command, shellWord(s.PrivateHome))
-}
-
-// unitFolder is the private home that a unit names in the form in which herdsman writes it, or
-// "" when a person wrote it in another one.
-func (s *Supervisor) unitFolder(text string) string {
-	if s.goos() == "darwin" {
-		_, rest, _ := strings.Cut(text, "<string>--private-home</string>")
-		word, found := strings.CutPrefix(strings.TrimSpace(rest), "<string>")
-		word, _, ended := strings.Cut(word, "</string>")
-		var folder string
-		if !found || !ended || xml.Unmarshal([]byte("<string>"+word+"</string>"), &folder) != nil {
-			return ""
-		}
-		return folder
-	}
-	line, _ := fieldText(text, "ExecStart=")
-	_, word, _ := strings.Cut(line, ` --private-home "`)
-	for i := 0; i < len(word); i++ {
-		switch word[i] {
-		case '\\':
-			i++
-		case '"':
-			return systemdPlain.Replace(word[:i])
-		}
-	}
-	return ""
-}
-
-func sameFolder(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	x, err1 := os.Stat(a)
-	y, err2 := os.Stat(b)
-	return err1 == nil && err2 == nil && os.SameFile(x, y)
 }
 
 // waitHello waits for the daemon's hello and returns its version.
@@ -526,7 +463,7 @@ func (s *Supervisor) ended(first AccountLock, wait bool) (bool, error) {
 		}
 		now, readErr := readAccountLock(s.Home)
 		if readErr == nil && now != first {
-			return false, fmt.Errorf("another daemon (pid %d, version %s) took the account lock meanwhile, and it was left alone; look at it with herdsman daemon status", now.PID, now.Version)
+			return false, fmt.Errorf("another daemon (pid %d, version %s) took the account lock meanwhile, and it was left alone%s", now.PID, now.Version, s.lookAt(now))
 		}
 		if !wait || s.remaining() == 0 {
 			if readErr != nil {
@@ -630,10 +567,6 @@ func (s *Supervisor) startService() (loaded bool, err error) {
 	return found.loaded, err
 }
 
-// errNotInstalled is what start says when there is no service to start. The
-// manager's own error, such as "Input/output error", says nothing about it.
-var errNotInstalled = errors.New("the daemon is not installed; install and start it with: herdsman daemon install")
-
 // orders are what the service manager was asked for, and what is known about each.
 type orders struct{ enabled, started Fact }
 
@@ -657,7 +590,7 @@ func (s *Supervisor) start() (did orders, err error) {
 			return did, err
 		}
 		if !loaded && !s.Installed() {
-			return did, errNotInstalled
+			return did, s.notInstalled()
 		}
 		if did.enabled, err = s.order("launchctl", "enable", s.service()); err != nil || loaded {
 			return did, err
@@ -687,7 +620,7 @@ func (s *Supervisor) enableNow() (orders, error) {
 	both, err := s.order("systemctl", "--user", "enable", "--now", systemdUnit)
 	// systemd also reads units from folders that Installed does not know.
 	if err != nil && !s.Installed() {
-		err = fmt.Errorf("%w (%v)", errNotInstalled, err)
+		err = fmt.Errorf("%w (%v)", s.notInstalled(), err)
 	}
 	return orders{enabled: both, started: both}, err
 }
@@ -836,8 +769,8 @@ func (s *Supervisor) checkIdentity(l AccountLock) error {
 	// A refusal leads on to what a person can do: only a person may decide
 	// that the process is the daemon after all.
 	refuse := func(why string) error {
-		return fmt.Errorf("pid %d of the account lock %s; inspect %s, nothing was signalled. See what the process is: ps -o lstart=,command= -p %d. Only if it is your herdsman daemon, end it: kill %d. Once it has ended, start this version: herdsman daemon restart",
-			l.PID, why, AccountLockPath(s.Home), l.PID, l.PID)
+		return fmt.Errorf("pid %d of the account lock %s; inspect %s, nothing was signalled. See what the process is: ps -o lstart=,command= -p %d. Only if it is your herdsman daemon, end it: kill %d. Once it has ended, start this version: %s",
+			l.PID, why, AccountLockPath(s.Home), l.PID, l.PID, s.command("restart"))
 	}
 	rec, ok := readDaemonIdentity(s.PrivateHome)
 	if !ok {
@@ -890,15 +823,10 @@ func (s *Supervisor) Uninstall() error {
 	return nil
 }
 
-// restartRefusal is why Restart can neither signal the running daemon nor ask
+// refusal is why Restart can neither signal the daemon that look found nor ask
 // it to stop, or nil. It reads only and asks the daemon nothing, so a daemon
 // that would decline, such as one in inspect mode, shows first in Restart.
-func (s *Supervisor) restartRefusal() error {
-	s.begin()
-	found, err := s.look()
-	if err != nil {
-		return err
-	}
+func (s *Supervisor) refusal(found running) error {
 	if found.manual() && s.cannotAsk(found.lock) != nil {
 		return s.checkIdentity(found.lock)
 	}
@@ -914,23 +842,7 @@ func (s *Supervisor) staleUnit(err error) error {
 	if textErr != nil || readErr != nil || string(have) == want {
 		return err
 	}
-	return fmt.Errorf("%w; %s was not written for this herdsman (%s): write it again with herdsman daemon install", err, s.UnitPath(), s.Binary)
-}
-
-// startsAnother says whether the service manager runs the daemon from a unit that
-// does not name this herdsman, so that a restart can start another one.
-func (s *Supervisor) startsAnother() bool {
-	s.begin()
-	found, err := s.look()
-	if err != nil || !found.loaded || found.manual() {
-		return false
-	}
-	unit, err := os.ReadFile(s.UnitPath())
-	program := "ExecStart=" + systemdArg(s.Binary) + " "
-	if s.goos() == "darwin" {
-		program = "<string>" + xmlText(s.Binary) + "</string>"
-	}
-	return err == nil && !strings.Contains(string(unit), program)
+	return fmt.Errorf("%w; %s was not written for this herdsman (%s). %s", err, s.UnitPath(), s.Binary, s.writeAgain())
 }
 
 // Restart restarts the daemon, also when the running daemon's version
@@ -943,21 +855,24 @@ func (s *Supervisor) Restart() (string, error) {
 		return "", err
 	}
 	loaded, manual := found.loaded, found.manual()
-	// Another daemon would keep the new one out of the folder, and answer in its place. The
-	// daemon that is to be replaced can be the service's or one by hand.
+	// All that can refuse comes before the first change. The daemon that is to be replaced is
+	// the service's, or one by hand in this folder. Another one would keep the new one out, and
+	// answer in its place.
 	own := found.pid
 	if manual {
 		own = found.lock.PID
-	}
-	if !manual || own != 0 { // stop says what is wrong with a record that names nobody.
-		if err := s.besideFolder(own); err != nil {
+		if home := found.lock.PrivateHome; home != "" && !sameFolder(home, s.PrivateHome) {
+			return "", s.besideAccount(found.lock)
+		}
+		if err := s.refusal(found); err != nil {
 			return "", err
 		}
 	}
-	if !manual { // A daemon by hand is this folder's, whatever the service is for.
-		if err := s.otherFolder("restart"); err != nil {
-			return "", err
-		}
+	if err := s.besideFolder(own); err != nil {
+		return "", err
+	}
+	if err := s.otherFolder("restart"); err != nil {
+		return "", err
 	}
 	explain := func(err error) error { return err }
 	switch {

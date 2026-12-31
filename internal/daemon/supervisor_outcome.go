@@ -57,9 +57,9 @@ func (o *EnsureOutcome) tidy(name string) {
 
 // Words are the outcome for a person, beside the announcement and err, which Ensure returned
 // with it: what this command did, unless that is just what it announced, and what it left.
-func (o *EnsureOutcome) Words(err error) (lines []string) {
+func (o *EnsureOutcome) Words(err error, command func(verb string) string) (lines []string) {
 	if err != nil || !o.asAnnounced() {
-		lines = append(lines, o.deeds(err))
+		lines = append(lines, o.deeds(err, command))
 	}
 	for _, left := range o.Leftovers {
 		lines = append(lines, fmt.Sprintf("a temporary file was not removed: %v", left))
@@ -67,7 +67,7 @@ func (o *EnsureOutcome) Words(err error) (lines []string) {
 	return lines
 }
 
-func (o *EnsureOutcome) deeds(err error) string {
+func (o *EnsureOutcome) deeds(err error, command func(verb string) string) string {
 	var text string
 	switch {
 	case o.Made:
@@ -83,13 +83,13 @@ func (o *EnsureOutcome) deeds(err error) string {
 		// What was announced as the way back would take away somebody else's file.
 		text = fmt.Sprintf("somebody else made the service file %s meanwhile. %s", o.File, o.service("This command", err))
 		if o.Started != FactNo {
-			text += ". To stop it, run herdsman daemon stop"
+			text += ". To stop it, run " + command("stop")
 		}
 	default:
 		text = o.service("this command", err)
 	}
 	if err != nil && (o.Enabled == FactUnknown || o.Started == FactUnknown) {
-		text += ". Look at it with: herdsman daemon status"
+		text += ". Look at it with: " + command("status")
 	}
 	return text
 }

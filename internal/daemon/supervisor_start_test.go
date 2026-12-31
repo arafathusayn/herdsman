@@ -31,8 +31,8 @@ func TestStartLeavesTheServiceAloneBesideAnotherDaemon(t *testing.T) {
 		says []string
 		not  string
 	}{
-		"of this version":    {func(*AccountLock) {}, []string{"another daemon runs for this user", stop}, "stop it with"},
-		"of another version": {func(l *AccountLock) { l.Version = "0.0.1" }, []string{"version 0.0.1", stop}, "stop it with"},
+		"of this version":    {func(*AccountLock) {}, []string{"another daemon runs for this user", stop}, "Stop it with"},
+		"of another version": {func(l *AccountLock) { l.Version = "0.0.1" }, []string{"version 0.0.1", stop}, "Stop it with"},
 		"whose record names nobody": {func(l *AccountLock) { *l = AccountLock{} },
 			[]string{"a daemon holds ", ".herdsman-daemon.lock", "its record does not say which one", "the service is unchanged", status}, "daemon stop"},
 		"of another folder": {func(l *AccountLock) { l.PrivateHome, l.Socket = "/other/a b", "/other/a b/run/daemon.sock" },
@@ -86,7 +86,7 @@ func TestStartAdvisesAStopThatWorks(t *testing.T) {
 		c.s.Identity = func(int) (ProcID, error) {
 			return ProcID{Executable: c.s.Binary, Args: []string{"herdsman", "daemon", "run"}, Start: at}, nil
 		}
-		if err := c.s.Start(); err == nil || !strings.Contains(err.Error(), "stop it with herdsman daemon stop") {
+		if err := c.s.Start(); err == nil || !strings.Contains(err.Error(), "Stop it with herdsman daemon stop") {
 			t.Errorf("start: %v", err)
 		}
 		c.onlyLooked()
@@ -182,7 +182,7 @@ func TestTheServiceIsLeftAloneBesideADaemonOfTheSameFolder(t *testing.T) {
 					if code != 2 || !strings.Contains(out, `"code":"daemon_running"`) || strings.Contains(out, `"started"`) || strings.Contains(out, `"installed"`) {
 						t.Errorf("exit %d, %q", code, out)
 					}
-					if !strings.Contains(errb, stateLockName) || !strings.Contains(errb, "the service is unchanged") || !strings.Contains(errb, "herdsman daemon --private-home "+c.ph+" status") || strings.Contains(errb, "daemon stop") {
+					if !strings.Contains(errb, stateLockName) || !strings.Contains(errb, "the service is unchanged") || !strings.Contains(errb, "herdsman daemon status") || strings.Contains(errb, "daemon stop") {
 						t.Errorf("it says %q", errb)
 					}
 					c.onlyLooked()
@@ -404,15 +404,16 @@ func TestStartKnowsTheFolderOfTheService(t *testing.T) {
 			}
 			if folder == "" { // Somebody wrote it in another form, which start takes as it is.
 				text, good = strings.ReplaceAll(text, "--private-home", "--private-home="), true
-			} else if got := c.s.unitFolder(text); got != unit.PrivateHome {
-				t.Errorf("the unit is for %q, and it reads %q", unit.PrivateHome, got)
 			}
 			writeUnit(t, c.s, text)
+			if got := c.s.installedUnit(); folder != "" && got != (installedUnit{c.s.Binary, unit.PrivateHome}) {
+				t.Errorf("the unit is for %q, and it reads %q", unit.PrivateHome, got)
+			}
 			c.f.calls = nil
 			switch err := c.s.Start(); {
 			case good && err != nil:
 				t.Errorf("a unit for %q: %v", folder, err)
-			case !good && (err == nil || !strings.Contains(err.Error(), "is for the private home "+folder+" and not for "+c.ph) || !strings.Contains(err.Error(), "--private-home "+shellWord(folder)+" start")):
+			case !good && (err == nil || !strings.Contains(err.Error(), "is for the private home "+folder+" and not for "+c.ph) || !strings.Contains(err.Error(), "--private-home "+shellWord(folder)+" start") || !strings.Contains(err.Error(), "herdsman daemon install. It replaces the service file")):
 				t.Errorf("a unit for %q: %v", folder, err)
 			case !good:
 				c.onlyLooked()

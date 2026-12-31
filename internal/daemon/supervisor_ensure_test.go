@@ -47,7 +47,7 @@ func (c *ensureCase) ensureWith(ctx context.Context, meanwhile func(Ensured)) er
 		c.announced = append(c.announced, what)
 		meanwhile(what)
 	})
-	c.did, c.said = did, strings.Join(did.Words(err), "\n")
+	c.did, c.said = did, strings.Join(did.Words(err, c.s.command), "\n")
 	return err
 }
 
@@ -275,7 +275,18 @@ func TestEnsureLeavesAFileThatItWouldNotWrite(t *testing.T) {
 				put(t, c, text)
 				before, _ := os.Lstat(c.s.UnitPath())
 				err = c.ensure()
-				if err == nil || !strings.Contains(err.Error(), c.s.UnitPath()) || !strings.Contains(err.Error(), "herdsman daemon install") {
+				// An install puts the service into this folder, so it is no advice for another one.
+				advice := "To write it for this herdsman: herdsman daemon install. It replaces the service file"
+				switch name {
+				case "another folder":
+					advice = "for the private home /srv/other. Look at that daemon with: herdsman daemon --private-home /srv/other status"
+				case "empty", "unreadable", "in a folder that cannot be read":
+					advice = "Look at the daemon with: herdsman daemon status"
+				case "a folder", "a link to a good one":
+					advice = ""
+				}
+				if err == nil || !strings.Contains(err.Error(), c.s.UnitPath()) || !strings.Contains(err.Error(), advice) ||
+					!strings.Contains(advice, "install") && strings.Contains(err.Error(), "this herdsman: herdsman daemon install") {
 					t.Errorf("got %v", err)
 				}
 				after, _ := os.Lstat(c.s.UnitPath())

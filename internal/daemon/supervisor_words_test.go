@@ -1,10 +1,16 @@
 package daemon
 
 import (
+	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -54,10 +60,18 @@ func TestTheStartCommandSaysWhatAnswers(t *testing.T) {
 		"an older one ran": {func(_ *testing.T, c *ensureCase) { c.f.loaded = true; c.answersAs(older) },
 			[]string{"herdsman " + older + " was running already", "not", "started"},
 			[]string{"This is herdsman " + testVersion + ", and the daemon is the older herdsman " + older, "let running work finish", export, restartIt, "not", installIt}},
-		"an older one ran from another file": {func(t *testing.T, c *ensureCase) {
+		"an older one ran from an unknown file": {func(t *testing.T, c *ensureCase) {
 			c.f.loaded = true
 			c.answersAs(older)
 			writeUnit(t, c.s, "ExecStart=/opt/before/herdsman daemon run")
+		}, []string{"herdsman " + older + " was running already"},
+			[]string{"the older herdsman", lookAtIt, "not", restartIt, installIt}},
+		"another spelling of this one ran": {func(_ *testing.T, c *ensureCase) { c.f.loaded = true; c.answersAs("01.0.0") },
+			[]string{"herdsman 01.0.0 was running already"}, []string{lookAtIt, "not", restartIt, installIt, "older", "newer"}},
+		"an older one ran from another file": {func(t *testing.T, c *ensureCase) {
+			c.f.loaded = true
+			c.answersAs(older)
+			writeUnit(t, c.s, strings.Replace(c.unit(), "/opt/herdsman", "/opt/before/herdsman", 1))
 		}, []string{"herdsman " + older + " was running already"},
 			[]string{export, installIt, "replaces the service file", "your own changes", "not", restartIt}},
 		"a newer one ran": {func(_ *testing.T, c *ensureCase) { c.f.loaded = true; c.answersAs(newer) },
@@ -68,7 +82,7 @@ func TestTheStartCommandSaysWhatAnswers(t *testing.T) {
 		"an older one was started": {func(_ *testing.T, c *ensureCase) { c.cfg.Version = older },
 			[]string{"started herdsman " + older, "not", "already"}, []string{export, restartIt}},
 		"the service was starting": {func(_ *testing.T, c *ensureCase) { c.f.loaded = true; c.slowClock(func(int) { c.start() }) },
-			[]string{"herdsman " + testVersion + " answers now", "its service was running or starting already", "not", "started"}, []string{"not", "herdsman"}},
+			[]string{"herdsman " + testVersion + " answers now", "the service manager had its service loaded already", "not", "started"}, []string{"not", "herdsman"}},
 		"it was replaced meanwhile": {func(_ *testing.T, c *ensureCase) {
 			c.f.loaded = true
 			c.answersAs(older)
@@ -128,6 +142,29 @@ func TestTheAdviceNeedsAVersion(t *testing.T) {
 	c := newEnsureCase(t, "linux")
 	says(t, c.s.otherVersion(""), "does not say its version", lookAtIt, "not", restartIt, installIt)
 	says(t, startedWords("", true, "", true), "a herdsman that does not say its version was running already", "not", "started")
+}
+
+// The advice after a start comes from one look within the time of that start, and a look that
+// fails gives none but to look.
+func TestTheAdviceLooksOnce(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		text, err := c.s.UnitText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeUnit(t, c.s, text)
+		c.f.loaded = true
+		c.answersAs(older)
+		c.s.begin()
+		end := c.s.end
+		c.f.calls = nil
+		says(t, c.s.otherVersion(older), restartIt)
+		if len(c.f.calls) != 1 || !c.s.end.Equal(end) {
+			t.Errorf("it asked %q, and has time until %s, not %s", c.f.calls, c.s.end, end)
+		}
+		c.s.Query = func(string, ...string) (string, error) { return "", errors.New("no answer") }
+		says(t, c.s.otherVersion(older), lookAtIt, "not", restartIt, installIt)
+	})
 }
 
 // Without a service manager the reason is said, and to run the daemon in the foreground is
@@ -306,7 +343,7 @@ func TestTheRestartCommandSaysThatTheServiceIsOff(t *testing.T) {
 		c.stop()
 		c.s.Sleep = func(d time.Duration) { time.Sleep(d) }
 		c.s.Wait = 300 * time.Millisecond
-		says(t, restart(1), "no hello", off, "not", "outside")
+		says(t, restart(1), "no hello", off+" Look at the daemon with: herdsman daemon status", "not", "outside", "daemon stop")
 		// The service could not be turned off.
 		c.f.fail = map[string]error{"disable": errors.New("no")}
 		says(t, restart(1), "not", off)
@@ -325,7 +362,7 @@ func TestRestartAndStopSeeADaemonOfTheSameFolder(t *testing.T) {
 			t.Errorf("restart: exit %d", code)
 		}
 		says(t, out, `"code":"daemon_running"`, "not", `"restarted"`)
-		says(t, errb, stateLockName, "the service is unchanged", c.s.statusHere(), "not", "disabled")
+		says(t, errb, stateLockName, "the service is unchanged", "herdsman daemon status", "not", "disabled")
 		c.onlyLooked()
 
 		// The manager stops what it runs, and that is not this daemon.
@@ -334,10 +371,10 @@ func TestRestartAndStopSeeADaemonOfTheSameFolder(t *testing.T) {
 		if code != 0 || out != "stopped\n" || !lockHeld(c.ph) {
 			t.Errorf("stop: exit %d, %q", code, out)
 		}
-		says(t, errb, "The service is stopped, but a daemon still holds "+filepath.Join(c.ph, stateLockName), c.s.statusHere(), "not", "unchanged")
+		says(t, errb, "After the stop a daemon held "+filepath.Join(c.ph, stateLockName), "See what it is: herdsman daemon status", "not", "unchanged", "is stopped", "End it")
 		c.stop()
 		_, errb, _ = adminRun(c.harness, c.s, nil, nil, false, "stop")
-		says(t, errb, "not", "still holds")
+		says(t, errb, "not", "a daemon held")
 	})
 }
 
@@ -369,7 +406,7 @@ func TestRestartReplacesADaemonByHand(t *testing.T) {
 }
 
 // restart would restart the service of the other folder, or turn it off, and wait here in vain.
-// A daemon by hand in this folder is replaced all the same.
+// It does not for a daemon by hand in this folder either.
 func TestRestartKnowsTheFolderOfTheService(t *testing.T) {
 	onBoth(t, func(t *testing.T, c *ensureCase) {
 		// Whatever restart does, it starts no program of this computer.
@@ -388,26 +425,173 @@ func TestRestartKnowsTheFolderOfTheService(t *testing.T) {
 				t.Errorf("the service runs: %v, exit %d", runs, code)
 			}
 			says(t, errb, "is for the private home "+other.PrivateHome+" and not for "+c.ph,
-				"herdsman daemon --private-home '"+other.PrivateHome+"' restart", "herdsman daemon --private-home "+c.ph+" install", "not", "disabled")
+				"herdsman daemon --private-home '"+other.PrivateHome+"' restart", "To have a service for this folder in its place: herdsman daemon install", "not", "disabled")
 			c.onlyLooked()
 		}
 
+		// By hand in this folder. Its unit is of another program, so nothing starts that.
 		c.f.loaded = false
 		c.start()
-		l, _ := ReadAccountLock(c.home)
-		at := time.Unix(l.Start, 0)
-		writeIdentity(t, c.ph, l.PID, c.s.Binary, at)
-		c.s.Identity = func(int) (ProcID, error) {
-			return ProcID{Executable: c.s.Binary, Args: []string{"herdsman", "daemon", "run"}, Start: at}, nil
+		writeUnit(t, c.s, strings.Replace(text, "no-such-program", "another", 1))
+		c.f.calls = nil
+		_, errb, code := adminRun(c.harness, c.s, nil, nil, false, "restart")
+		if code != 1 || !lockHeld(c.home) {
+			t.Errorf("by hand: exit %d", code)
 		}
-		// The manager stops what it runs, and that is not this daemon.
-		c.s.Run = func(string, ...string) error { return nil }
-		ended := 0
-		c.s.Signal = func(int, syscall.Signal) error { ended++; c.stop(); return nil }
-		if _, err := c.s.Restart(); err == nil || ended != 1 || !strings.Contains(err.Error(), "no-such-program") {
-			t.Errorf("by hand: %v, ended %d", err, ended)
+		says(t, errb, "is for the private home "+other.PrivateHome, "herdsman daemon --private-home '"+other.PrivateHome+"' status", "not", "' restart", "disabled")
+		c.onlyLooked()
+	})
+}
+
+// The daemon by hand and the service are both of this folder, and restart is for another one.
+func TestRestartKnowsTheFolderOfTheHolder(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.s.Binary = filepath.Join(c.dir, "no-such-program")
+		c.start()
+		empty := *c.s
+		empty.PrivateHome = filepath.Join(c.dir, "empty")
+		for _, unit := range []string{"", "in another form"} {
+			if unit == "" {
+				unit, _ = c.s.UnitText()
+			}
+			writeUnit(t, c.s, unit)
+			c.f.calls = nil
+			_, err := empty.Restart()
+			if _, refused := errors.AsType[*ErrRunning](err); !refused || !strings.HasSuffix(err.Error(), "See what it is: herdsman daemon status") {
+				t.Errorf("%v", err)
+			}
+			c.onlyLooked()
 		}
 	})
+}
+
+// restart can end no daemon that its record does not name, so it turns nothing off before.
+func TestRestartRefusesBeforeItTurnsTheServiceOff(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		c.start()
+		writeUnit(t, c.s, "the service")
+		recordInLock(t, c.harness, func(l *AccountLock) { *l = AccountLock{} })
+		c.f.calls = nil
+		if _, err := c.s.Restart(); err == nil || !strings.Contains(err.Error(), "names no process") {
+			t.Errorf("%v", err)
+		}
+		c.onlyLooked()
+	})
+}
+
+// After a restart outside the service manager a start of the service must not bring back another
+// program, which could not read the data any more.
+func TestTheWayBackIsForThisProgram(t *testing.T) {
+	onBoth(t, func(t *testing.T, c *ensureCase) {
+		own, err := c.s.UnitText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		const start, install = "then herdsman daemon start", "run herdsman daemon stop, then herdsman daemon install. It replaces the service file"
+		for name, k := range map[string]struct {
+			text string
+			says []string
+		}{
+			"this program":    {own, []string{"run herdsman daemon stop, " + start, "not", "install"}},
+			"another program": {strings.Replace(own, c.s.Binary, "/opt/herdsman-0.8.0", 1), []string{"another program, /opt/herdsman-0.8.0", install, "your own changes", "not", start}},
+			"another folder":  {strings.Replace(own, c.ph, "/other", 1), []string{"herdsman daemon status", "not", "daemon stop", "install", start}},
+			"unknown":         {"the service", []string{"herdsman daemon status", "not", "daemon stop", "install", start}},
+		} {
+			writeUnit(t, c.s, k.text)
+			t.Log(name)
+			says(t, c.s.backToTheService(true), k.says...)
+			says(t, c.s.backToTheService(false), "herdsman daemon status", "not", "daemon stop", "install", start)
+		}
+		if err := os.Remove(c.s.UnitPath()); err != nil {
+			t.Fatal(err)
+		}
+		says(t, c.s.backToTheService(true), "herdsman daemon status", "not", "daemon stop", "install", start)
+	})
+}
+
+// The folder is named with --private-home and nowhere else. What start and status advise then
+// has to keep the service in it.
+func TestTheAdviceKeepsTheFolder(t *testing.T) {
+	for _, asks := range []string{"start", "status"} {
+		t.Run(asks, func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				t.Setenv("HOME", filepath.Join(c.dir, "u"))
+				folder := filepath.Join(c.dir, "a folder")
+				if err := os.Mkdir(folder, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				c.ph, c.cfg.PrivateHome, c.s.PrivateHome = folder, folder, folder
+				before := *c.s
+				before.Binary = "/opt/before/herdsman"
+				text, err := before.UnitText()
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeUnit(t, c.s, text)
+				c.f.loaded = true
+				c.answersAs(older)
+				run := func(args ...string) (string, int) {
+					var out, errs bytes.Buffer
+					a := &AdminEnv{Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errs, Version: testVersion, Supervisor: c.s}
+					code := RunDaemon(a, args)
+					return errs.String(), code
+				}
+				said, _ := run("--private-home", folder, asks)
+				advice := "herdsman daemon --private-home '" + folder + "' install"
+				says(t, said, advice, "not", "herdsman daemon install", "herdsman daemon restart")
+				// As a shell reads it.
+				if _, code := run("--private-home", folder, "install"); code != 0 {
+					t.Errorf("exit %d", code)
+				}
+				if got := c.s.installedUnit(); got != (installedUnit{c.s.Binary, folder}) {
+					t.Errorf("the service is now %q", got)
+				}
+			})
+		})
+	}
+}
+
+// Every advised command is written by daemonCommand, which names the folder. This finds one that
+// a text writes by itself.
+func TestNoTextWritesACommandByItself(t *testing.T) {
+	command := regexp.MustCompile(`herdsman daemon (--private-home \S+ )?(run|install|uninstall|start|stop|restart|status)\b`)
+	allowed := map[string]string{
+		"does not match: not herdsman daemon run": "says what a process is",
+		"The herdsman daemon (%s) is older than this client (%s). Restart it to load the installed binary: herdsman daemon restart.":                     "for every client, also in the daemon, which knows no folder; status writes its own",
+		"The herdsman daemon sent an invalid version (%q). Restart it: herdsman daemon restart.":                                                         "as the one before",
+		"The herdsman daemon is older than this client and does not answer its hello. Restart it to load the installed binary: herdsman daemon restart.": "as the one before",
+	}
+	files, err := filepath.Glob("supervisor*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[string]bool{}
+	for _, file := range append(files, "admincli.go", "daemon.go", "version.go", "client.go", "stale_setup.go") {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		tree, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(tree, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				text, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if used[text] = true; command.MatchString(text) && allowed[text] == "" {
+					t.Errorf("%s has %q", file, text)
+				}
+			}
+			return true
+		})
+	}
+	for text := range allowed {
+		if !used[text] {
+			t.Errorf("no text is %q any more", text)
+		}
+	}
 }
 
 // A daemon by hand in another folder never answers here. The command that is named looks at that
