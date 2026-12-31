@@ -141,7 +141,7 @@ func (p *Provider) RegisterStep(ctx context.Context, l Launch, timeouts Timeouts
 	if err != nil {
 		return rec, err
 	}
-	if !known || rec.TerminalAddress == "" {
+	if !known {
 		return rec, refuse(CodeLaunchFailed, "launch %s has no terminal to register", l.Intent)
 	}
 	c, err := p.Dial(ctx)
@@ -149,6 +149,11 @@ func (p *Provider) RegisterStep(ctx context.Context, l Launch, timeouts Timeouts
 		return rec, err
 	}
 	defer c.Close()
+	if rec.TerminalAddress == "" {
+		if rec, err = p.findTerminal(ctx, c, l, rec); err != nil {
+			return rec, err
+		}
+	}
 	if registered(rec) {
 		if _, ok, err := Proven(ctx, c, p.procs(), rec); err != nil || ok {
 			return rec, err
@@ -206,6 +211,37 @@ func (p *Provider) RegisterStep(ctx context.Context, l Launch, timeouts Timeouts
 			}
 		}
 	}
+}
+
+// findTerminal completes the record of a launch whose spawn step was cut off
+// after core had started the terminal. It starts nothing. The record is of the
+// first launch with this intent, so the terminal of another execution, or one on
+// another core, is not written into it.
+func (p *Provider) findTerminal(ctx context.Context, c *hc.Client, l Launch, rec runtime.Execution) (runtime.Execution, error) {
+	if rec.ID != l.Execution {
+		return rec, refuse(CodeConflict, "launch %s is recorded as execution %s, not %s", l.Intent, rec.ID, l.Execution)
+	}
+	if core := c.Core().ID; rec.EndpointID != "" && rec.EndpointID != core {
+		return rec, refuse(CodeConflict, "launch %s was reserved on core %s, and this is core %s", l.Intent, rec.EndpointID, core)
+	}
+	found, err := Reconcile(ctx, c, p.procs(), l, rec.Evidence)
+	if err != nil {
+		return rec, err
+	}
+	switch found.Verdict {
+	case Conflict:
+		return rec, refuse(CodeConflict, "%s", found.Detail)
+	case Absent:
+		return rec, refuse(CodeLaunchFailed, "launch %s has no terminal to register", l.Intent)
+	}
+	rec.TerminalAddress, rec.InitialCreatedMS = found.Terminal.Address, int64(found.Terminal.CreatedMS)
+	if rec, err = p.Records.Put(ctx, rec); err != nil {
+		return rec, err
+	}
+	if found.Verdict == Finished {
+		return rec, refuse(CodeLaunchFailed, "%s", found.Detail)
+	}
+	return rec, nil
 }
 
 // ProbeRegister is Matches for a registered launch whose terminal still runs

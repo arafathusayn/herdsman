@@ -38,6 +38,8 @@ type coreRig struct {
 	policy func(string) (policy.Policy, error)
 	// unread is why the journal cannot be asked for earlier launches, when set.
 	unread error
+	// records stands in for the world's records, when set.
+	records core.Records
 	// opened are the providers the steps opened, in order.
 	openedMu sync.Mutex
 	opened   []*core.Provider
@@ -68,6 +70,9 @@ func (r *coreRig) engine() (*ops.Engine, func()) {
 	r.t.Helper()
 	reg := runtime.Registry{runtime.BackendCore: func(endpoint string) (runtime.Provider, error) {
 		p := r.w.NewProvider(endpoint)
+		if r.records != nil {
+			p.Records = r.records
+		}
 		r.openedMu.Lock()
 		r.opened = append(r.opened, p)
 		r.openedMu.Unlock()
@@ -618,6 +623,92 @@ func TestCoreStartSurvivesACrashAtEveryBoundary(t *testing.T) {
 				t.Errorf("step %d %s: %s %q", ordinal, point, op.State, lastError(op))
 			}
 		}
+	}
+}
+
+// cutRecords cuts off the writes of a terminal's address, one after the other, as
+// cuts says: "crash before", "crash after" or "error".
+type cutRecords struct {
+	*core.MemRecords
+	cuts []string
+}
+
+func (c *cutRecords) Put(ctx context.Context, e runtime.Execution) (runtime.Execution, error) {
+	if e.TerminalAddress == "" || len(c.cuts) == 0 {
+		return c.MemRecords.Put(ctx, e)
+	}
+	cut := c.cuts[0]
+	c.cuts = c.cuts[1:]
+	switch cut {
+	case "crash after":
+		if _, err := c.MemRecords.Put(ctx, e); err != nil {
+			return e, err
+		}
+		panic(crash{})
+	case "crash before":
+		panic(crash{})
+	}
+	return e, errors.New("the write failed")
+}
+
+// Core has started the terminal and its address is not in the record. The start
+// goes on with that terminal, also when the daemon dies again right after it has
+// written the address.
+func TestCoreStartGoesOnWithATerminalWithoutItsAddress(t *testing.T) {
+	for _, cuts := range [][]string{{"crash before"}, {"error"}, {"crash before", "crash after"}} {
+		t.Run(strings.Join(cuts, ", "), func(t *testing.T) {
+			r := newCoreRig(t)
+			r.w.OpenApp()
+			q := r.request()
+			q.NoAdjutant = true
+			p := r.plan(q)
+			r.attestShell(p.Key)
+			cut := &cutRecords{MemRecords: r.w.Records, cuts: slices.Clone(cuts)}
+			r.records = cut
+			first, closeFirst := r.engine()
+			crashDriveIfReached(t, first, p.Spec)
+			closeFirst()
+			var op *ops.Operation
+			for range cuts {
+				e, done := r.engine()
+				func() {
+					defer func() {
+						if v := recover(); v != nil && v != any(crash{}) {
+							panic(v)
+						}
+					}()
+					if err := e.Recover(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}()
+				all, err := e.List()
+				if err != nil || len(all) != 1 {
+					t.Fatalf("%d operations: %v", len(all), err)
+				}
+				op = all[0]
+				done()
+			}
+			if len(cut.cuts) != 0 {
+				t.Fatalf("never reached: %v", cut.cuts)
+			}
+			e, done := r.engine()
+			defer done()
+			for i := 0; op.State == ops.OpStopped && i < 12; i++ {
+				if err := route.Continue(e, r.callers, p, op, nil); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				if op, err = e.Drive(context.Background(), op.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if op.State != ops.OpDone {
+				t.Errorf("the start is %s: %s", op.State, lastError(op))
+			}
+			if n := r.w.Core.Calls("terminal.run"); n != 1 {
+				t.Errorf("%d terminals were started", n)
+			}
+		})
 	}
 }
 

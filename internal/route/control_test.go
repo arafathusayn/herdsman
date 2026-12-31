@@ -219,7 +219,7 @@ func TestACrashedPauseFinishesAndHoldsOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		last := ops2[len(ops2)-1]
+		last := ops2[0] // the newest comes first
 		closeSecond()
 		if last.State != ops.OpDone {
 			t.Fatalf("after a crash at step %d: %s: %s", ordinal, last.State, last.Reason)
@@ -903,7 +903,7 @@ func crashAtAnyStep(t *testing.T, name string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			last := all[len(all)-1]
+			last := all[0] // the newest comes first
 			closeSecond()
 			if last.State != ops.OpDone {
 				// A step that may not be repeated stops for a person; that is the rule.

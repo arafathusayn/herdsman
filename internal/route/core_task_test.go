@@ -142,6 +142,25 @@ func TestCoreTaskAfterStopUsesNewExecutionAndNotice(t *testing.T) {
 	}
 }
 
+// A task whose terminal has no address in the record goes on with that terminal
+// when it is started again.
+func TestCoreTaskGoesOnWithATerminalWithoutItsAddress(t *testing.T) {
+	r := newCoreRig(t)
+	r.w.OpenApp()
+	cp := r.w.NewProvider(r.w.Core.Socket)
+	cp.Records = &cutRecords{MemRecords: r.w.Records, cuts: []string{"error"}}
+	q := route.TaskLaunch{Repo: r.repo, Path: r.repo, Task: "cut-off", Command: []string{"claude"}, StateDir: t.TempDir(), Core: r.request().Core}
+	if _, err := route.LaunchTask(context.Background(), cp, q); err == nil {
+		t.Fatal("the write of the address was not cut off")
+	}
+	if _, err := route.LaunchTask(context.Background(), cp, q); err != nil {
+		t.Fatalf("the task started again: %v", err)
+	}
+	if n := r.w.Core.Calls("terminal.run"); n != 1 {
+		t.Errorf("%d terminals were started", n)
+	}
+}
+
 // The wrapper runs the prelude and the harness once the launch registers, so a
 // refusal right before that starts nothing.
 func TestCoreTaskAsksAgainBeforeItRegisters(t *testing.T) {
