@@ -9,6 +9,11 @@ import (
 // seconds, so whoever waits in vain still hears that it can work later.
 const longestWait = 30 * time.Second
 
+// mostTries is how often one call tries to empty the log. The first try can meet a reader from
+// before, and the second one that began meanwhile. A third is to spare. Behind that something
+// else keeps the log, such as a reader of another process, and the next call tries again.
+const mostTries = 3
+
 // turn lets one caller at a time use a connection.
 type turn chan struct{}
 
@@ -57,12 +62,13 @@ func (t turn) release() { <-t }
 // The last reader does not wait for the turn. It counts itself in quiet and then tries to take
 // it. So either it gets the turn, or its number is seen here and the log is emptied once more.
 // While somebody reads that would be in vain, and the end of that reader comes by here too.
+// It would also be in vain behind an error.
 func (s *Store) endWrite() {
-	for {
+	for try := 1; ; try++ {
 		quiet := s.quiet.Load()
-		s.emptyLog()
+		err := s.emptyLog()
 		s.writing.release()
-		if s.quiet.Load() == quiet || s.readers.Load() > 0 || !s.oldLog.Load() || !s.writing.try() {
+		if err != nil || try == mostTries || s.quiet.Load() == quiet || s.readers.Load() > 0 || !s.oldLog.Load() || !s.writing.try() {
 			return
 		}
 	}

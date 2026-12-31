@@ -56,7 +56,7 @@ func (s *Store) Close() error {
 		}
 	}
 	if s.w != nil {
-		if s.emptyLog(); s.oldLog.Load() {
+		if _ = s.emptyLog(); s.oldLog.Load() {
 			errs = append(errs, errors.New("the write-ahead log could not be emptied; purged text can stay in it until the next start"))
 		}
 		errs = append(errs, s.w.Close())
@@ -271,12 +271,13 @@ func (s *Store) leavesReserve(c sqlitefile.Conn) error {
 
 // emptyLog brings the write-ahead log into the file and cuts it to nothing, when it may
 // hold purged text. While somebody reads or the disk is full it cannot; then the end of
-// that reader, the next write, Close and the next start try again.
-func (s *Store) emptyLog() {
+// that reader, the next write, Close and the next start try again. An error is about
+// something else than a reader.
+func (s *Store) emptyLog() error {
 	if !s.oldLog.Load() {
-		return
+		return nil
 	}
-	_ = s.w.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(r sqlitefile.Row) error {
+	return s.w.Query("PRAGMA wal_checkpoint(TRUNCATE)", nil, func(r sqlitefile.Row) error {
 		s.oldLog.Store(r.Int64(0) != 0)
 		return nil
 	})

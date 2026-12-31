@@ -359,7 +359,7 @@ func (s *Store) prepare() error {
 		}
 	}
 	s.oldLog.Store(true) // the process may have been stopped behind a purge
-	s.emptyLog()
+	_ = s.emptyLog()     // The mark stays, and each later call tries again.
 	return nil
 }
 

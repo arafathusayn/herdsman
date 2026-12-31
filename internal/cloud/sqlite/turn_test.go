@@ -373,6 +373,54 @@ func TestReadersThatFollowEachOtherDoNotKeepTheWriter(t *testing.T) {
 	})
 }
 
+// Something else than our own readers keeps the log, and a short read ends during each try.
+// There is an end to the tries, and a later call empties the log.
+func TestShortReadsBesideAReaderElsewhereDoNotKeepTheWriter(t *testing.T) {
+	short := func(t *testing.T, s *Store) func(int) {
+		return func(try int) {
+			if try < 20 {
+				stay(t, s, readR)()
+			}
+		}
+	}
+	later := func(t *testing.T, s *Store) {
+		must(t, s.Read(t.Context(), func(View) error { return nil }))
+		noText(t, s)
+	}
+	t.Run("a reader elsewhere", func(t *testing.T) {
+		inBubble(t, func(t *testing.T, s *Store) {
+			other, err := sqlitefile.Open(s.folder.db(), sqlitefile.Reader, s.schema)
+			must(t, err)
+			defer func() { must(t, other.Close()) }()
+			real := s.w
+			tries := watchLog(t, s, nil, short(t, s))
+			must(t, other.Tx(func(c sqlitefile.Conn) error {
+				must(t, c.Query("SELECT count(*) FROM audit", nil, func(sqlitefile.Row) error { return nil }))
+				purgeAda(t, s)
+				return nil
+			}))
+			if *tries != mostTries || !s.oldLog.Load() {
+				t.Errorf("%d tries, text waits: %v", *tries, s.oldLog.Load())
+			}
+			s.w = real
+			later(t, s)
+		})
+	})
+	t.Run("an error", func(t *testing.T) {
+		inBubble(t, func(t *testing.T, s *Store) {
+			real := s.w
+			s.w = deaf{real}
+			tries := watchLog(t, s, nil, short(t, s))
+			purgeAda(t, s)
+			if *tries != 1 || !s.oldLog.Load() {
+				t.Errorf("%d tries, text waits: %v", *tries, s.oldLog.Load())
+			}
+			s.w = real
+			later(t, s)
+		})
+	})
+}
+
 // A reader of another process keeps the log too, and this one does not see it end. The
 // writer tries once.
 func TestAReaderElsewhereDoesNotKeepTheWriter(t *testing.T) {
