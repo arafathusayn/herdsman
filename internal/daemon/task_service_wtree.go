@@ -327,6 +327,8 @@ type repository struct {
 	state       *wtree.State
 	reader      *gitrefs.Reader
 	service     *WorktreeService
+	silent      map[string]bool // The cores that did not answer.
+	waited      time.Duration   // For cores, in this request.
 	rows        []wtree.Row
 	main        string
 	common      string

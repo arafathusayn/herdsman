@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/gitrefs"
 	"github.com/arafathusayn/herdsman/internal/hc"
+	"github.com/arafathusayn/herdsman/internal/herdrapp"
 	"github.com/arafathusayn/herdsman/internal/ledger"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
@@ -47,43 +49,99 @@ func (r *repository) procs() core.ProcessTable {
 	return core.SystemProcs{}
 }
 
-// agentOf reports whether this is an agent of the task, or of the folder, on herdr-core.
-func (r *repository) agentOf(row store.Execution, task, path string) bool {
-	return row.Backend == runtime.BackendCore && row.Route == "" && row.Role == "task-agent" &&
-		(row.Agent == task && gitrefs.SamePlace(row.Repo, r.main) || path != "" && gitrefs.SamePlace(row.Cwd, path))
+// agentOf reports whether this is the task's own agent on herdr-core, and else
+// whether it is an agent that was started in the folder.
+func (r *repository) agentOf(row store.Execution, task, path string) (own, here bool) {
+	if row.Backend != runtime.BackendCore || row.Route != "" || row.Role != "task-agent" {
+		return false, false
+	}
+	own = row.Agent == task && row.Repo != "" && gitrefs.SamePlace(row.Repo, r.main)
+	return own, own || path != "" && row.Cwd != "" && gitrefs.SamePlace(row.Cwd, path)
+}
+
+// agents are those of the task and of the folder, its own first.
+func (r *repository) agents(task, path string) (all []store.Execution, own int, err error) {
+	rows, err := r.service.executions()
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", ErrAgentsUnread, err)
+	}
+	for _, row := range rows {
+		if mine, here := r.agentOf(row, task, path); mine {
+			all, own = slices.Insert(all, own, row), own+1
+		} else if here {
+			all = append(all, row)
+		}
+	}
+	return all, own, nil
 }
 
 // liveAgent says which agent of the task, or of the folder, still runs on
 // herdr-core, or "". The process decides and not the record's state. The ledger
-// does not see an agent that has left the worktree.
-func (r *repository) liveAgent(task, path string) (string, error) {
-	rows, err := r.service.executions()
+// does not see an agent that has left the worktree. The first line is the reason,
+// and what follows is the way on.
+func (r *repository) liveAgent(ctx context.Context, task, path string) (string, error) {
+	rows, own, err := r.agents(task, path)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrAgentsUnread, err)
+		return "", err
 	}
-	for _, row := range rows {
-		if !r.agentOf(row, task, path) {
-			continue
-		}
-		e := executionOf(row)
+	for i, row := range rows {
+		e, pid := executionOf(row), int(row.PID)
 		alive, err := core.Alive(r.procs(), e.Evidence)
 		if err != nil {
-			return "", fmt.Errorf("it is not known whether the agent of task %s still runs (process %d): %w", e.Agent, e.Evidence.PID, err)
+			return "", fmt.Errorf("process %d of the agent of task %s cannot be looked up, so it can still run: %w\nTry again. When this stays so, look at the process:\n  %s", pid, e.Agent, err, lookAtProcess(pid))
 		}
-		if alive {
-			return fmt.Sprintf("the agent of task %s still runs (terminal %s, process %d). %s", e.Agent, e.TerminalAddress, e.Evidence.PID, endTerminal(e)), nil
+		switch {
+		case !alive:
+		case i >= own:
+			return fmt.Sprintf("%s, and it still runs (process %d)\nIt can be at work in another worktree. Look at it before you end it:\n  %s", otherAgent(e), pid, lookAtProcess(pid)), nil
+		default:
+			if t, ok := r.terminalOf(ctx, e); ok && int(*t.PID) == pid {
+				return fmt.Sprintf("the agent of task %s still runs (terminal %s, process %d)\nEnd it in its terminal, or with this command, and try again:\n  %s", e.Agent, t.Address, pid, killTerminal(e)), nil
+			}
+			return fmt.Sprintf("the agent of task %s still runs (process %d)\nherdr-core does not confirm its terminal. Look at the process before you end it, and try again:\n  %s", e.Agent, pid, lookAtProcess(pid)), nil
 		}
 	}
 	return "", nil
 }
 
-// endTerminal is how a person ends an agent's terminal. It names the core,
-// because a person's hc can lead to another one.
-func endTerminal(e runtime.Execution) string {
-	if e.App == nil || e.App.Socket == "" || e.TerminalAddress == "" {
-		return "End it in its terminal, then try again"
+func otherAgent(e runtime.Execution) string {
+	return fmt.Sprintf("the agent of another task, %s of %s, was started in this folder (%s)", e.Agent, e.Repo, e.Cwd)
+}
+
+func lookAtProcess(pid int) string { return fmt.Sprintf("ps -o pid,lstart,command -p %d", pid) }
+
+// killTerminal names the core, because a person's hc can lead to another one. It is
+// only for a terminal that terminalOf returned.
+func killTerminal(e runtime.Execution) string {
+	return fmt.Sprintf("HC_SOCKET=%s hc kill %s", shellWord(e.App.Socket), e.TerminalAddress)
+}
+
+// coreWait is how long one request waits for all the cores that it asks.
+const coreWait = 2 * time.Second
+
+// terminalOf is the live terminal of an execution, as the core on record shows it
+// now. Another core at the socket, or a terminal of something else at the address, is
+// none. A core that did not answer is not asked again.
+func (r *repository) terminalOf(ctx context.Context, e runtime.Execution) (t hc.Terminal, ok bool) {
+	if e.App == nil || e.App.Socket == "" || e.EndpointID == "" || e.TerminalAddress == "" || r.silent[e.App.Socket] {
+		return t, false
 	}
-	return fmt.Sprintf("End it in its terminal, or with: HC_SOCKET=%s hc kill %s. Then try again", shellWord(e.App.Socket), e.TerminalAddress)
+	start := time.Now()
+	defer func() { r.waited += time.Since(start) }()
+	ctx, cancel := context.WithTimeout(ctx, coreWait-r.waited)
+	defer cancel()
+	c, err := hc.Dial(ctx, e.App.Socket, hc.Options{ExpectCore: e.EndpointID})
+	if err == nil {
+		t, err = c.Get(ctx, e.TerminalAddress)
+		c.Close()
+	}
+	if _, changed := errors.AsType[*hc.CoreChangedError](err); err != nil && !changed && !hc.IsKind(err, hc.KindNotFound) {
+		if r.silent == nil {
+			r.silent = map[string]bool{}
+		}
+		r.silent[e.App.Socket] = true
+	}
+	return t, err == nil && t.Local() && t.Live() && t.PID != nil && t.Labels[herdrapp.LabelExecution] == e.ID
 }
 
 // refuseOldAgent refuses a new worktree while an agent of an earlier one of the
@@ -96,14 +154,9 @@ func (r *repository) refuseOldAgent(ctx context.Context, task, path string) erro
 			return nil
 		}
 	}
-	reason, err := r.liveAgent(task, "")
-	if err != nil {
-		return err
-	}
-	if reason == "" {
-		reason, err = r.shellOf(ctx, task, "", func(row store.Execution, _ int) bool {
-			return row.DesiredState == "running" && row.PID > 0 && row.ProcessStart != ""
-		})
+	reason, err := r.liveAgent(ctx, task, "")
+	if err == nil && reason == "" {
+		reason, err = r.shellOf(ctx, task, "", nil)
 	}
 	if err == nil && reason != "" {
 		err = errors.New(reason)
@@ -113,27 +166,27 @@ func (r *repository) refuseOldAgent(ctx context.Context, task, path string) erro
 
 // shellOf says that something runs in the terminal of an agent that is gone, or "".
 // herdr-core opens a shell there after a kill by a signal and after its own restart.
-// Teardown and down do not know that shell. counts chooses by the record and the
-// terminal's process. A core that does not answer proves nothing, so it adds nothing.
-func (r *repository) shellOf(ctx context.Context, task, path string, counts func(row store.Execution, pid int) bool) (string, error) {
-	rows, err := r.service.executions()
+// Teardown and down do not know that shell. With running, only a terminal that holds
+// one of these lines counts. Without, it is one that keeps a new agent from starting.
+// A core that does not answer proves nothing, so it adds nothing.
+func (r *repository) shellOf(ctx context.Context, task, path string, running []string) (string, error) {
+	rows, own, err := r.agents(task, path)
 	if err != nil {
 		return "", err
 	}
-	for _, row := range rows {
+	for i, row := range rows {
 		e := executionOf(row)
-		if !r.agentOf(row, task, path) || e.App == nil || e.App.Socket == "" || e.TerminalAddress == "" {
+		if e.Observation.Process == runtime.ProcessFinished || running == nil && (e.Desired != runtime.DesiredRunning || row.PID == 0 || row.ProcessStart == "") {
 			continue
 		}
-		c, err := hc.Dial(ctx, e.App.Socket, hc.Options{ExpectCore: e.EndpointID, ConnectTimeout: 2 * time.Second})
-		if err != nil {
+		t, ok := r.terminalOf(ctx, e)
+		if !ok || int64(*t.PID) == row.PID || running != nil && !r.holds(int(*t.PID), running) {
 			continue
 		}
-		t, err := c.Get(ctx, e.TerminalAddress)
-		c.Close()
-		if err == nil && t.Live() && t.PID != nil && int(*t.PID) != e.Evidence.PID && counts(row, int(*t.PID)) {
-			return fmt.Sprintf("the agent of task %s does not run, but its terminal %s still runs process %d, such as a shell. %s", e.Agent, e.TerminalAddress, *t.PID, endTerminal(e)), nil
+		if i >= own {
+			return fmt.Sprintf("%s, and its terminal %s runs process %d here\nLook into that terminal before you end anything there", otherAgent(e), t.Address, *t.PID), nil
 		}
+		return fmt.Sprintf("the agent of task %s does not run, but its terminal %s still runs process %d, such as a shell\nLook into the terminal first. When nothing there is needed, end it with this command, and try again:\n  %s", e.Agent, t.Address, *t.PID, killTerminal(e)), nil
 	}
 	return "", nil
 }

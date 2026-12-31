@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -122,7 +123,7 @@ func (a Advice) Unasked() error {
 
 // Unread is err for a person when a command without a daemon could not read the agents on record,
 // and err itself in every other case. Unless the data is surely newer, a start can convert it. A
-// daemon that answers has read it, so its status says more.
+// daemon that is there, or can be, has read it, so its status says more.
 func (a Advice) Unread(err error) error {
 	if a.s == nil || !errors.Is(err, ErrAgentsUnread) || errors.Is(err, store.ErrSchemaNewer) {
 		return err
@@ -132,8 +133,12 @@ func (a Advice) Unread(err error) error {
 	if errors.Is(err, store.ErrSchemaOlder) {
 		what = ErrAgentsUnread.Error() + ", because the data is from an earlier herdsman"
 	}
-	if conn, down := net.DialTimeout("unix", socket, time.Second); down == nil {
+	conn, down := net.DialTimeout("unix", socket, time.Second)
+	if down == nil {
 		conn.Close()
+	}
+	// Only these say that nobody listens. A socket that is silent or not ours can have a daemon.
+	if !errors.Is(down, syscall.ENOENT) && !errors.Is(down, syscall.ECONNREFUSED) {
 		return errors.New(a.Look(what))
 	}
 	return errors.New(a.Missing(what+". The daemon is not running (socket "+socket+")", socket, false))

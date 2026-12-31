@@ -219,7 +219,7 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 	if req.Merged && safety.Proof == "" {
 		return plan, safety, nil // It is not chosen, whatever runs.
 	}
-	if plan.Blocked, err = r.liveAgent(row.Task, row.Path); err != nil || plan.Blocked != "" {
+	if plan.Blocked, err = r.liveAgent(ctx, row.Task, row.Path); err != nil || plan.Blocked != "" {
 		return plan, safety, err
 	}
 	if plan.NeedsForce {
@@ -246,7 +246,7 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 	if plan.Running, err = r.runningLines(ctx, row); err != nil || len(plan.Running) == 0 {
 		return plan, safety, err
 	}
-	plan.Blocked, err = r.shellOf(ctx, row.Task, row.Path, func(_ store.Execution, pid int) bool { return r.holds(pid, plan.Running) })
+	plan.Blocked, err = r.shellOf(ctx, row.Task, row.Path, plan.Running)
 	return plan, safety, err
 }
 
@@ -386,7 +386,7 @@ func (r *repository) mayFree(ctx context.Context, tree WorktreeCleanTree) (wtree
 	if reason := r.blockedReason(row, false); reason != "" {
 		return wtree.Row{}, errors.New(reason)
 	}
-	if reason, err := r.liveAgent(row.Task, row.Path); err != nil {
+	if reason, err := r.liveAgent(ctx, row.Task, row.Path); err != nil {
 		return wtree.Row{}, err
 	} else if reason != "" {
 		return wtree.Row{}, errors.New(reason)

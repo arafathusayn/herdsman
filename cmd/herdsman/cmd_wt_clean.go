@@ -163,17 +163,25 @@ func callCleanPlan(request map[string]any, stderr io.Writer) ([]cleanPlan, []jso
 	return typed.Plans, plain.Plans, typed.Warnings, nil
 }
 
-func printCleanPlans(w io.Writer, plans []cleanPlan) {
+// printCleanPlans prints what a list leaves out with the way on. The refusal of a single
+// task says that itself.
+func printCleanPlans(w io.Writer, plans []cleanPlan, bulk bool) {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "TASK\tBRANCH\tBRANCH ACTION\tNOTE")
 	for _, plan := range plans {
 		note := plan.Reason
 		if plan.Blocked != "" {
-			note = "skipped: " + plan.Blocked
+			reason, _, _ := strings.Cut(plan.Blocked, "\n")
+			note = "skipped: " + reason
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", plan.Task, plan.Branch, plan.BranchAction, note)
 	}
 	table.Flush()
+	for _, plan := range plans {
+		if _, next, more := strings.Cut(plan.Blocked, "\n"); more && bulk {
+			fmt.Fprintf(w, "%s: %s\n", plan.Task, next)
+		}
+	}
 }
 
 // checkPlans returns the plans to carry out or the message that stops them all.
@@ -335,7 +343,7 @@ func runClean(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if !*options.asJSON {
-		printCleanPlans(stdout, plans)
+		printCleanPlans(stdout, plans, options.bulk())
 	}
 	chosen, stop := options.checkPlans(plans, false)
 	if stop != "" {

@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
 	"github.com/arafathusayn/herdsman/internal/hc/hctest"
+	"github.com/arafathusayn/herdsman/internal/herdrapp"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 )
@@ -69,6 +71,15 @@ func (a *oldAgent) save(row store.Execution) {
 	}
 }
 
+// onCore gives the agent a terminal of its own, with this process, on a core.
+func (a *oldAgent) onCore(pid uint32) *hctest.Core {
+	a.t.Helper()
+	fake := hctest.Start(a.t)
+	a.row.EndpointID, a.row.AppBinding = fake.ID, `{"socket":"`+fake.Socket+`"}`
+	a.row.TerminalAddress = fake.AddPID(map[string]string{herdrapp.LabelExecution: a.row.ID}, pid)
+	return fake
+}
+
 // state is what is in the folder of the account. The -shm is not data.
 func (f *cleanFixture) state() map[string]string {
 	f.t.Helper()
@@ -96,10 +107,11 @@ func TestCleanLeavesATreeWhoseAgentLives(t *testing.T) {
 		t.Errorf("the plan made a state folder: %v", err)
 	}
 	a := newOldAgent(t, f, "one", tree)
+	fake := a.onCore(uint32(a.row.PID))
 	a.save(a.row)
 	had := f.state()
 	plan := f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0]
-	for _, want := range []string{"agent of task one", "terminal t1", "process " + strconv.FormatInt(a.row.PID, 10), "HC_SOCKET='/tmp/the core.sock' hc kill t1"} {
+	for _, want := range []string{"agent of task one", "terminal t1", "process " + strconv.FormatInt(a.row.PID, 10), "\n  HC_SOCKET=" + fake.Socket + " hc kill t1"} {
 		if !strings.Contains(plan.Blocked, want) {
 			t.Errorf("%q does not say %q", plan.Blocked, want)
 		}
@@ -156,6 +168,8 @@ func TestWhichAgentKeepsAWorktree(t *testing.T) {
 		"another task":          {func(a *oldAgent, _ string) { a.row.Agent, a.row.Cwd = "other", "/" }, false},
 		"agent of a route":      {func(a *oldAgent, _ string) { a.row.Route, a.row.Role = "harbor", "orchestrator" }, false},
 		"number used again":     {func(a *oldAgent, _ string) { a.row.ProcessStart = core.StartString(time.Unix(1000, 0)) }, false},
+		"no folder":             {func(a *oldAgent, _ string) { a.row.Agent, a.row.Cwd = "other", "" }, false},
+		"no repository":         {func(a *oldAgent, _ string) { a.row.Repo, a.row.Cwd = "", "/" }, false},
 		"never registered":      {func(a *oldAgent, _ string) { a.row.PID, a.row.ProcessStart = 0, "" }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -164,6 +178,8 @@ func TestWhichAgentKeepsAWorktree(t *testing.T) {
 			a := newOldAgent(t, f, "one", tree)
 			c.edit(a, tree)
 			a.save(a.row)
+			// An empty path would be this folder.
+			t.Chdir(tree)
 			if got := f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0].Blocked; (got != "") != c.blocked {
 				t.Errorf("blocked by %q", got)
 			}
@@ -212,7 +228,7 @@ func TestCleanStopsWhenTheAgentsCannotBeRead(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, nil, "cannot be read"},
-		"no process table": {func(_ *testing.T, a *oldAgent) { a.svc.Procs = unreadableProcs{} }, nil, "no table"},
+		"no process table": {func(_ *testing.T, a *oldAgent) { a.svc.Procs = unreadableProcs{} }, nil, "no table\nTry again. When this stays so, look at the process:\n  ps -o"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newCleanFixture(t, "[]")
@@ -253,7 +269,7 @@ func TestUnreadAgentsHaveAWayOn(t *testing.T) {
 	read := func(want error) error {
 		t.Helper()
 		had := c.files()
-		_, err := r.liveAgent("one", "")
+		_, err := r.liveAgent(t.Context(), "one", "")
 		if !errors.Is(err, ErrAgentsUnread) || want != nil && !errors.Is(err, want) {
 			t.Fatalf("err = %v", err)
 		}
@@ -282,6 +298,16 @@ func TestUnreadAgentsHaveAWayOn(t *testing.T) {
 	}
 	defer socket.Close()
 	says(t, c.advice().Unread(older).Error(), "from an earlier herdsman", "herdsman daemon status", "not", "is not running", "daemon install")
+	// One that may not be asked is no proof that there is none.
+	if err := os.Chmod(SocketPath(c.ph), 0); err != nil {
+		t.Fatal(err)
+	}
+	says(t, c.advice().Unread(older).Error(), "herdsman daemon status", "not", "is not running", "daemon install")
+	// The second read of one plan has the same way on.
+	r.service.Executions = func() ([]store.Execution, error) { return nil, other }
+	if _, err := r.shellOf(t.Context(), "one", "", nil); !errors.Is(err, ErrAgentsUnread) || !errors.Is(err, other) {
+		t.Errorf("the second read: %v", err)
+	}
 }
 
 // An agent that outlived its worktree would become the agent of the new one, with
@@ -329,7 +355,6 @@ func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
 	tree, _ := f.addTask("one", true, time.Unix(1000, 0))
 	f.addTask("two", true, time.Unix(1000, 0))
 	ledgerService = NewLedgerService() // It looks at the machine. The fixture puts it back.
-	fake := hctest.Start(t)
 	a := newOldAgent(t, f, "one", tree)
 	a.end()
 	// The shell has left the worktree. What it started is there. The shell
@@ -346,8 +371,7 @@ func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
 	}
 	end := func() { _ = syscall.Kill(-start.Process.Pid, syscall.SIGKILL) }
 	t.Cleanup(end)
-	a.row.EndpointID, a.row.AppBinding = fake.ID, `{"socket":"`+fake.Socket+`"}`
-	a.row.TerminalAddress = fake.AddPID(nil, uint32(shell))
+	fake := a.onCore(uint32(shell))
 	a.save(a.row)
 	plan := func() WorktreeCleanPlan {
 		t.Helper()
@@ -365,6 +389,12 @@ func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
 	if other := f.plan(WorktreeCleanPlanRequest{Selector: "two"}).Plans[0]; other.Blocked != "" {
 		t.Errorf("another task: %q", other.Blocked)
 	}
+	// The same shell, in the terminal of another task that was started here.
+	there := a.row
+	there.Agent = "other"
+	f.svc.Executions = func() ([]store.Execution, error) { return []store.Execution{there}, nil }
+	says(t, plan().Blocked, "the agent of another task, other of ", "its terminal "+a.row.TerminalAddress+" runs process "+strconv.Itoa(shell), "Look into that terminal", "not", "hc kill")
+	f.svc.Executions = nil
 	// What runs in the worktree is not of this terminal, so the usual advice stays.
 	fake.Mutate(a.row.TerminalAddress, func(t map[string]any) { t["pid"] = uint32(1) })
 	if got := plan(); got.Blocked != "" || len(got.Running) == 0 {
@@ -423,5 +453,138 @@ func TestNewNamesTheTerminalOfAShell(t *testing.T) {
 	w.Core.Mutate(address, func(t map[string]any) { t["state"] = "finished" })
 	if _, err := s.New(context.Background(), req); err != nil && strings.Contains(err.Error(), "still runs process") {
 		t.Errorf("after the end of the terminal: %v", err)
+	}
+}
+
+// The process proves that the agent lives. What the recorded address leads to now
+// can be somebody else's, so only its own terminal is named for an end.
+func TestOnlyTheAgentsOwnTerminalIsNamedForAnEnd(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(a *oldAgent, fake *hctest.Core)
+		says   string
+	}{
+		"another core": {func(_ *oldAgent, fake *hctest.Core) { fake.Wipe("another core") }, "does not confirm its terminal"},
+		"another process": {func(a *oldAgent, fake *hctest.Core) {
+			fake.Mutate("t1", func(t map[string]any) { t["pid"] = uint32(1) })
+		}, "does not confirm its terminal"},
+		"another execution": {func(a *oldAgent, fake *hctest.Core) {
+			fake.Mutate("t1", func(t map[string]any) { t["labels"] = map[string]string{} })
+		}, "does not confirm its terminal"},
+		"no core":               {func(a *oldAgent, _ *hctest.Core) { a.row.AppBinding = `{"socket":"/nowhere.sock"}` }, "does not confirm its terminal"},
+		"no core on record":     {func(a *oldAgent, _ *hctest.Core) { a.row.EndpointID = "" }, "does not confirm its terminal"},
+		"another task's folder": {func(a *oldAgent, _ *hctest.Core) { a.row.Agent = "other" }, "the agent of another task, other of "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCleanFixture(t, "[]")
+			tree, _ := f.addTask("one", true, time.Unix(1000, 0))
+			a := newOldAgent(t, f, "one", tree)
+			fake := a.onCore(uint32(a.row.PID))
+			c.change(a, fake)
+			a.save(a.row)
+			says(t, f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0].Blocked, c.says, "still runs (process "+strconv.FormatInt(a.row.PID, 10), "before you end it", "ps -o", "not", "hc kill")
+			if name == "another task's folder" {
+				says(t, f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0].Blocked, "("+tree+")")
+			}
+		})
+	}
+}
+
+// The task's own agent goes before one that was only started in the folder.
+func TestTheOwnAgentIsNamedFirst(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree, _ := f.addTask("one", true, time.Unix(1000, 0))
+	other := newOldAgent(t, f, "other", tree)
+	other.row.ID = "00000000-0000-4000-8000-000000000000" // The records come in the order of their ids.
+	other.save(other.row)
+	own := newOldAgent(t, f, "one", tree)
+	own.save(own.row)
+	says(t, f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0].Blocked, "the agent of task one still runs")
+}
+
+// An empty path is this folder to the comparison, so it must not reach it.
+func TestAnEmptyPathInARecordMatchesNothing(t *testing.T) {
+	r := &repository{main: "."}
+	row := store.Execution{Agent: "one", Role: "task-agent", Backend: runtime.BackendCore}
+	if own, here := r.agentOf(row, "one", "."); own || here {
+		t.Errorf("own %v, here %v", own, here)
+	}
+}
+
+// muteCore takes connections and says nothing. With hangUp it ends them at once.
+func muteCore(t *testing.T, hangUp bool) (socket string, asked *atomic.Int32) {
+	t.Helper()
+	folder, err := os.MkdirTemp("", "hc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+	listener, err := net.Listen("unix", filepath.Join(folder, "c.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	asked = &atomic.Int32{}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			asked.Add(1)
+			if hangUp {
+				_ = conn.Close()
+			} else {
+				defer conn.Close()
+			}
+		}
+	}()
+	return listener.Addr().String(), asked
+}
+
+// A core that accepts and does not answer costs one wait for a whole plan.
+func TestASilentCoreIsWaitedForOnce(t *testing.T) {
+	plans := func(sockets map[string]string) (*cleanFixture, time.Duration) {
+		f := newCleanFixture(t, "[]")
+		for task, socket := range sockets {
+			tree, _ := f.addTask(task, true, time.Unix(1000, 0))
+			a := newOldAgent(t, f, task, tree)
+			a.row.AppBinding = `{"socket":"` + socket + `"}`
+			a.save(a.row)
+		}
+		start := time.Now()
+		for _, plan := range f.plan(WorktreeCleanPlanRequest{All: true}).Plans {
+			says(t, plan.Blocked, "still runs", "not", "hc kill")
+		}
+		return f, time.Since(start)
+	}
+	// One that fails at once uses up no time, and is still not asked again.
+	broken, asked := muteCore(t, true)
+	if plans(map[string]string{"one": broken, "two": broken, "three": broken}); asked.Load() != 1 {
+		t.Errorf("a core that hangs up was asked %d times", asked.Load())
+	}
+	// Two silent ones share the one wait.
+	address, asked := muteCore(t, false)
+	other, _ := muteCore(t, false)
+	f, took := plans(map[string]string{"one": address, "two": other})
+	if took < coreWait || took >= 2*coreWait {
+		t.Errorf("the plan took %s", took)
+	}
+	asked.Store(0)
+	// A record that cannot count is no reason to ask.
+	r := &repository{service: f.svc, main: f.main}
+	if reason, err := r.shellOf(t.Context(), "one", "", nil); reason != "" || err != nil || asked.Load() != 1 {
+		t.Errorf("a record that runs: %q %v, asked %d times", reason, err, asked.Load())
+	}
+	a := newOldAgent(t, f, "four", "/")
+	a.row.AppBinding, a.row.DesiredState = `{"socket":"`+address+`"}`, "stopped"
+	a.save(a.row)
+	r = &repository{service: f.svc, main: f.main}
+	if reason, err := r.shellOf(t.Context(), "four", "", nil); reason != "" || err != nil || asked.Load() != 1 {
+		t.Errorf("a stopped record: %q %v, asked %d times", reason, err, asked.Load())
+	}
+	a.row.Process = "finished"
+	a.save(a.row)
+	if reason, err := r.shellOf(t.Context(), "four", "", []string{"process 1"}); reason != "" || err != nil || asked.Load() != 1 {
+		t.Errorf("a finished record: %q %v, asked %d times", reason, err, asked.Load())
 	}
 }
