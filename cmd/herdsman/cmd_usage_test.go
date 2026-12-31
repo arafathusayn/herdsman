@@ -26,7 +26,7 @@ func (d *usageDaemon) Status(_ context.Context, r *daemonv1.UsageServiceStatusRe
 	if d.err != nil {
 		return nil, d.err
 	}
-	got := &daemonv1.UsageServiceStatusResponse{Enabled: d.status.GetEnabled(), Problem: d.status.GetProblem(), NotCounted: d.status.GetNotCounted(), NoNumbersYet: d.status.GetNoNumbersYet()}
+	got := &daemonv1.UsageServiceStatusResponse{Enabled: d.status.GetEnabled(), Problem: d.status.GetProblem(), NotCounted: d.status.GetNotCounted(), NoNumbersYet: d.status.GetNoNumbersYet(), CountsMissingSince: d.status.GetCountsMissingSince()}
 	for _, o := range d.status.GetOrgs() {
 		if r.GetOrg() == "" || r.GetOrg() == o.GetOrg() {
 			got.Orgs = append(got.Orgs, o)
@@ -239,6 +239,19 @@ func TestUsageRefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 	if len(d.set) != 0 {
 		t.Error(d.set)
+	}
+}
+
+func TestUsageStatusSaysSinceWhenCountsAreMissing(t *testing.T) {
+	d := &usageDaemon{status: &daemonv1.UsageServiceStatusResponse{Enabled: true, Orgs: []*daemonv1.UsageOrgStatus{acmeUsage(&daemonv1.UsageAddressStatus{Address: "https://a.example"})}}}
+	for since, want := range map[int64][2]string{0: {}, 1_800_000_000: {"\nCounts may be missing since 2027-01-15T08:00:00Z, ", `"counts_missing_since":"2027-01-15T08:00:00Z"`}} {
+		d.status.CountsMissingSince = since
+		for i, args := range [][]string{{"status"}, {"status", "--json"}} {
+			code, out, _ := usageCall(t, d, "", args...)
+			if says := strings.Contains(strings.ToLower(out), "missing"); code != 0 || says != (since != 0) || !strings.Contains(out, want[i]) {
+				t.Errorf("%d, %v: %d, %s", since, args, code, out)
+			}
+		}
 	}
 }
 

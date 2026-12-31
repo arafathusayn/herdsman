@@ -237,6 +237,9 @@ var (
 	// ErrOff is a session that is not tracked: nobody is signed in, or the
 	// service is not one that is reported.
 	ErrOff = errors.New("usage: nothing is reported for this session")
+	// ErrWaiting is a session of an earlier daemon of which nobody knows yet whether it goes
+	// on. Its tool has to send the message again.
+	ErrWaiting = errors.New("usage: it is not known yet whether this session goes on")
 )
 
 // BadMessageError is a message that cannot be read. Nothing of it counts.

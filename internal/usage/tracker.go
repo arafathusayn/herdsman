@@ -22,9 +22,8 @@ const (
 	// them after maxFlush. A piece is a session with something open, or one stored report.
 	maxWork  = 100
 	maxFlush = 2 * time.Second
-	// MaxWaiting is how many reports of an organisation a Memory keeps at most: as many as
-	// the outbox keeps for one address.
-	MaxWaiting = 10_000
+	// MaxWaiting is how many reports of an organisation wait at most.
+	MaxWaiting = 1000
 )
 
 // budget is what one Flush may still do.
@@ -67,6 +66,9 @@ type Tracker struct {
 	closed bool
 	// paused is a tracker that takes nothing in.
 	paused bool
+	// unchecked is one that waits for its sign-in. What an earlier daemon left follows the
+	// settings, and nothing of it goes out before Open, also after a pause.
+	unchecked bool
 	// owed is what the memory does not follow yet. Until it does, nothing is published.
 	owed Restriction
 	// buried says that the memory still has sessions that nobody may resume.
@@ -106,7 +108,7 @@ func New(outbox Outbox, memory Memory, tools map[string]Tool, rules Rules, now f
 func (t *Tracker) Reports(service string) bool {
 	t.work.RLock()
 	defer t.work.RUnlock()
-	return !t.paused && t.rules.reports(service)
+	return !t.paused && !t.unchecked && t.rules.reports(service)
 }
 
 // Use changes the rules. A message that is under way goes to the outbox under
@@ -138,6 +140,9 @@ func (t *Tracker) Pause() (running int) {
 	if t.paused || t.closed {
 		return 0
 	}
+	if ids, _ := t.memory.Sessions(); len(ids) > 0 { // Nobody resumed them, so nobody marks their days.
+		_ = t.memory.Save([]Record{{Lost: true}}, nil)
+	}
 	t.paused, t.buried = true, true
 	t.mu.Lock()
 	sessions := slices.Collect(maps.Values(t.sessions))
@@ -156,11 +161,18 @@ func (t *Tracker) Pause() (running int) {
 	return running
 }
 
-// Open ends a pause.
+// Open ends a pause, and the wait of Hold. The caller has checked the sign-in.
 func (t *Tracker) Open() {
 	t.work.Lock()
 	defer t.work.Unlock()
-	t.paused = false
+	t.paused, t.unchecked = false, false
+}
+
+// Hold makes a new tracker wait until Open. A pause meanwhile ends its sessions as any other.
+func (t *Tracker) Hold() {
+	t.work.Lock()
+	defer t.work.Unlock()
+	t.unchecked = true
 }
 
 // Purge forgets all of before: the sessions, what waits, and what is stored. After an error
@@ -286,7 +298,7 @@ func (t *Tracker) Reserve(service string) (secret string, err error) {
 	t.work.RLock()
 	defer t.work.RUnlock()
 	tool, ok := t.tools[service]
-	if t.closed || t.paused || !ok || !t.rules.reports(service) {
+	if t.closed || t.paused || t.unchecked || !ok || !t.rules.reports(service) {
 		return "", ErrOff
 	}
 	if secret, err = newSecret(); err != nil {
@@ -347,7 +359,7 @@ func (t *Tracker) look(s *session) {
 func (t *Tracker) Resume(id SessionKey) error {
 	t.work.RLock()
 	defer t.work.RUnlock()
-	if t.closed || t.paused {
+	if t.closed || t.paused || t.unchecked {
 		return ErrOff
 	}
 	s := newSession(State{Key: id}, nil)
@@ -406,10 +418,14 @@ func (t *Tracker) restore(s *session) error {
 	if boot == "" || state.Boot == "" {
 		dated = by.Series == state.Series
 	}
-	if !known || !dated || !t.rules.reports(state.Service) || by.Person != state.Person {
+	if !known || !dated || !t.rules.reports(state.Service) || !by.Person.Same(state.Person) {
 		return cmp.Or(t.memory.End(s.Key), ErrOff)
 	}
+	if err := t.memory.End(s.Key); err != nil {
+		return err
+	}
 	s.State, s.tool = state, tool
+	s.Person = by.Person
 	s.fill()
 	if t.owed.Owed() {
 		s.follow(t.owed.Rules())
@@ -438,7 +454,7 @@ func (t *Tracker) drain(after int64) (last int64, more bool, err error) {
 	// No message may store or deliver a newer report meanwhile.
 	t.work.Lock()
 	defer t.work.Unlock()
-	if t.closed {
+	if t.closed || t.unchecked {
 		return 0, false, nil
 	}
 	if err := t.settle(); err != nil {
@@ -652,12 +668,80 @@ func (t *Tracker) rest(s *session) {
 	t.ending[s.Key] = s
 }
 
+// Leave closes the tracker, and gives what the next daemon needs. An error says that something
+// could not be finished, so that the next one could count wrongly or send what it may not.
+func (t *Tracker) Leave() (p Part, err error) {
+	t.work.Lock()
+	defer t.work.Unlock()
+	if t.closed {
+		return p, ErrOff
+	}
+	defer t.close()
+	if err := t.settle(); err != nil {
+		return p, err
+	}
+	for _, s := range t.all() {
+		state, goes, err := t.last(s)
+		if err != nil {
+			return p, err
+		}
+		if goes {
+			p.States = append(p.States, state)
+		}
+	}
+	ids, err := t.memory.Sessions()
+	if err != nil {
+		return p, err
+	}
+	for _, id := range ids {
+		if t.here(id) {
+			continue
+		}
+		state, found, err := t.memory.Load(id)
+		if err != nil {
+			return p, err
+		}
+		if found {
+			p.States = append(p.States, state)
+		}
+	}
+	if p.Lost, err = t.memory.Lost(); err != nil {
+		return p, err
+	}
+	p.Waiting, _, err = t.memory.Pending(0, MaxWaiting)
+	return p, err
+}
+
+// last tries once more to write and to hand over what a session has, and says whether it
+// goes on after the daemon. One that is not confirmed does not. The caller holds t.work for
+// writing.
+func (t *Tracker) last(s *session) (state State, goes bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.begun || s.gone {
+		return state, false, nil
+	}
+	t.look(s)
+	if s.open() {
+		// What cannot be handed over waits in the memory.
+		if err := t.send(s, nil, nil); err != nil && s.unsaved {
+			return state, false, err
+		}
+	}
+	s.Written = t.now().UTC()
+	return s.State, !s.over, nil
+}
+
 // Close forgets every session here, as when the person signs out. After it returns,
 // nothing more goes to the outbox. The memory keeps what it has: Resume and Drain take
 // nothing of it up for another sign-in.
 func (t *Tracker) Close() {
 	t.work.Lock()
 	defer t.work.Unlock()
+	t.close()
+}
+
+func (t *Tracker) close() {
 	t.closed = true
 	t.mu.Lock()
 	defer t.mu.Unlock()

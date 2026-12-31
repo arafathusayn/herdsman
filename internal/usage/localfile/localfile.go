@@ -1,15 +1,24 @@
-// Package localfile keeps the usage sessions that run, and their reports until the outbox
-// has them, in a file of its own. It is apart from the account database because an older
-// herdsman does not start with a newer schema there, and does not look at this file.
+// Package localfile keeps the usage sessions that run, and the reports that the outbox does
+// not have, from a clean stop of the daemon to its next start. The file is apart from the
+// account database because an older herdsman does not start with a newer schema there, and
+// does not look at this file.
 package localfile
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
-	"sync"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
@@ -19,305 +28,383 @@ import (
 //go:embed schema/usage/*.sql
 var schemaFS embed.FS
 
-// File is the open file.
-type File struct {
-	mu sync.Mutex // a connection is for one goroutine at a time
-	db sqlitefile.Conn
-	// rows is the most reports of one organisation that wait.
-	rows int64
+// Snapshot is what one daemon leaves to the next one.
+type Snapshot struct {
+	Run   string // names the daemon that wrote it
+	Orgs  map[string]Org
+	Links []Link
 }
 
-// Open opens the file at path, and creates a missing one. Its folder has mode 700.
-// program is the version of herdsman that writes. One that a newer herdsman wrote, or
-// that is no such file, is refused and not changed. Whoever gets an error can go on with
-// usage.InRAM: the sessions are counted then, and end with the daemon.
-func Open(path, program string) (*File, error) {
-	db, err := sqlitefile.Open(path, sqlitefile.Writer, sqlitefile.Schema{Kind: "usage", Files: schemaFS, Program: program, Remedy: "start the daemon"})
-	if err != nil {
-		return nil, err
+// Org is what is left of one organisation, and the sign-in that it is of.
+type Org struct {
+	SignIn string
+	usage.Part
+}
+
+// Link says which tool the sessions of the organisations are of.
+type Link struct {
+	Tool      usage.SessionKey // the digest of the secret that the tool has
+	Execution string
+	Service   string
+	Address   string // of the receiver that the tool sends to
+	Over      bool   // it goes on nowhere, and its members do not know it yet
+	Members   map[string]usage.SessionKey
+}
+
+// ErrUnwanted comes from a Write that nobody waits for any more.
+var ErrUnwanted = errors.New("the usage sessions are not wanted any more")
+
+// temporary begins the names of the folders in which a file is made or read. A number follows.
+const temporary = ".usage-"
+
+// snapshots are the names of the files, one for each run, and of what SQLite keeps beside them.
+var snapshots = regexp.MustCompile(`^usage-[0-9a-f-]{36}\.db(-wal|-shm|-journal)?$`)
+
+// Path is the place of the snapshot of one run. No other run has it, so whoever writes late
+// takes the place of nobody.
+func Path(dir, run string) string { return filepath.Join(dir, "usage-"+run+".db") }
+
+// Any says whether the snapshot of any run is there, or can be.
+func Any(dir string) bool {
+	all, err := readDir(dir)
+	return err != nil || slices.ContainsFunc(all, func(one os.DirEntry) bool { return snapshots.MatchString(one.Name()) })
+}
+
+// tables are all of them with their columns, each in the order of the first two.
+var tables = [][]string{
+	{"meta", "k", "v"},
+	{"org", "org", "sign_in", "lost"},
+	{"session", "org", "session", "state"},
+	{"report", "seq", "org", "endpoint", "service", "issuer", "subject", "sign_in", "series", "event", "session", "conversation", "named", "replaced"},
+	{"link", "tool", "execution", "service", "address", "over"},
+	{"member", "tool", "org", "session"},
+}
+
+// digest is over every value of every row, and says that nothing is missing, changed or new.
+func digest(tx sqlitefile.Conn) (string, error) {
+	sum := sha256.New()
+	for _, table := range tables {
+		var values []string
+		for _, column := range table[1:] {
+			values = append(values, "typeof("+column+") || hex("+column+")")
+		}
+		fmt.Fprintln(sum, table[0])
+		query := "SELECT " + strings.Join(values, " || ' ' || ") + " FROM " + table[0]
+		if table[0] == "meta" {
+			query += " WHERE k != 'digest'"
+		}
+		query += " ORDER BY " + table[1] + ", " + table[2]
+		if err := tx.Query(query, nil, func(r sqlitefile.Row) error {
+			_, err := fmt.Fprintln(sum, r.Text(0))
+			return err
+		}); err != nil {
+			return "", err
+		}
 	}
-	return &File{db: db, rows: usage.MaxWaiting}, nil
+	return hex.EncodeToString(sum.Sum(nil)), nil
 }
 
-// Close closes the file. Nothing of it may be used after that.
-func (f *File) Close() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.db.Close()
+func schema(program string) sqlitefile.Schema {
+	return sqlitefile.Schema{Kind: "usage", Files: schemaFS, Program: program, Remedy: "start the daemon"}
 }
 
-// Of returns the memory of one organisation.
-func (f *File) Of(org string) usage.Memory { return memory{f, org} }
-
-type memory struct {
-	*File
-	org string
+// Write puts a snapshot in the place of the file at path. The file is whole and on the disk
+// before it gets that name. wanted is asked once, before anything at path changes. The folder has mode 700.
+// program is the version of herdsman that writes.
+func Write(path, program string, s Snapshot, wanted func() bool) (err error) {
+	dir, err := os.MkdirTemp(filepath.Dir(path), temporary)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	made := filepath.Join(dir, filepath.Base(path))
+	db, err := sqlitefile.Open(made, sqlitefile.Writer, schema(program))
+	if err != nil {
+		return err
+	}
+	err = db.Tx(func(tx sqlitefile.Conn) error { return s.write(tx) })
+	if err == nil {
+		err = alone(db)
+	}
+	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	if err := syncPath(made); err != nil {
+		return err
+	}
+	if !wanted() {
+		return ErrUnwanted
+	}
+	// One of an older file would be taken for a part of this one.
+	if err := removeFiles(beside(path)); err != nil {
+		return err
+	}
+	if err := os.Rename(made, path); err != nil {
+		return err
+	}
+	return syncPath(filepath.Dir(path))
 }
 
-func (m memory) tx(do func(sqlitefile.Conn) error) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.db.Tx(do)
-}
-
-// Save implements usage.Memory in one transaction.
-func (m memory) Save(records []usage.Record, keep func(usage.Handover) bool) error {
-	return m.tx(func(tx sqlitefile.Conn) error {
-		if keep != nil {
-			if err := m.refuse(tx, keep); err != nil {
-				return err
-			}
-		}
-		for _, r := range records {
-			if err := m.save(tx, r); err != nil {
-				return err
-			}
-		}
-		return m.bound(tx)
-	})
-}
-
-// refuse deletes the reports that keep does not want.
-func (m memory) refuse(tx sqlitefile.Conn, keep func(usage.Handover) bool) error {
-	var gone []int64
-	err := m.pending(tx, 0, -1, func(seq int64, h usage.Handover) {
-		if !keep(h) {
-			gone = append(gone, seq)
-		}
-	})
-	for _, seq := range gone {
-		if err != nil {
-			break
-		}
-		_, err = tx.Exec("DELETE FROM pending_event WHERE seq = ?", seq)
+// alone brings everything into the one file. What SQLite leaves beside it is of no use then.
+func alone(db sqlitefile.Conn) error {
+	mode := ""
+	err := db.Query("PRAGMA journal_mode = DELETE", nil, func(r sqlitefile.Row) error { mode = r.Text(0); return nil })
+	if err == nil && mode != "delete" {
+		err = fmt.Errorf("the file of the usage sessions stays in the mode %s", mode)
 	}
 	return err
 }
 
-func (m memory) save(tx sqlitefile.Conn, r usage.Record) error {
-	if r.State != nil {
-		if err := m.saveState(tx, *r.State); err != nil {
-			return err
-		}
-	}
-	if r.Lost {
-		if err := m.note(tx); err != nil {
-			return err
-		}
-	}
-	by := r.Binding
-	return each(r.Handover, func(e usage.Event, body, endpoint string) error {
-		// The end is as in usage.Event.over.
-		_, err := tx.Exec(`INSERT INTO pending_event(seq, org, endpoint, event_id, session, conversation, named, replaced, service, issuer, subject, sign_in, series, event) VALUES ((SELECT coalesce(max(seq), 0) + 1 FROM pending_event), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(org, endpoint, event_id, session, conversation) DO UPDATE SET seq = excluded.seq, service = excluded.service, issuer = excluded.issuer, subject = excluded.subject, sign_in = excluded.sign_in, series = excluded.series, event = excluded.event,
-				named = iif(event = excluded.event, named, excluded.named), replaced = iif(event = excluded.event, replaced, 1)`,
-			m.org, endpoint, e.ID, e.Origin.Session[:], e.Origin.Conversation, e.Origin.By, e.Origin.Replaced, r.Service, by.Person.Issuer, by.Person.Subject, by.Person.SignIn, by.Series, body)
-		return err
-	})
-}
+// They are variables for the tests.
+var fsync, readDir = (*os.File).Sync, os.ReadDir
 
-// bound deletes the reports that were written longest ago when more wait than rows, as
-// the outbox does, and notes that some are lost.
-func (m memory) bound(tx sqlitefile.Conn) error {
-	n := int64(0)
-	if err := tx.Query("SELECT count(*) FROM pending_event WHERE org = ?", []any{m.org}, func(r sqlitefile.Row) error { n = r.Int64(0); return nil }); err != nil || n <= m.rows {
+// syncPath is for a file or a folder. Here a folder that cannot be synced is an error: whoever
+// needs a deletion cannot count on it.
+func syncPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM pending_event WHERE seq IN (SELECT seq FROM pending_event WHERE org = ? ORDER BY seq LIMIT ?)", m.org, n-m.rows); err != nil {
+	return errors.Join(fsync(f), f.Close())
+}
+
+func (s Snapshot) write(tx sqlitefile.Conn) error {
+	add := func(table, values string, args ...any) error {
+		_, err := tx.Exec("INSERT INTO "+table+" VALUES "+values, args...)
 		return err
 	}
-	return m.note(tx)
-}
-
-// note says that counts can be missing. An older note keeps its time.
-func (m memory) note(tx sqlitefile.Conn) error {
-	_, err := tx.Exec("INSERT INTO lost(org, since) VALUES (?, unixepoch()) ON CONFLICT(org) DO NOTHING", m.org)
-	return err
-}
-
-// Lost implements usage.Memory.
-func (m memory) Lost() (since time.Time, err error) {
-	err = m.tx(func(tx sqlitefile.Conn) error {
-		return tx.Query("SELECT since FROM lost WHERE org = ?", []any{m.org}, func(r sqlitefile.Row) error {
-			since = time.Unix(r.Int64(0), 0).UTC()
-			return nil
-		})
-	})
-	return since, err
-}
-
-// each calls do for every event and address of a handover.
-func each(h usage.Handover, do func(e usage.Event, body, endpoint string) error) error {
-	for _, e := range h.Events {
-		to := e.To
-		e.To = nil // Each row has one of them.
-		body, err := json.Marshal(e)
-		if err != nil {
+	for name, org := range s.Orgs {
+		var lost any
+		if !org.Lost.IsZero() {
+			lost = org.Lost.Unix()
+		}
+		if err := add("org", "(?, ?, ?)", name, org.SignIn, lost); err != nil {
 			return err
 		}
-		for _, endpoint := range to {
-			if err := do(e, string(body), endpoint); err != nil {
+		for _, state := range org.States {
+			body, err := json.Marshal(state)
+			if err != nil {
+				return err
+			}
+			if err := add("session", "(?, ?, ?)", name, state.Key[:], string(body)); err != nil {
+				return err
+			}
+		}
+		for _, h := range org.Waiting {
+			for _, e := range h.Events {
+				to := e.To
+				e.To = nil // Each row has one of them.
+				body, err := json.Marshal(e)
+				if err != nil {
+					return err
+				}
+				by, from := h.Binding, e.Origin
+				for _, endpoint := range to {
+					if err := add("report", "(NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", name, endpoint, h.Service, by.Person.Issuer, by.Person.Subject, by.Person.SignIn, by.Series, string(body), from.Session[:], from.Conversation, from.By, from.Replaced); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	for _, l := range s.Links {
+		if err := add("link", "(?, ?, ?, ?, ?)", l.Tool[:], l.Execution, l.Service, l.Address, l.Over); err != nil {
+			return err
+		}
+		for org, own := range l.Members {
+			if err := add("member", "(?, ?, ?)", l.Tool[:], org, own[:]); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
-}
-
-// thing is what a row of live_seen is about, and seen the rest of the row.
-type (
-	thing struct{ kind, name string }
-	seen  struct{ started, ended, total int64 }
-)
-
-func (m memory) saveState(tx sqlitefile.Conn, s usage.State) error {
-	want := make(map[thing]seen, len(s.Counters)+len(s.Intervals))
-	for name, c := range s.Counters {
-		want[thing{"counter", name}] = seen{c.Start.UnixNano(), c.End.UnixNano(), c.Count}
+	if err := add("meta", "('run', ?)", s.Run); err != nil {
+		return err
 	}
-	for name, end := range s.Intervals {
-		want[thing{"interval", name}] = seen{ended: end.UnixNano()}
-	}
-	s.Counters, s.Intervals = nil, nil
-	body, err := json.Marshal(s)
+	all, err := digest(tx)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT INTO live_member(org, session, state) VALUES (?, ?, ?) ON CONFLICT(org, session) DO UPDATE SET state = excluded.state", m.org, s.Key[:], string(body)); err != nil {
-		return err
+	return add("meta", "('digest', ?)", all)
+}
+
+// Aside moves the file at path into a folder of its own, and returns where it is now. A file that
+// ends or stops its reader is then not there for the next one. It stays where it is when it cannot
+// be moved. Remove deletes it in both places.
+func Aside(path string) string {
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
+		return path
 	}
-	id, _, _, err := m.member(tx, s.Key)
+	dir, err := os.MkdirTemp(filepath.Dir(path), temporary)
 	if err != nil {
-		return err
+		return path
 	}
-	// The file is compared, and not what was written last: a write that failed can be
-	// in it all the same.
-	have, err := seenOf(tx, id)
+	aside := filepath.Join(dir, filepath.Base(path))
+	if os.Rename(path, aside) != nil {
+		_ = os.Remove(dir)
+		return path
+	}
+	return aside
+}
+
+// Read returns the snapshot in the file at path, and leaves the file as it is. An error says
+// that all of it is of no use, also when only one value is. It is os.ErrNotExist when there is
+// no file.
+func Read(path, program string) (s Snapshot, err error) {
+	db, err := sqlitefile.Open(path, sqlitefile.Reader, schema(program))
 	if err != nil {
+		return Snapshot{}, err
+	}
+	if err := errors.Join(s.read(db), db.Close()); err != nil {
+		return Snapshot{}, fmt.Errorf("the usage sessions cannot be read: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Snapshot) read(tx sqlitefile.Conn) error {
+	about := map[string]string{}
+	if err := tx.Query("SELECT k, v FROM meta", nil, func(r sqlitefile.Row) error { about[r.Text(0)] = r.Text(1); return nil }); err != nil {
 		return err
 	}
-	for t := range have {
-		if _, there := want[t]; there {
-			continue
-		}
-		if _, err := tx.Exec("DELETE FROM live_seen WHERE member = ? AND kind = ? AND name = ?", id, t.kind, t.name); err != nil {
-			return err
-		}
-	}
-	maps.DeleteFunc(want, func(t thing, w seen) bool { h, there := have[t]; return there && h == w })
-	for t, w := range want {
-		if _, err := tx.Exec(`INSERT INTO live_seen(member, kind, name, started, ended, total) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(member, kind, name) DO UPDATE SET started = excluded.started, ended = excluded.ended, total = excluded.total`, id, t.kind, t.name, w.started, w.ended, w.total); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m memory) member(tx sqlitefile.Conn, session usage.SessionKey) (id int64, state string, found bool, err error) {
-	err = tx.Query("SELECT id, state FROM live_member WHERE org = ? AND session = ?", []any{m.org, session[:]}, func(r sqlitefile.Row) error {
-		id, state, found = r.Int64(0), r.Text(1), true
-		return nil
-	})
-	return id, state, found, err
-}
-
-func seenOf(tx sqlitefile.Conn, member int64) (map[thing]seen, error) {
-	out := map[thing]seen{}
-	err := tx.Query("SELECT kind, name, started, ended, total FROM live_seen WHERE member = ?", []any{member}, func(r sqlitefile.Row) error {
-		out[thing{r.Text(0), r.Text(1)}] = seen{r.Int64(2), r.Int64(3), r.Int64(4)}
-		return nil
-	})
-	return out, err
-}
-
-// Sessions implements usage.Memory.
-func (m memory) Sessions() (all []usage.SessionKey, err error) {
-	err = m.tx(func(tx sqlitefile.Conn) error {
-		return tx.Query("SELECT session FROM live_member WHERE org = ? ORDER BY session", []any{m.org}, func(r sqlitefile.Row) error {
-			var id usage.SessionKey
-			if n := copy(id[:], r.Bytes(0)); n != len(id) {
-				return fmt.Errorf("the name of a usage session has %d bytes", n)
-			}
-			all = append(all, id)
-			return nil
-		})
-	})
-	return all, err
-}
-
-// Load implements usage.Memory.
-func (m memory) Load(session usage.SessionKey) (s usage.State, found bool, err error) {
-	err = m.tx(func(tx sqlitefile.Conn) error {
-		id, body, there, err := m.member(tx, session)
-		if err != nil || !there {
-			return err
-		}
-		if err := json.Unmarshal([]byte(body), &s); err != nil {
-			return fmt.Errorf("the state of a usage session cannot be read: %w", err)
-		}
-		all, err := seenOf(tx, id)
-		if err != nil {
-			return err
-		}
-		at := func(nanos int64) time.Time { return time.Unix(0, nanos).UTC() }
-		s.Counters, s.Intervals = map[string]usage.Counter{}, map[string]time.Time{}
-		for t, v := range all {
-			if t.kind == "counter" {
-				s.Counters[t.name] = usage.Counter{Start: at(v.started), End: at(v.ended), Count: v.total}
-			} else {
-				s.Intervals[t.name] = at(v.ended)
-			}
-		}
-		found = true
-		return nil
-	})
-	return s, found && err == nil, err
-}
-
-// End implements usage.Memory.
-func (m memory) End(session usage.SessionKey) error {
-	return m.tx(func(tx sqlitefile.Conn) error {
-		_, err := tx.Exec("DELETE FROM live_member WHERE org = ? AND session = ?", m.org, session[:])
+	if all, err := digest(tx); err != nil {
 		return err
-	})
-}
-
-// Clear implements usage.Memory. A row that has another event or another binding by now
-// is a newer one.
-func (m memory) Clear(h usage.Handover) error {
-	return m.tx(func(tx sqlitefile.Conn) error {
-		return each(h, func(e usage.Event, body, endpoint string) error {
-			by := h.Binding
-			_, err := tx.Exec(`DELETE FROM pending_event WHERE org = ? AND endpoint = ? AND event_id = ? AND session = ? AND conversation = ? AND service = ? AND issuer = ? AND subject = ? AND sign_in = ? AND series = ? AND event = ?`,
-				m.org, endpoint, e.ID, e.Origin.Session[:], e.Origin.Conversation, h.Service, by.Person.Issuer, by.Person.Subject, by.Person.SignIn, by.Series, body)
+	} else if about["digest"] != all {
+		return errors.New("they are not as they were written")
+	}
+	s.Run = about["run"]
+	s.Orgs = map[string]Org{}
+	if err := tx.Query("SELECT org, sign_in, lost FROM org", nil, func(r sqlitefile.Row) error {
+		one := Org{SignIn: r.Text(1)}
+		if !r.Null(2) {
+			one.Lost = time.Unix(r.Int64(2), 0).UTC()
+		}
+		s.Orgs[r.Text(0)] = one
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := tx.Query("SELECT org, state, session FROM session ORDER BY org, session", nil, func(r sqlitefile.Row) error {
+		var state usage.State
+		if err := decode(r.Bytes(1), &state); err != nil {
 			return err
-		})
-	})
-}
-
-// Pending implements usage.Memory, with one handover for each row.
-func (m memory) Pending(after int64, limit int) (out []usage.Handover, last int64, err error) {
-	err = m.tx(func(tx sqlitefile.Conn) error {
-		return m.pending(tx, after, limit, func(seq int64, h usage.Handover) { out, last = append(out, h), seq })
-	})
-	return out, last, err
-}
-
-// pending gives the rows after a seq in their order. A limit below 0 is none.
-func (m memory) pending(tx sqlitefile.Conn, after int64, limit int, do func(int64, usage.Handover)) error {
-	return tx.Query("SELECT seq, endpoint, service, issuer, subject, sign_in, series, event, session, conversation, named, replaced FROM pending_event WHERE org = ? AND seq > ? ORDER BY seq LIMIT ?", []any{m.org, after, limit}, func(r sqlitefile.Row) error {
+		}
+		own, err := sessionKey(r.Bytes(2))
+		one, there := s.Orgs[r.Text(0)]
+		if err != nil || !there || own != state.Key || slices.Contains(slices.Collect(maps.Values(state.Days)), nil) {
+			return errValue
+		}
+		one.States = append(one.States, state)
+		s.Orgs[r.Text(0)] = one
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := tx.Query("SELECT org, endpoint, service, issuer, subject, sign_in, series, event, session, conversation, named, replaced FROM report ORDER BY seq", nil, func(r sqlitefile.Row) error {
 		var e usage.Event
-		read := json.NewDecoder(bytes.NewReader(r.Bytes(7)))
-		read.UseNumber() // The body has to be the same again, or it would be another report.
-		if err := read.Decode(&e); err != nil {
-			return fmt.Errorf("a usage report that waits cannot be read: %w", err)
+		if err := decode(r.Bytes(7), &e); err != nil {
+			return err
+		}
+		from, err := sessionKey(r.Bytes(8))
+		one, there := s.Orgs[r.Text(0)]
+		if err != nil || !there {
+			return errValue
 		}
 		e.To = []string{r.Text(1)}
-		e.Origin = usage.Origin{Conversation: r.Text(9), By: r.Int64(10), Replaced: r.Int64(11) == 1}
-		copy(e.Origin.Session[:], r.Bytes(8))
-		by := usage.Binding{Person: usage.Person{Issuer: r.Text(3), Subject: r.Text(4), SignIn: r.Text(5)}, Series: r.Text(6)}
-		do(r.Int64(0), usage.Handover{Service: r.Text(2), Binding: by, Events: []usage.Event{e}})
+		e.Origin = usage.Origin{Session: from, Conversation: r.Text(9), By: r.Int64(10), Replaced: r.Int64(11) == 1}
+		one.Waiting = append(one.Waiting, usage.Handover{Service: r.Text(2), Events: []usage.Event{e},
+			Binding: usage.Binding{Person: usage.Person{Issuer: r.Text(3), Subject: r.Text(4), SignIn: r.Text(5)}, Series: r.Text(6)}})
+		s.Orgs[r.Text(0)] = one
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	links := map[usage.SessionKey]Link{}
+	if err := tx.Query("SELECT link.tool, execution, service, address, org, session, over FROM link JOIN member USING (tool)", nil, func(r sqlitefile.Row) error {
+		tool, err := sessionKey(r.Bytes(0))
+		own, failed := sessionKey(r.Bytes(5))
+		if _, there := s.Orgs[r.Text(4)]; !there || err != nil || failed != nil {
+			return errValue
+		}
+		l, there := links[tool]
+		if !there {
+			l = Link{Tool: tool, Execution: r.Text(1), Service: r.Text(2), Address: r.Text(3), Over: r.Int64(6) != 0, Members: map[string]usage.SessionKey{}}
+		}
+		l.Members[r.Text(4)] = own
+		links[tool] = l
+		return nil
+	}); err != nil {
+		return err
+	}
+	s.Links = slices.Collect(maps.Values(links))
+	return nil
+}
+
+// errValue quotes nothing of the file.
+var errValue = errors.New("a value is not what it should be")
+
+func sessionKey(raw []byte) (key usage.SessionKey, err error) {
+	if len(raw) != len(key) {
+		return key, errValue
+	}
+	return usage.SessionKey(raw), nil
+}
+
+// decode takes one value, and no field that this version does not know. A number in a report
+// stays as it is, or it would be another report.
+func decode(raw []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil {
+		return errValue // The error of the decoder quotes it.
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("there is more than one value")
+	}
+	return nil
+}
+
+// Remove deletes the snapshots of all runs but the one of now, and the folders of a Write or an
+// Aside that did not end. The run before can still be at its Write, so its file goes by its name
+// and after the folders. After an error one can still be there, also after a power cut.
+func Remove(dir, before, now string) error {
+	all, err := readDir(dir)
+	for _, one := range all {
+		switch path := filepath.Join(dir, one.Name()); {
+		case one.IsDir() && own(one.Name()):
+			err = errors.Join(err, os.RemoveAll(path))
+		case snapshots.MatchString(one.Name()) && !strings.HasPrefix(path, Path(dir, now)):
+			err = errors.Join(err, removeFiles([]string{path}))
+		}
+	}
+	return errors.Join(err, Clear(dir, before))
+}
+
+// Clear deletes the snapshot of one run, and says so only when that outlives a power cut.
+func Clear(dir, run string) error {
+	var err error
+	if path := Path(dir, run); run != "" {
+		err = removeFiles(append(beside(path), path))
+	}
+	return errors.Join(err, syncPath(dir))
+}
+
+// own says whether a folder has a name that os.MkdirTemp made for this package.
+func own(name string) bool {
+	number, ours := strings.CutPrefix(name, temporary)
+	return ours && number != "" && strings.Trim(number, "0123456789") == ""
+}
+
+// beside are the files that SQLite can keep for the one at path.
+func beside(path string) []string {
+	return []string{path + "-wal", path + "-shm", path + "-journal"}
+}
+
+// removeFiles deletes no folder that has something in it.
+func removeFiles(paths []string) (err error) {
+	for _, path := range paths {
+		if gone := os.Remove(path); !errors.Is(gone, os.ErrNotExist) {
+			err = errors.Join(err, gone)
+		}
+	}
+	return err
 }

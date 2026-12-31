@@ -87,9 +87,12 @@ type UsageServiceStatusResponse struct {
 	NotCounted []*UsageUncounted `protobuf:"bytes,8,rep,name=not_counted,json=notCounted,proto3" json:"not_counted,omitempty"`
 	// The sessions that are counted, but whose tool has sent no numbers yet. That is
 	// usual at the beginning. When it lasts, the tool cannot send them.
-	NoNumbersYet  []*UsageSilent `protobuf:"bytes,9,rep,name=no_numbers_yet,json=noNumbersYet,proto3" json:"no_numbers_yet,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	NoNumbersYet []*UsageSilent `protobuf:"bytes,9,rep,name=no_numbers_yet,json=noNumbersYet,proto3" json:"no_numbers_yet,omitempty"`
+	// Counts may be missing since then, in Unix seconds: a daemon did not end properly, and
+	// this was the last contact with it. 0 when none is known to be missing.
+	CountsMissingSince int64 `protobuf:"varint,10,opt,name=counts_missing_since,json=countsMissingSince,proto3" json:"counts_missing_since,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UsageServiceStatusResponse) Reset() {
@@ -183,6 +186,13 @@ func (x *UsageServiceStatusResponse) GetNoNumbersYet() []*UsageSilent {
 		return x.NoNumbersYet
 	}
 	return nil
+}
+
+func (x *UsageServiceStatusResponse) GetCountsMissingSince() int64 {
+	if x != nil {
+		return x.CountsMissingSince
+	}
+	return 0
 }
 
 // UsageSilent is a session whose tool has sent no numbers yet.
@@ -993,7 +1003,7 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"\n" +
 	"\x1eherdsman/daemon/v1/usage.proto\x12\x12herdsman.daemon.v1\"-\n" +
 	"\x19UsageServiceStatusRequest\x12\x10\n" +
-	"\x03org\x18\x01 \x01(\tR\x03org\"\xa1\x03\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\"\xd3\x03\n" +
 	"\x1aUsageServiceStatusResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x18\n" +
 	"\aproblem\x18\x02 \x01(\tR\aproblem\x126\n" +
@@ -1007,7 +1017,9 @@ const file_herdsman_daemon_v1_usage_proto_rawDesc = "" +
 	"inspecting\x12C\n" +
 	"\vnot_counted\x18\b \x03(\v2\".herdsman.daemon.v1.UsageUncountedR\n" +
 	"notCounted\x12E\n" +
-	"\x0eno_numbers_yet\x18\t \x03(\v2\x1f.herdsman.daemon.v1.UsageSilentR\fnoNumbersYet\"=\n" +
+	"\x0eno_numbers_yet\x18\t \x03(\v2\x1f.herdsman.daemon.v1.UsageSilentR\fnoNumbersYet\x120\n" +
+	"\x14counts_missing_since\x18\n" +
+	" \x01(\x03R\x12countsMissingSince\"=\n" +
 	"\vUsageSilent\x12\x18\n" +
 	"\aservice\x18\x01 \x01(\tR\aservice\x12\x14\n" +
 	"\x05agent\x18\x02 \x01(\tR\x05agent\"X\n" +

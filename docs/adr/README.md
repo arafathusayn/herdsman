@@ -66,3 +66,4 @@ One record per decision. `TestEveryDecisionRecordIsIndexed` keeps the set comple
 | [0066](0066-how-a-person-lets-an-ai-tool-in.md) | How a person lets an AI tool in |
 | [0067](0067-what-an-ai-tool-can-ask.md) | What an AI tool can ask, and how |
 | [0068](0068-the-cloud-can-give-the-secret-of-its-desktop-client.md) | The Cloud can give the secret of its Desktop client |
+| [0069](0069-usage-sessions-go-on-after-a-clean-stop.md) | Usage sessions go on after a clean stop |

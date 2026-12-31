@@ -41,7 +41,7 @@ func TestAReadingIsForTheSettingsOfItsMoment(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			everyMemory(t, "claude", func(t *testing.T, r *rig) {
+			everyStart(t, "claude", func(t *testing.T, r *rig) {
 				r.must(r.tracker.Line(r.session, usagetest.ClaudeLine("the-conversation", 42, r.now.Add(time.Hour))))
 				change(r.rules, r)
 				r.pass(time.Second)
@@ -72,7 +72,7 @@ func TestAPauseLosesNothing(t *testing.T) {
 		"another yes": func(r *rig) { r.another("claude") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			everyMemory(t, "claude", func(t *testing.T, r *rig) {
+			everyStart(t, "claude", func(t *testing.T, r *rig) {
 				if name == "another yes" {
 					r.agree("claude")
 				}
@@ -94,7 +94,7 @@ func TestAPauseLosesNothing(t *testing.T) {
 
 // A pause ends a session, also when its last state cannot be stored.
 func TestAPauseKeepsWhatIsNotStored(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.fail["save"] = errFull
 		if r.limit(10) == nil {
 			t.Fatal("no error")
@@ -116,7 +116,7 @@ func TestAPauseKeepsWhatIsNotStored(t *testing.T) {
 
 // So does the end of its tool.
 func TestAnEndKeepsWhatIsNotStored(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.fail["save"] = errFull
 		if r.limit(10) == nil {
 			t.Fatal("no error")
@@ -132,7 +132,7 @@ func TestAnEndKeepsWhatIsNotStored(t *testing.T) {
 
 // The first message after the end of a sign-in can come before the daemon looks at it.
 func TestAMessageAfterTheSignInKeepsWhatIsNotStored(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.fail["save"] = errFull
 		if r.limit(10) == nil {
 			t.Fatal("no error")
@@ -153,7 +153,7 @@ func TestAMessageAfterTheSignInKeepsWhatIsNotStored(t *testing.T) {
 // Only what waited when the address was gone loses it. A reading after that keeps it, also
 // when nothing could follow either of the settings, nor the ones after them.
 func TestAReportBetweenTwoChangesThatAreOwed(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.must(r.limit(10))
 		before, away, others := r.rules, r.rules, r.rules
 		away.Endpoints, others.Others = []string{later}, []string{"codex:nobody"}
@@ -185,7 +185,7 @@ func TestAReportBetweenTwoChangesThatAreOwed(t *testing.T) {
 func TestAMessageThatIsLateAfterASignOut(t *testing.T) {
 	for _, step := range []string{"binding", "save", "deliver", "clear"} {
 		t.Run(step, func(t *testing.T) {
-			everyMemory(t, "claude", func(t *testing.T, r *rig) {
+			everyStart(t, "claude", func(t *testing.T, r *rig) {
 				r.refuse("INSERT", true)
 				if r.limit(10) == nil {
 					t.Fatal("no error")
@@ -221,7 +221,7 @@ func TestAMessageThatIsLateAfterASignOut(t *testing.T) {
 
 // A flush knows its sessions before it visits them, and the purge comes between two visits.
 func TestAPurgeDuringAFlush(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.fail["save"] = errFull
 		for n := range 2 {
 			if n > 0 {

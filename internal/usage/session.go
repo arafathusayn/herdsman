@@ -101,9 +101,7 @@ func (s *session) resume(by Binding, rules Rules, now time.Time, elapsed time.Du
 		s.Since = s.latest(elapsed)
 		s.under(by.Series)
 	}
-	if len(s.Outputs) == 0 { // A conversation shows by itself what was missed.
-		s.gap(s.before, now)
-	}
+	s.gap(s.before, now)
 	s.add(nil)
 }
 

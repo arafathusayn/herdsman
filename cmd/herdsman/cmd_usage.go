@@ -68,7 +68,10 @@ it, because a new sign-in deletes the reports about your own account that wait.
 Then it names the sessions that are counted, but whose tool has sent no
 numbers yet, and at the end which sessions are not counted, and why. Those are
 all Claude Code and Codex sessions in the herdr app, and any other one that
-cannot report safely. --org shows one organisation alone. In the JSON,
+cannot report safely. The sessions go on over a restart of the daemon. When it did
+not end properly, as after a crash, what it had not handed over yet is lost and
+those sessions are not counted any more: the status then says since when counts
+may be missing. --org shows one organisation alone. In the JSON,
 "settings_changed" stands beside a sign-in that has "ended" when the saved sign-in no
 longer matches the provider, client or required claims, such as the domain, in the
 current settings. An older daemon does not say that.
@@ -307,7 +310,8 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 			Orgs       []usageOrgJSON       `json:"orgs"`
 			NotCounted []usageUncountedJSON `json:"not_counted,omitempty"`
 			Silent     []usageSilentJSON    `json:"no_numbers_yet,omitempty"`
-		}{got.GetEnabled(), got.GetProblem(), orgs, uncounted, silent})
+			Missing    *time.Time           `json:"counts_missing_since,omitempty"`
+		}{got.GetEnabled(), got.GetProblem(), orgs, uncounted, silent, timeOrNil(got.GetCountsMissingSince())})
 	}
 	var b strings.Builder
 	switch {
@@ -320,6 +324,9 @@ func showUsageStatus(got *daemonv1.UsageServiceStatusResponse, asJSON bool, stdo
 	}
 	if got.GetProblem() != "" {
 		fmt.Fprintf(&b, "Something is in the way: %s\n", got.GetProblem())
+	}
+	if since := timeOrNil(got.GetCountsMissingSince()); since != nil {
+		fmt.Fprintf(&b, "Counts may be missing since %s, the last contact with a daemon that did not end properly.\n", since.Format(time.RFC3339))
 	}
 	for _, o := range orgs {
 		writeUsageOrg(&b, o)

@@ -51,7 +51,7 @@ func (t *Tracker) visit(name string) *visit {
 		s.mu.Unlock()
 	}
 	slices.SortFunc(sessions, func(a, b *session) int { return bytes.Compare(a.Key[:], b.Key[:]) })
-	return &visit{t, name, sessions, true}
+	return &visit{t, name, sessions, !t.unchecked}
 }
 
 // next takes the session after the one that was looked at last, by this Flush or by another

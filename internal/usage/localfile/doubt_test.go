@@ -44,9 +44,8 @@ func TestADoubtTakesBackWhatIsStored(t *testing.T) {
 	for name, c := range map[string]struct {
 		around func(r *rig, doubt func() error) // what happens when the doubt comes
 		again  bool                             // the session goes on
-		file   bool                             // it needs one
 	}{
-		"nothing fails": {func(r *rig, doubt func() error) { r.must(doubt()) }, true, false},
+		"nothing fails": {func(r *rig, doubt func() error) { r.must(doubt()) }, true},
 		"it cannot be stored": {func(r *rig, doubt func() error) {
 			r.fail["save"] = errFull
 			if doubt() == nil {
@@ -57,19 +56,19 @@ func TestADoubtTakesBackWhatIsStored(t *testing.T) {
 				r.t.Errorf("%v before the memory has it, held: %v", got, r.tracker.Held())
 			}
 			clear(r.fail)
-		}, true, false},
+		}, true},
 		"the sign-in cannot be read": {func(r *rig, doubt func() error) {
 			r.fail["binding"] = errFull
 			_ = doubt()
 			clear(r.fail)
-		}, true, false},
+		}, true},
 		"the sign-in ended": {func(r *rig, doubt func() error) {
 			r.must(store.EndUsage(r.account, org))
 			r.ended = true
 			_ = doubt()
 			r.signIn()
 			r.must(r.apply())
-		}, false, false},
+		}, false},
 		"after a start": {func(r *rig, doubt func() error) {
 			r.pass(time.Second)
 			r.fail["deliver"] = errFull
@@ -77,13 +76,10 @@ func TestADoubtTakesBackWhatIsStored(t *testing.T) {
 			r.must(r.tracker.Resume(r.session))
 			_ = doubt()
 			clear(r.fail)
-		}, true, true},
+		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			everyMemory(t, "claude", func(t *testing.T, r *rig) {
-				if c.file && r.ram {
-					return
-				}
+			everyStart(t, "claude", func(t *testing.T, r *rig) {
 				r.must(r.reads("x", 64))
 				r.must(r.reads("y", 30))
 				r.pass(time.Second)
@@ -123,7 +119,7 @@ func TestADoubtTakesBackWhatIsStored(t *testing.T) {
 
 // A start that did not count is not reported later, also when it could not be deleted.
 func TestAStartThatFailedIsNotReportedLater(t *testing.T) {
-	everyMemory(t, "claude", func(t *testing.T, r *rig) {
+	everyStart(t, "claude", func(t *testing.T, r *rig) {
 		r.pass(48 * time.Hour)
 		secret, err := r.tracker.Reserve("claude")
 		r.must(err)

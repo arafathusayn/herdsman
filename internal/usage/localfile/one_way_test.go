@@ -86,12 +86,12 @@ func TestADeletionIsNoState(t *testing.T) {
 	other := r.rules
 	other.Others = []string{"claude:another-account"}
 	r.must(r.use(other))
-	if state, found, err := r.file.Of(org).Load(r.session); !found || err != nil || state.Service != "claude" {
+	if state, found, err := r.memory.Load(r.session); !found || err != nil || state.Service != "claude" {
 		t.Errorf("found: %v, %v, service %q", found, err, state.Service)
 	}
 	delete(r.fail, "end")
 	r.must(r.tracker.Flush())
-	if _, found, err := r.file.Of(org).Load(r.session); found || err != nil {
+	if _, found, err := r.memory.Load(r.session); found || err != nil {
 		t.Errorf("found: %v, %v", found, err)
 	}
 }
@@ -142,7 +142,7 @@ func TestAFlushLetsTheSettingsIn(t *testing.T) {
 	slow := &slowOutbox{Outbox: r.box}
 	var group usage.Group
 	group.Clock = func() time.Time { return r.now } // It stands still, so only the count ends it.
-	group.Put(org, usage.New(slow, r.file.Of(org), tools.All(), r.rules, func() time.Time { return r.now }))
+	group.Put(org, usage.New(slow, r.memory, tools.All(), r.rules, func() time.Time { return r.now }))
 	changed := make(chan int64, 1)
 	slow.first = func() {
 		go func() {

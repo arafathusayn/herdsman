@@ -62,8 +62,8 @@ func (NoMemory) Pending(int64, int) ([]Handover, int64, error) { return nil, 0, 
 func (NoMemory) Lost() (time.Time, error) { return time.Time{}, nil }
 
 // State is what a session has to know to count on from where it was. It names the tool's
-// conversations and accounts only by digests, and no secret is in it. The names of its
-// fields are in stored files.
+// conversations and accounts only by digests, and no secret is in it. It is in the file of
+// localfile, whose version goes up when a field here changes.
 type State struct {
 	Key     SessionKey
 	Service string

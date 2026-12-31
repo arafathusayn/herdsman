@@ -1,7 +1,6 @@
 package localfile
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -9,13 +8,10 @@ import (
 	mathrand "math/rand/v2"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
-	"github.com/arafathusayn/herdsman/internal/sqlitefile"
 	"github.com/arafathusayn/herdsman/internal/usage"
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/tools"
@@ -29,20 +25,23 @@ const (
 
 var errDead = errors.New("the daemon is dead")
 
-// rig is a daemon's part of the reports, with the file and a real outbox. It can die after
-// each step of a message and start again from what is stored.
+// rig is a daemon's part of the reports, with a real outbox. It can stop, or die after each
+// step of a message, and start again from what is left.
 type rig struct {
 	t       *testing.T
 	dir     string
 	account store.Conn
 	box     *outbox.Outbox
-	file    *File
 	tracker *usage.Tracker
 	rules   usage.Rules
 	changes *outbox.Changes
-	how     string // how the organisation is in the settings: "" is on, and else "off", "missing", "removed", or "client" for another client
-	ram     bool   // the daemon has no file
-	memory  usage.Memory
+	how     string     // how the organisation is in the settings: "" is on, and else "off", "missing", "removed", or "client" for another client
+	killed  bool       // each start comes after a kill, and not after a clean stop
+	left    usage.Part // by the last daemon
+	clean   bool       // it could stop
+	stopped bool       // and no other one began yet
+	of      string     // the sign-in that it is of
+	memory  *swap
 	person  string            // who is signed in; empty for nobody
 	ended   bool              // the sign-in is of no use any more
 	purge   bool              // what is stored is of before a sign-out or a removal
@@ -70,7 +69,7 @@ func newRig(t *testing.T, service string) *rig {
 	r.must(os.Chmod(dir, 0o700))
 	db, err := store.Open(filepath.Join(dir, "account.db"), store.Writer, store.KindAccount)
 	r.must(err)
-	t.Cleanup(func() { _ = db.Close(); _ = r.file.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	r.account, r.box = db, outbox.New(db, org)
 	r.signIn()
 	r.agree(service)
@@ -115,12 +114,12 @@ func (r *rig) another(service string) {
 	r.agree(service)
 }
 
-func (r *rig) path() string { return filepath.Join(r.dir, "usage.db") }
+func (r *rig) path() string { return Path(r.dir, "11111111-1111-4111-8111-111111111111") }
 
-// open makes a new tracker over the file, as a daemon that starts.
+// open makes a new tracker, as a daemon that starts.
 func (r *rig) open() {
 	r.t.Helper()
-	r.openFile()
+	r.start()
 	if r.tracker = r.newTracker(); r.purge {
 		r.forget()
 	}
@@ -129,36 +128,60 @@ func (r *rig) open() {
 	r.must(err)
 }
 
-// openFile begins with what is stored, and nothing else.
-func (r *rig) openFile() {
+// stop is a clean stop, and what the next daemon reads of it. A daemon that died or cannot
+// finish leaves nothing.
+func (r *rig) stop() {
 	r.t.Helper()
-	if r.file != nil {
-		r.must(r.file.Close())
+	tracker := r.tracker
+	if r.stopped {
+		return
 	}
-	file, err := Open(r.path(), "test")
+	r.stopped, r.tracker, r.left, r.clean = true, nil, usage.Part{}, false
+	if tracker == nil || r.dead || r.killed {
+		return
+	}
+	part, err := tracker.Leave()
+	if err != nil {
+		return
+	}
+	r.of = r.signInNow()
+	r.must(Write(r.path(), "test", Snapshot{Run: "one", Orgs: map[string]Org{org: {SignIn: r.of, Part: part}}}, func() bool { return true }))
+	s, err := Read(r.path(), "test")
 	r.must(err)
-	r.file, r.dieAfter, r.dead = file, "", false
+	r.must(Remove(r.dir, "", ""))
+	r.left, r.clean = s.Orgs[org].Part, true
+}
+
+// swap is a memory that another one can take the place of.
+type swap struct{ usage.Memory }
+
+func (r *rig) signInNow() string {
+	r.t.Helper()
+	p, _, err := store.ReadUsagePerson(r.account, org)
+	r.must(err)
+	return p.SignIn
+}
+
+// start begins with what is left, unless it is of another sign-in, and with nothing else.
+func (r *rig) start() {
+	r.t.Helper()
+	if r.stop(); r.of != r.signInNow() {
+		r.left = usage.Part{}
+	}
+	r.dieAfter, r.dead, r.stopped = "", false, false
 	r.changes = &outbox.Changes{}
-	r.tracker = nil
-	r.remember()
+	r.memory = &swap{usage.Left(r.left)}
 	r.refuse("DELETE", false)
 	r.refuse("INSERT", false)
 }
 
-func (r *rig) remember() {
-	if r.memory = r.file.Of(org); r.ram {
-		r.memory = usage.InRAM()
-	}
-}
-
 func (r *rig) newTracker() *usage.Tracker {
-	r.remember()
 	tracker := usage.New(steps{r, r.changes.Outbox(r.account, org), nil}, steps{r, nil, r.memory}, tools.All(), r.rules, func() time.Time { return r.now })
 	tracker.Elapsed = func() (string, time.Duration, error) { return r.boot, r.elapsed, nil }
 	return tracker
 }
 
-// restart starts again after the daemon died. The error is that of the session.
+// restart starts again. The error is that of the session.
 func (r *rig) restart() error {
 	r.t.Helper()
 	r.pass(time.Second)
@@ -292,56 +315,10 @@ func (r *rig) want(what string, want total) {
 
 func (r *rig) waits(what string, want int) {
 	r.t.Helper()
-	held, _, err := r.memory.Pending(0, 1<<20) // the file, or that of a daemon without one
+	held, _, err := r.memory.Pending(0, 1<<20)
 	r.must(err)
 	if len(held) != want {
 		r.t.Errorf("%s: %d reports are pending, want %d", what, len(held), want)
-	}
-}
-
-func TestACrashAfterEachStep(t *testing.T) {
-	for _, step := range []string{"binding", "save", "deliver", "clear"} {
-		stored := step != "binding"
-		for name, c := range map[string]struct {
-			between func(*rig)
-			first   int64 // what is reported right after the start
-			resumed error
-			then    total // after a total of 130 and one of 150
-		}{
-			"nothing":     {func(*rig) {}, 100, nil, total{150, false}},
-			"no more yes": {func(r *rig) { r.must(r.box.Withdraw("codex")) }, 0, nil, total{0, true}},
-			"another yes": {func(r *rig) { r.another("codex") }, 0, nil, total{20, false}},
-			"a sign-out":  {(*rig).signOut, 0, usage.ErrUnknown, total{0, true}},
-			"a sign-in":   {func(r *rig) { r.signIn(); r.agree("codex") }, 0, usage.ErrOff, total{0, true}},
-		} {
-			t.Run(step+"/"+name, func(t *testing.T) {
-				r := newRig(t, "codex")
-				r.dieAfter = step
-				err := r.total(100)
-				if step != "clear" && !errors.Is(err, errDead) {
-					t.Fatalf("%v", err)
-				}
-				c.between(r)
-				if err := r.restart(); !errors.Is(err, c.resumed) {
-					t.Fatalf("the session: %v", err)
-				}
-				first := total{c.first, true}
-				if !stored {
-					first.tokens = 0
-				} else if c.first > 0 {
-					first.complete = false // Nobody saw what was used meanwhile.
-				}
-				r.want("after the start", first)
-				r.waits("after the start", 0)
-				for _, count := range []int64{130, 150} {
-					r.pass(time.Minute)
-					if err := r.total(count); (err == nil) != (c.resumed == nil) {
-						t.Errorf("%d: %v", count, err)
-					}
-				}
-				r.want("at the end", c.then)
-			})
-		}
 	}
 }
 
@@ -377,12 +354,14 @@ func TestAPendingReportFitsTheSettingsOfNow(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, "claude")
-			r.dieAfter = "save"
+			r.fail["deliver"] = errFull
 			_ = r.delta(5, r.now, r.now.Add(time.Second))
 			// One that needs no yes, so that only the address can hold it back.
 			by, err := r.box.Binding(r.rules, "claude")
 			r.must(err)
-			r.must(keep(r.file.Of(org), nil, usage.Handover{Service: "claude", Binding: by, Events: []usage.Event{{ID: "a start", Name: usage.EventActive, To: r.rules.Endpoints}}}))
+			r.must(keep(r.memory, nil, usage.Handover{Service: "claude", Binding: by, Events: []usage.Event{{ID: "a start", Name: usage.EventActive, To: r.rules.Endpoints}}}))
+			r.stop()
+			clear(r.fail)
 			c.change(&r.rules)
 			r.open()
 			r.must(r.tracker.Drain())
@@ -393,23 +372,6 @@ func TestAPendingReportFitsTheSettingsOfNow(t *testing.T) {
 			}
 		})
 	}
-}
-
-// 100 + 30 or 0 + 130, and never 100 + 130.
-func TestAFailedSaveBeforeMidnight(t *testing.T) {
-	r := newRig(t, "codex")
-	r.pass(58 * time.Minute)
-	r.fail["save"] = errors.New("the disk is full")
-	if r.total(100) == nil {
-		t.Fatal("no error")
-	}
-	r.want("before midnight", total{0, true})
-	r.dead = true
-	delete(r.fail, "save")
-	r.pass(8 * time.Hour)
-	r.must(r.restart())
-	r.must(r.total(130))
-	r.want("in the morning", total{130, false})
 }
 
 // The day of the first total after a start is known, and those of its parts are not.
@@ -444,7 +406,7 @@ func TestAnOldRowCannotWin(t *testing.T) {
 	r.want("after the start", total{130, true})
 
 	// A late clear of 100 leaves 130 alone.
-	m := r.file.Of(org)
+	m := r.memory
 	h := func(count int64) usage.Handover {
 		return usage.Handover{Service: "codex", Events: []usage.Event{{ID: "one", To: []string{address}, Attributes: map[string]any{"tokens.total": count}}}}
 	}
@@ -475,17 +437,13 @@ func TestASignOutBetweenTheSaveAndTheHandover(t *testing.T) {
 	r.want("after the next sign-in", total{0, true})
 }
 
-// Stored is 100. 140 is read while the reports are off, and is lost with the daemon.
-func TestAnotherYesSinceTheLastWrite(t *testing.T) {
+// 140 is read while the reports are off, and the next yes comes while no daemon runs.
+func TestAnotherYesSinceTheStop(t *testing.T) {
 	r := newRig(t, "codex")
 	r.must(r.total(100))
 	r.must(r.box.Withdraw("codex"))
-	r.fail["save"] = errors.New("the disk is full")
-	if r.total(140) == nil {
-		t.Fatal("no error")
-	}
-	r.dead = true
-	delete(r.fail, "save")
+	r.must(r.total(140))
+	r.stop()
 	r.agree("codex")
 	r.must(r.restart())
 	r.pass(time.Minute)
@@ -624,8 +582,10 @@ func TestAClockThatDriftsGoesOnCounting(t *testing.T) {
 // The elapsed time begins anew with a boot, and no tool lives on.
 func TestNoSessionLivesOnAfterABoot(t *testing.T) {
 	r := newRig(t, "codex")
-	r.dieAfter = "save"
+	r.fail["deliver"] = errFull
 	_ = r.total(100)
+	r.stop()
+	clear(r.fail)
 	r.boot, r.elapsed = "two", 0
 	if err := r.restart(); !errors.Is(err, usage.ErrOff) {
 		t.Errorf("%v", err)
@@ -641,35 +601,6 @@ func TestNoSessionLivesOnAfterABoot(t *testing.T) {
 		t.Errorf("without a clock: %v", err)
 	}
 	r.must(r.restart()) // It was not deleted.
-}
-
-// A disk without space holds the reports back, and loses and doubles nothing.
-func TestAFullDisk(t *testing.T) {
-	r := newRig(t, "claude")
-	limit := func(pages int64) {
-		_, err := r.file.db.Exec(fmt.Sprintf("PRAGMA max_page_count = %d", pages))
-		r.must(err)
-	}
-	limit(1) // SQLite takes the number of pages that there are.
-	sent := int64(0)
-	var err error
-	var end time.Time
-	for sent < 5000 && err == nil {
-		r.pass(time.Second)
-		end = r.now
-		sent++
-		err = r.delta(1, end.Add(-time.Second), end)
-	}
-	if !sqlitefile.IsFull(err) || !r.tracker.Held() {
-		t.Fatalf("after %d messages: %v, held: %v", sent, err, r.tracker.Held())
-	}
-	r.want("what was stored", total{sent - 1, true})
-	limit(1 << 30)
-	r.must(r.delta(1, end.Add(-time.Second), end)) // The tool sends it again.
-	r.want("with space again", total{sent, true})
-	if r.tracker.Held() {
-		t.Error("still held")
-	}
 }
 
 // Two numbers of one second are two, also after a start.
@@ -693,107 +624,9 @@ func TestTimesKeepTheirNanoseconds(t *testing.T) {
 	r.want("codex", total{12, false})
 }
 
-func TestTheFileHoldsNoSecretAndNoMessage(t *testing.T) {
-	r := newRig(t, "claude")
-	r.must(r.tracker.Line(r.session, usagetest.ClaudeLine("the-conversation", 10, r.now.Add(time.Hour))))
-	r.fail["clear"] = errors.New("the disk is full")
-	r.pass(time.Second)
-	_ = r.delta(5, r.now.Add(-time.Second), r.now)
-	r.waits("a report", 1)
-	files, err := filepath.Glob(r.path() + "*")
-	if err != nil || len(files) < 2 {
-		t.Fatalf("%v, %v", files, err)
-	}
-	for _, name := range files {
-		raw, err := os.ReadFile(name)
-		r.must(err)
-		for what, private := range map[string]string{"the secret": r.secret, "the conversation": "the-conversation", "the account": "my-own-account", "the company's account": "the-company", "a value of the message": "what-the-person-wrote"} {
-			if bytes.Contains(raw, []byte(private)) {
-				t.Errorf("%s has %s", filepath.Base(name), what)
-			}
-		}
-	}
-}
-
-// The names of the fields are in files of this version, so another name loses the value.
-func TestAStateComesBackAsItWas(t *testing.T) {
-	r := newRig(t, "codex")
-	at := func(n int) time.Time { return time.Date(2026, 12, 27, 23, 0, 0, n, time.UTC) }
-	want := usage.State{Key: usage.KeyOf("one"), Service: "codex", Person: usage.Person{Issuer: "i", Subject: "s", SignIn: "n"}, ID: "id", Started: at(1), Written: at(2), Boot: "b", Origin: at(3),
-		Accounts: map[string]usage.Account{"c": {ID: "a", At: at(4), From: at(4)}}, Counters: map[string]usage.Counter{"n": {Start: at(5), End: at(6), Count: 7}}, Intervals: map[string]time.Time{"n/1": at(8)}, Horizon: at(9),
-		Outputs: map[string]usage.Output{"c": {Tokens: 10, At: at(11)}}, Companies: map[string]bool{"personal:x": true}, Series: "y", Since: at(12),
-		Days: map[string]*usage.Day{"2026-12-27": {Counts: map[usage.Kind]int64{usage.KindTotal: 1 << 60}, About: map[string]bool{"personal:y": true}, Plan: "p", Last: at(13), Missed: true, Waiting: true, To: []string{address}}},
-		Part: 14, Again: map[string]int{"2026-12-27": 15}, Missed: map[string]bool{"2026-12-26": true}}
-	for _, f := range reflect.VisibleFields(reflect.TypeOf(want)) {
-		if reflect.ValueOf(want).FieldByIndex(f.Index).IsZero() {
-			t.Errorf("%s is not in this test", f.Name)
-		}
-	}
-	m := r.file.Of(org)
-	r.must(keep(m, &want, usage.Handover{}))
-	got, found, err := m.Load(want.Key)
-	if err != nil || !found || !reflect.DeepEqual(got, want) {
-		t.Errorf("%v, %v\n%+v\n%+v", found, err, got, want)
-	}
-	body := ""
-	r.must(r.file.db.Query("SELECT state FROM live_member WHERE session = ?", []any{want.Key[:]}, func(row sqlitefile.Row) error { body = row.Text(0); return nil }))
-	for _, name := range strings.Fields("Service Person Issuer Subject SignIn ID Started Written Boot Origin Accounts At From Horizon Outputs Tokens Companies Series Since Days Counts About Plan Last Missed Waiting Part Again") {
-		if !strings.Contains(body, `"`+name+`":`) {
-			t.Errorf("no %s in %s", name, body)
-		}
-	}
-	// What is gone from the state is gone from the file, and another organisation has none.
-	delete(want.Intervals, "n/1")
-	want.Counters["n"] = usage.Counter{Start: at(5), End: at(16), Count: 17}
-	r.must(keep(m, &want, usage.Handover{}))
-	if got, _, err := m.Load(want.Key); err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("%v\n%+v\n%+v", err, got, want)
-	}
-	if _, found, err := r.file.Of("other").Load(want.Key); found || err != nil {
-		t.Errorf("another organisation: %v, %v", found, err)
-	}
-	r.must(m.End(want.Key))
-	if _, found, err := m.Load(want.Key); found || err != nil {
-		t.Errorf("after the end: %v, %v", found, err)
-	}
-}
-
-// Whoever cannot open the file counts in memory only, as without one.
-func TestAFileThatCannotBeOpened(t *testing.T) {
-	for name, spoil := range map[string]func(path string) error{
-		"a newer version": func(path string) error {
-			f, err := Open(path, "test")
-			if err != nil {
-				return err
-			}
-			_, err = f.db.Exec("PRAGMA user_version = 99")
-			return errors.Join(err, f.Close())
-		},
-		"no database":    func(path string) error { return os.WriteFile(path, []byte("this is no database at all"), 0o600) },
-		"another mode":   func(path string) error { return errors.Join(os.WriteFile(path, nil, 0o600), os.Chmod(path, 0o644)) },
-		"an open folder": func(path string) error { return os.Chmod(filepath.Dir(path), 0o755) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "usage.db")
-			if err := errors.Join(os.Chmod(dir, 0o700), spoil(path)); err != nil {
-				t.Fatal(err)
-			}
-			before, _ := os.ReadFile(path)
-			if f, err := Open(path, "test"); err == nil {
-				_ = f.Close()
-				t.Fatal("it was opened")
-			}
-			if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
-				t.Error("it was changed")
-			}
-		})
-	}
-}
-
-// Totals of a tool with crashes, failed writes and repeats at any place. No sum is ever too
+// Totals of a tool with clean stops, failed writes and repeats at any place. No sum is ever too
 // high, and a day that says it is complete has what a daemon that never stopped would have.
-func TestRandomCrashesNeverCountTwice(t *testing.T) {
+func TestRandomStopsNeverCountTwice(t *testing.T) {
 	for seed := range uint64(6) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			random := mathrand.New(mathrand.NewPCG(seed, 1))
@@ -817,9 +650,6 @@ func TestRandomCrashesNeverCountTwice(t *testing.T) {
 				if name := []string{"", "", "save", "deliver", "clear", "binding"}[random.IntN(6)]; name != "" && (name != "binding" || blind) {
 					r.fail[name] = errors.New("the disk is full")
 				}
-				if random.IntN(5) == 0 {
-					r.dieAfter = []string{"binding", "save", "deliver", "clear"}[random.IntN(4)]
-				}
 				r.pass(time.Duration(random.IntN(180)) * time.Minute)
 				n := random.Int64N(50)
 				used += n
@@ -830,7 +660,7 @@ func TestRandomCrashesNeverCountTwice(t *testing.T) {
 					r.now = r.now.Add(-time.Second)
 					err = r.total(used)
 				}
-				if r.dead || err != nil && random.IntN(3) == 0 {
+				if random.IntN(5) == 0 || err != nil && random.IntN(3) == 0 {
 					clear(r.fail)
 					r.must(r.restart())
 				}
@@ -839,7 +669,6 @@ func TestRandomCrashesNeverCountTwice(t *testing.T) {
 				}
 			}
 			clear(r.fail)
-			r.dieAfter = ""
 			used++
 			r.must(r.total(used))
 			truth[r.now.Format(time.DateOnly)]++

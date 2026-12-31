@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
@@ -70,6 +71,10 @@ func recordOf(held store.UsagePerson) identity.Record {
 // waits for the keychain, tell says so to the senders: a request that is under way
 // holds what was read before.
 func (p peopleStore) change(write func(c store.Conn) error, tell func(org string)) error {
+	if !p.d.usage.gate.enter() {
+		return errStopping
+	}
+	defer p.d.usage.gate.leave()
 	err := p.d.ops.Read(write)
 	if err == nil {
 		tell(p.org)
@@ -107,6 +112,10 @@ func (p peopleStore) SignIn(ctx context.Context, r identity.Record) (deleted ide
 // the sign-in already.
 func (p peopleStore) End() error {
 	defer p.d.usage.senders.Interrupt(p.org)
+	if !p.d.usage.gate.enter() {
+		return errStopping
+	}
+	defer p.d.usage.gate.leave()
 	return p.d.ops.Read(func(c store.Conn) error { return store.EndUsage(c, p.org) })
 }
 
@@ -217,9 +226,10 @@ func chooseOrg(name string, names []string) (string, error) {
 
 // tidySignIns compares the sign-ins of the daemon's start with the keychain, and
 // removes the items that a sign-out left there. It never waits for the keychain:
-// that is done beside it, and checkUsage runs after it. It has to be called at the
+// that is done beside it, and checkUsage runs after each answer. It has to be called at the
 // start, before anything is collected, and then from time to time, because a
-// keychain that did not answer is asked again.
+// keychain that did not answer is asked again. The organisations are asked beside each other,
+// and each begins as soon as its own answer is there.
 //
 // It opens the keychain only for an organisation that somebody signed in for.
 func (d *Daemon) tidySignIns() {
@@ -260,32 +270,38 @@ func (d *Daemon) tidySignIns() {
 	if len(orgs) == 0 || d.now().Before(s.next) {
 		return
 	}
+	slices.Sort(orgs)
+	orgs = slices.Compact(orgs) // One can have an item to remove and a sign-in to compare.
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.tidying.Go(func() {
 		defer cancel()
-		failed := false
+		var failed atomic.Bool
+		var checks sync.WaitGroup
 		for _, org := range orgs {
-			if err := d.account(org).Reconcile(ctx); err != nil {
-				if ctx.Err() != nil {
-					return // The daemon stops; the next start does it.
+			checks.Go(func() {
+				if err := d.account(org).Reconcile(ctx); err == nil {
+					d.signInIsChecked(org)
+					d.checkUsage()
+				} else if ctx.Err() == nil {
+					failed.Store(true)
+					d.usage.group.Proceed(org) // The others do not wait for this one.
+					d.logf("usage: the keychain could not be compared with the sign-in for %s: %v", org, err)
 				}
-				failed = true
-				d.logf("usage: the keychain could not be compared with the sign-in for %s: %v", org, err)
-				continue
-			}
-			d.signInIsChecked(org)
+			})
+		}
+		if checks.Wait(); ctx.Err() != nil {
+			return // The daemon stops; the next start does the rest.
 		}
 		s.mu.Lock()
 		s.cancel = nil
-		if failed {
+		if failed.Load() {
 			s.wait = min(max(2*s.wait, firstWait), longestWait)
 			s.next = d.now().Add(s.wait)
 		} else {
 			s.wait, s.next = 0, time.Time{}
 		}
 		s.mu.Unlock()
-		d.checkUsage()
 	})
 }
 
@@ -328,6 +344,14 @@ func (d *Daemon) stopAuth() {
 	case <-time.After(stopWait):
 		d.logf("usage: the keychain does not answer, so the daemon ends without it")
 	}
+}
+
+// stopUsageAndAuth waits for both at the same time. A sign-in that ends lets the usage end.
+func (d *Daemon) stopUsageAndAuth() {
+	ended := make(chan struct{})
+	go func() { defer close(ended); d.stopAuth() }()
+	d.stopUsage()
+	<-ended
 }
 
 type authRPC struct{ d *Daemon }
@@ -513,6 +537,9 @@ func (s authRPC) Logout(ctx context.Context, req *daemonv1.AuthServiceLogoutRequ
 		return nil, authFailure(err)
 	}
 	told, err := s.d.account(org).SignOut(ctx)
+	if _, found, failed := (peopleStore{s.d, org}).Read(); failed == nil && !found {
+		s.d.signInIsChecked(org) // Nobody is left to compare with the keychain.
+	}
 	s.d.checkUsage()
 	if err != nil {
 		return nil, authFailure(err)
