@@ -243,7 +243,10 @@ func (r *repository) planOne(ctx context.Context, row wtree.Row, bulk bool, req 
 			plan.BranchAction = "delete"
 		}
 	}
-	plan.Running, err = r.runningLines(ctx, row)
+	if plan.Running, err = r.runningLines(ctx, row); err != nil || len(plan.Running) == 0 {
+		return plan, safety, err
+	}
+	plan.Blocked, err = r.shellOf(ctx, row.Task, row.Path, func(_ store.Execution, pid int) bool { return r.holds(pid, plan.Running) })
 	return plan, safety, err
 }
 

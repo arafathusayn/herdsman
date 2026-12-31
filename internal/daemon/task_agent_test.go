@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/arafathusayn/herdsman/internal/daemon/store"
+	"github.com/arafathusayn/herdsman/internal/hc/hctest"
 	"github.com/arafathusayn/herdsman/internal/runtime"
 	"github.com/arafathusayn/herdsman/internal/runtime/core"
 )
@@ -318,5 +319,109 @@ func TestNewRefusesWhileAnAgentOfAnEarlierWorktreeLives(t *testing.T) {
 	free.Agent = ""
 	if _, err := s.New(context.Background(), free); err != nil {
 		t.Errorf("a worktree without an agent: %v", err)
+	}
+}
+
+// After a kill by a signal and after its own restart, herdr-core opens a shell in
+// the terminal of the agent. Teardown and down do not know that shell.
+func TestCleanNamesTheTerminalOfAShell(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	tree, _ := f.addTask("one", true, time.Unix(1000, 0))
+	f.addTask("two", true, time.Unix(1000, 0))
+	ledgerService = NewLedgerService() // It looks at the machine. The fixture puts it back.
+	fake := hctest.Start(t)
+	a := newOldAgent(t, f, "one", tree)
+	a.end()
+	// The shell has left the worktree. What it started is there. The shell
+	// that starts it ends at once, so nobody has to wait for its end.
+	start := exec.Command("/bin/sh", "-c", `/bin/sh -c '(cd "$1" && exec /bin/sleep 600) & wait' sh "$1" > /dev/null 2>&1 & echo $!`, "sh", tree)
+	start.Dir, start.SysProcAttr = "/", &syscall.SysProcAttr{Setpgid: true}
+	out, err := start.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := func() { _ = syscall.Kill(-start.Process.Pid, syscall.SIGKILL) }
+	t.Cleanup(end)
+	a.row.EndpointID, a.row.AppBinding = fake.ID, `{"socket":"`+fake.Socket+`"}`
+	a.row.TerminalAddress = fake.AddPID(nil, uint32(shell))
+	a.save(a.row)
+	plan := func() WorktreeCleanPlan {
+		t.Helper()
+		return f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0]
+	}
+	for deadline := time.Now().Add(10 * time.Second); len(plan().Running) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the process in the worktree is not seen")
+		}
+	}
+	want := "its terminal " + a.row.TerminalAddress + " still runs process " + strconv.Itoa(shell)
+	if got := plan().Blocked; !strings.Contains(got, want) || !strings.Contains(got, "HC_SOCKET="+fake.Socket+" hc kill "+a.row.TerminalAddress) {
+		t.Errorf("%q does not say %q and the way on", got, want)
+	}
+	if other := f.plan(WorktreeCleanPlanRequest{Selector: "two"}).Plans[0]; other.Blocked != "" {
+		t.Errorf("another task: %q", other.Blocked)
+	}
+	// What runs in the worktree is not of this terminal, so the usual advice stays.
+	fake.Mutate(a.row.TerminalAddress, func(t map[string]any) { t["pid"] = uint32(1) })
+	if got := plan(); got.Blocked != "" || len(got.Running) == 0 {
+		t.Errorf("a process of its own: %+v", got)
+	}
+	fake.Mutate(a.row.TerminalAddress, func(t map[string]any) { t["pid"] = uint32(shell) })
+	fake.Wipe("another core")
+	if got := plan(); got.Blocked != "" || len(got.Running) == 0 {
+		t.Errorf("a core that is another one now: %+v", got)
+	}
+	end()
+	for deadline := time.Now().Add(10 * time.Second); len(plan().Running) != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("after the end of the shell: %+v", plan())
+		}
+	}
+}
+
+// The start would be refused after the worktree is made. It is refused before, with
+// the way on.
+func TestNewNamesTheTerminalOfAShell(t *testing.T) {
+	h, w := newCoreHarness(t)
+	w.OpenApp()
+	h.setDefaultBackend(runtime.BackendCore)
+	_, repo := shareRepo(t, "")
+	s := h.d.worktrees
+	req := WorktreeNewRequest{Dir: repo, Task: "one", Base: "main", NoSetup: true, Agent: "claude"}
+	made, err := s.New(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.executions()
+	if err != nil || len(rows) != 1 || rows[0].PID == 0 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	address := rows[0].TerminalAddress
+	gitIn(t, repo, "worktree", "remove", "--force", made.Path)
+	gitIn(t, repo, "branch", "-q", "-D", "feat/one")
+	if err := w.Procs.Signal(int(rows[0].PID), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	w.SetProcess(address, 4242)
+	_, err = s.New(context.Background(), req)
+	if err == nil || !strings.Contains(err.Error(), "its terminal "+address+" still runs process 4242") || !strings.Contains(err.Error(), "hc kill "+address) {
+		t.Fatalf("err = %v", err)
+	}
+	if exists(made.Path) || w.Core.Calls("terminal.run") != 1 {
+		t.Error("something was made")
+	}
+	other := req
+	other.Task = "two"
+	if _, err := s.New(context.Background(), other); err != nil {
+		t.Errorf("another task: %v", err)
+	}
+	// Without a shell this check has nothing to say, and the start decides as before.
+	w.Core.Mutate(address, func(t map[string]any) { t["state"] = "finished" })
+	if _, err := s.New(context.Background(), req); err != nil && strings.Contains(err.Error(), "still runs process") {
+		t.Errorf("after the end of the terminal: %v", err)
 	}
 }

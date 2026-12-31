@@ -780,7 +780,7 @@ func (s *WorktreeService) New(ctx context.Context, req WorktreeNewRequest) (Work
 		return resp, err
 	}
 	if onCore && s.Executions != nil {
-		if err := r.refuseOldAgent(req.Task, path); err != nil {
+		if err := r.refuseOldAgent(ctx, req.Task, path); err != nil {
 			return resp, err
 		}
 	}
