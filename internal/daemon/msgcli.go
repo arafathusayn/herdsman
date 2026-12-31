@@ -29,10 +29,12 @@ type MessageEnv struct {
 	Stdout  io.Writer
 	Stderr  io.Writer
 	Version string
-	JSON    bool
-	Route   string // --route; "" takes HERDSMAN_ROUTE
-	Now     func() time.Time
-	Sleep   func(time.Duration)
+	// Executable is this herdsman, for the commands that a text names.
+	Executable string
+	JSON       bool
+	Route      string // --route; "" takes HERDSMAN_ROUTE
+	Now        func() time.Time
+	Sleep      func(time.Duration)
 	// Ctx bounds the command; nil means background.
 	Ctx context.Context
 	// Keychain reads keychain credentials (nil: the system's).
@@ -82,6 +84,10 @@ exit codes:
   75  try again: busy, or the daemon or herdr does not answer
 `
 
+func (e *MessageEnv) advice() Advice {
+	return (&AdminEnv{Getenv: e.env, Executable: e.Executable, Version: e.Version}).Advice("")
+}
+
 func (e *MessageEnv) env(k string) string {
 	if e.Getenv == nil {
 		return os.Getenv(k)
@@ -129,6 +135,7 @@ func (e *MessageEnv) pause(d time.Duration) bool {
 // fail prints a refusal in the command's form and returns its exit code.
 func (e *MessageEnv) fail(action string, err error) int {
 	if a, ok := AsAPIError(err); ok {
+		a = e.advice().explained(a)
 		if e.JSON {
 			b, _ := encode(errorBody{Error: a})
 			fmt.Fprintln(e.Stdout, string(b))
@@ -141,7 +148,7 @@ func (e *MessageEnv) fail(action string, err error) int {
 			fmt.Fprintf(e.Stderr, "herdsman message %s: %s\n", action, other)
 			return 75
 		}
-		fmt.Fprintf(e.Stderr, "herdsman message %s: %v\n", action, err)
+		fmt.Fprintf(e.Stderr, "herdsman message %s: %s\n", action, e.advice().Explain(err))
 		return 75
 	}
 	fmt.Fprintf(e.Stderr, "herdsman message %s: %v\n", action, err)
@@ -809,6 +816,7 @@ func (w *waiter) run(deadline time.Duration) int {
 			}
 			if a, ok := AsAPIError(err); ok {
 				if strings.HasPrefix(a.Code, "version_") {
+					a = w.e.advice().explained(a)
 					return w.health("HEALTH version-mismatch: "+a.Message, obj("type", "health", "flags", []string{"version-mismatch"}, "reason", a.Message))
 				}
 				if !a.Retryable {

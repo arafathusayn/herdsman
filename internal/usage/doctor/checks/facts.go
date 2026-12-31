@@ -69,6 +69,9 @@ type Facts struct {
 	Settings func(ctx context.Context) (Settings, error)
 	// Daemon is what the daemon knows. It tries nothing out for that.
 	Daemon func(ctx context.Context) (*daemonv1.UsageServiceStatusResponse, error)
+	// Status is the command that looks at the daemon, and Start the one for a daemon that is
+	// not there. Note is what a person has to know before that one.
+	Status, Start, Note string
 }
 
 // Once asks one time, for everybody who wants to know. After limit the answer is
@@ -108,9 +111,8 @@ func Once[T any](limit time.Duration, load func(ctx context.Context) (T, error))
 }
 
 const (
-	setUp   = "herdsman auth setup"
-	show    = "herdsman config show"
-	restart = "herdsman daemon restart"
+	setUp = "herdsman auth setup"
+	show  = "herdsman config show"
 )
 
 func ok(format string, args ...any) doctor.Finding {
@@ -208,28 +210,31 @@ func (f Facts) daemon(ctx context.Context, s Settings) (*daemonv1.UsageServiceSt
 	d, err := f.Daemon(ctx)
 	switch {
 	case err != nil:
-		return nil, []doctor.Finding{skipped(wake(err), "only the daemon knows this, and it gave no answer")}
+		next, note := f.wake(err)
+		return nil, []doctor.Finding{skipped(next, "only the daemon knows this, and it gave no answer%s", note)}
 	case d.GetSettingsDigest() != s.Digest:
-		return nil, []doctor.Finding{skipped(s.align(), "the daemon has other usage settings than this command")}
+		next, detail := f.align(s)
+		return nil, []doctor.Finding{skipped(next, "%s", detail)}
 	}
 	return d, nil
 }
 
 // align is the next step when the daemon has other settings than these.
-func (s Settings) align() string {
+func (f Facts) align(s Settings) (next, detail string) {
+	const other = "the daemon has other usage settings than this command"
 	if s.Named {
-		return "unset HERDSMAN_CONFIG"
+		return "unset HERDSMAN_CONFIG", other
 	}
-	return restart
+	return f.Status, other + "; it reads them when it is restarted"
 }
 
-// wake is the next step when the daemon gives no answer.
-func wake(err error) string {
+// wake is the next step when the daemon gives no answer, and what to know before it.
+func (f Facts) wake(err error) (next, note string) {
 	switch {
-	case errors.Is(err, ErrDown):
-		return "herdsman daemon start"
-	case errors.Is(err, ErrNotInstalled):
-		return "herdsman daemon install"
+	case !errors.Is(err, ErrDown) && !errors.Is(err, ErrNotInstalled):
+		return f.Status, ""
+	case f.Note != "":
+		return f.Start, ". " + f.Note
 	}
-	return restart
+	return f.Start, ""
 }

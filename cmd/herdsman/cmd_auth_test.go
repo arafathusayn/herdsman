@@ -267,7 +267,7 @@ func TestTheAuthCommandsExplainAnOlderDaemon(t *testing.T) {
 	for _, line := range [][]string{{"login"}, {"status"}, {"status", "--json"}, {"logout"}, setup} {
 		d := &authDaemon{err: rpc.Errorf(rpc.Unimplemented, "no such procedure: x")}
 		code, _, errs := runAuth(t, d, filepath.Join(t.TempDir(), "config.toml"), line...)
-		if code != 1 || !strings.Contains(errs, "herdsman daemon restart") || strings.Contains(errs, "no such procedure") {
+		if code != 1 || !strings.Contains(errs, " daemon status") || strings.Contains(errs, "no such procedure") {
 			t.Errorf("%q: %d, %s", line, code, errs)
 		}
 	}

@@ -105,7 +105,7 @@ func TestUsageStatusSaysWhatIsInTheWay(t *testing.T) {
 		t.Errorf("%d, %s", code, errs)
 	}
 	older := rpc.Errorf(rpc.Unimplemented, "no such procedure: x")
-	if code, _, errs := usageCall(t, &usageDaemon{err: older}, "", "status"); code != 1 || !strings.Contains(errs, "herdsman daemon restart") || strings.Contains(errs, "no such procedure") {
+	if code, _, errs := usageCall(t, &usageDaemon{err: older}, "", "status"); code != 1 || !strings.Contains(errs, " daemon status") || strings.Contains(errs, "no such procedure") {
 		t.Errorf("%d, %s", code, errs)
 	}
 }

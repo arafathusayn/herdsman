@@ -562,16 +562,20 @@ func TestNoTextWritesACommandByItself(t *testing.T) {
 	command := regexp.MustCompile(`herdsman daemon (--private-home \S+ )?(run|install|uninstall|start|stop|restart|status)\b`)
 	allowed := map[string]string{
 		"does not match: not herdsman daemon run": "says what a process is",
-		"The herdsman daemon (%s) is older than this client (%s). Restart it to load the installed binary: herdsman daemon restart.":                     "for every client, also in the daemon, which knows no folder; status writes its own",
-		"The herdsman daemon sent an invalid version (%q). Restart it: herdsman daemon restart.":                                                         "as the one before",
-		"The herdsman daemon is older than this client and does not answer its hello. Restart it to load the installed binary: herdsman daemon restart.": "as the one before",
 	}
-	files, err := filepath.Glob("supervisor*.go")
-	if err != nil {
-		t.Fatal(err)
+	var files []string
+	for _, pattern := range []string{"supervisor*.go", "../usage/doctor/checks/*.go"} {
+		found, err := filepath.Glob(pattern)
+		if err != nil || len(found) == 0 {
+			t.Fatal(pattern, err)
+		}
+		files = append(files, found...)
+	}
+	for _, name := range []string{"cmd_cloud_link", "cmd_export", "form_up", "usage_doctor"} {
+		files = append(files, "../../cmd/herdsman/"+name+".go")
 	}
 	used := map[string]bool{}
-	for _, file := range append(files, "admincli.go", "daemon.go", "version.go", "client.go", "stale_setup.go") {
+	for _, file := range append(files, "advice.go", "msgcli.go", "route.go", "admincli.go", "daemon.go", "version.go", "client.go", "stale_setup.go") {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
@@ -585,7 +589,7 @@ func TestNoTextWritesACommandByItself(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if used[text] = true; command.MatchString(text) && allowed[text] == "" {
+				if used[text] = true; command.MatchString(text) && allowed[text] == "" && !strings.HasPrefix(text, "usage: ") {
 					t.Errorf("%s has %q", file, text)
 				}
 			}

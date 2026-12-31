@@ -131,11 +131,12 @@ func systemUsageChecks() []doctor.Check {
 			return askUsageStatus(ctx, dialUsage, daemonInstalled)
 		}),
 	}
+	facts.Status, facts.Start, facts.Note = daemonAdvice().Commands()
 	packages := checks.Packages{OS: runtime.GOOS, LookPath: exec.LookPath}
 	return []doctor.Check{
 		checks.SettingsCheck{Facts: facts},
 		checks.KeychainCheck{OS: runtime.GOOS, Probe: probeKeychain(systemKeychain), Packages: packages},
-		checks.ReceiverCheck{Facts: facts, OS: runtime.GOOS, FreePort: freeReceiverPort},
+		checks.ReceiverCheck{Facts: facts, FreePort: freeReceiverPort},
 		checks.ProviderCheck{Facts: facts, Reach: reachProvider},
 		checks.SignInCheck{Facts: facts},
 		checks.CollectorCheck{Facts: facts, Ask: askCollector},

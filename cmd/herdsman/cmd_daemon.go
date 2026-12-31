@@ -53,6 +53,9 @@ func daemonEnv(stdin io.Reader, stdout, stderr io.Writer) *daemon.AdminEnv {
 		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0])}
 }
 
+// daemonAdvice is about the daemon that the environment names.
+func daemonAdvice() daemon.Advice { return daemonEnv(nil, nil, nil).Advice("") }
+
 // daemonEndLimit is more than the sum of the steps of the daemon's stop.
 const daemonEndLimit = 20 * time.Second
 

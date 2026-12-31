@@ -90,11 +90,11 @@ func (c *Client) Hello(ctx context.Context) (Hello, error) {
 }
 
 // helloError sorts a failed hello. A daemon that answers but has no such method
-// is an older daemon, so the fix is the same as for any older daemon.
+// is of another version, most likely an older one, but it does not say which.
 func helloError(err error) error {
 	var failure *rpc.Error
 	if errors.As(err, &failure) && failure.Code != rpc.DeadlineExceeded && failure.Code != rpc.Canceled && !failure.Detail(&corev1.Error{}) {
-		return versionErr("version_mismatch", "daemon", "The herdsman daemon is older than this client and does not answer its hello. Restart it to load the installed binary: herdsman daemon restart.")
+		return versionErr("version_mismatch", "daemon", "The herdsman daemon does not know the hello of this client, so its version is not known.")
 	}
 	mapped := callError(err)
 	if _, isAPI := AsAPIError(mapped); !isAPI && !IsDown(mapped) {

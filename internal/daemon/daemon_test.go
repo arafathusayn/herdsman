@@ -134,7 +134,7 @@ func TestClientRefusesOlderDaemon(t *testing.T) {
 	defer c.Close()
 	_, err := c.Do(context.Background(), "GET", "/v1/health", nil, nil)
 	e, ok := AsAPIError(err)
-	if !ok || e.Update != "daemon" || !strings.Contains(e.Message, "herdsman daemon restart") {
+	if !ok || e.Update != "daemon" || !strings.Contains(e.Message, "is older than this client") {
 		t.Fatalf("got %v", err)
 	}
 }

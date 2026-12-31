@@ -54,6 +54,8 @@ type AdminEnv struct {
 	// Watch starts the watchdog of `daemon run` (nil: none). stop asks the
 	// daemon to end. A code that is not 0 is a setting that is wrong.
 	Watch func(privateHome string, stderr io.Writer, stop func()) (w Watch, code int)
+	// advice goes with a failure; status has none, because it judges the daemon itself.
+	advice Advice
 }
 
 // Watch is a watchdog that runs beside the daemon.
@@ -113,6 +115,7 @@ func (a *AdminEnv) out(v any, text string) {
 
 func (a *AdminEnv) fail(err error) int {
 	if e, ok := AsAPIError(err); ok {
+		e = a.advice.explained(e)
 		if a.JSON {
 			b, _ := encode(errorBody{Error: e})
 			fmt.Fprintln(a.Stdout, string(b))
@@ -133,11 +136,12 @@ func (a *AdminEnv) fail(err error) int {
 	if IsDown(err) {
 		code, exit = "daemon_down", 75
 	}
+	text := a.advice.Explain(err)
 	if a.JSON {
-		b, _ := encode(errorBody{Error: &APIError{Code: code, Message: err.Error()}})
+		b, _ := encode(errorBody{Error: &APIError{Code: code, Message: text}})
 		fmt.Fprintln(a.Stdout, string(b))
 	}
-	fmt.Fprintf(a.Stderr, "herdsman daemon: %v\n", err)
+	fmt.Fprintf(a.Stderr, "herdsman daemon: %s\n", text)
 	return exit
 }
 
@@ -207,6 +211,9 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	defer c.Close()
 	ctx := context.Background()
 	cmd, rest := rest[0], rest[1:]
+	if cmd != "status" {
+		a.advice = a.Advice(option)
+	}
 	switch cmd {
 	case "install", "uninstall", "start", "stop", "restart", "status":
 		// The lifecycle commands take no arguments: an unexpected one is

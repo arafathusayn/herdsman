@@ -48,7 +48,7 @@ func init() {
 
 // exportWithoutADaemon stands in for the plain advice to start the daemon. A start would
 // convert the very data that somebody wants to save before an upgrade.
-const exportWithoutADaemon = "the daemon is not running (socket %s), and only a running daemon can export. Do not start it yet if you replaced the program since it last ran: a start can convert the data of an earlier herdsman for good. To be able to go back, put the earlier version back, start its daemon and export with it. Otherwise start the daemon with: herdsman daemon start"
+const exportWithoutADaemon = "the daemon is not running (socket %s), and only a running daemon can export. Do not start it yet if you replaced the program since it last ran: a start can convert the data of an earlier herdsman for good. To be able to go back, put the earlier version back, start its daemon and export with it. If you did not replace it, you can start it"
 
 func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := verbFlags("export", stderr)
@@ -73,7 +73,7 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	defer closeService()
 	result, err := service.Export(context.Background(), &daemonv1.ExportRequest{Dest: dest, LeaveOut: without})
 	if down, missing := errors.AsType[*rpc.NotRunningError](err); missing {
-		return fail(stderr, fmt.Errorf(exportWithoutADaemon, down.Socket))
+		return fail(stderr, errors.New(daemonAdvice().Missing(fmt.Sprintf(exportWithoutADaemon, down.Socket), down.Socket)))
 	}
 	if err != nil {
 		return fail(stderr, err)
@@ -93,7 +93,7 @@ func runExport(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "herdsman: warning: not in the export: %s, which clean set aside with snapshot %s of task %s; copy it yourself before you delete the project, because work that was never pushed can be only there\n", what, r.GetSnapshot(), r.GetTask())
 	}
 	if !result.GetRepositoriesChecked() {
-		fmt.Fprintln(stderr, "herdsman: warning: the daemon that runs is older and cannot say which Git repositories, set aside by clean with a snapshot, are not in the export; keep them yourself, or run herdsman daemon restart and export again")
+		fmt.Fprintln(stderr, "herdsman: warning: "+daemonAdvice().Look("the daemon that runs is older and cannot say which Git repositories, set aside by clean with a snapshot, are not in the export; keep them yourself, and take a new folder when you export again with a newer daemon"))
 	}
 	if *asJSON {
 		data, err := json.Marshal(struct {

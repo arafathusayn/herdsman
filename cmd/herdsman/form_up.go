@@ -179,7 +179,7 @@ func withoutDaemon(plan string) string {
 	}
 	return "There is no plan to show, because the daemon is not running.\n" +
 		"Enter starts the daemon and then the route, without showing a plan.\n" +
-		"To see the plan first, press Esc, run herdsman daemon start, and try again."
+		"To see the plan first, press Esc, and try again when the daemon runs."
 }
 
 func openUpForm(args *[]string, stdin io.Reader, stdout, stderr io.Writer) (int, bool) {

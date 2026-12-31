@@ -61,12 +61,13 @@ func (m *machine) lookPath(name string) (string, error) {
 
 func (m *machine) all() []doctor.Check {
 	ask := func(context.Context) (*daemonv1.UsageServiceStatusResponse, error) { return m.daemon, m.gone }
-	facts := checks.Facts{Settings: func(context.Context) (checks.Settings, error) { return m.settings, m.broken }, Daemon: ask}
+	facts := checks.Facts{Settings: func(context.Context) (checks.Settings, error) { return m.settings, m.broken }, Daemon: ask,
+		Status: "herdsman daemon status", Start: "herdsman daemon start", Note: "It replaces the file"}
 	packages := checks.Packages{OS: m.os, LookPath: m.lookPath}
 	return []doctor.Check{
 		checks.SettingsCheck{Facts: facts},
 		checks.KeychainCheck{OS: m.os, Probe: func(context.Context) error { return m.keychain }, Packages: packages},
-		checks.ReceiverCheck{Facts: facts, OS: m.os, FreePort: func() (int, error) {
+		checks.ReceiverCheck{Facts: facts, FreePort: func() (int, error) {
 			if m.noPort {
 				return 0, errors.New("none")
 			}
@@ -146,23 +147,23 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"Linux, something else":  {linux(func(m *machine) { m.keychain = errors.New("x") }), "keychain", doctor.Failed, "busctl --user status org.freedesktop.secrets", "does not work"},
 		"Linux, nobody can tell": {linux(func(m *machine) { m.keychain = checks.ErrUnknown }), "keychain", doctor.Skipped, "seahorse", "whether it is locked"},
 
-		"macOS, no daemon":       {func(m *machine) { m.gone = checks.ErrDown }, "receiver", doctor.Failed, "herdsman daemon start", "LaunchAgent"},
-		"Linux, no daemon":       {linux(func(m *machine) { m.gone = checks.ErrDown }), "receiver", doctor.Failed, "herdsman daemon start", "systemd user unit"},
-		"macOS, not installed":   {func(m *machine) { m.gone = checks.ErrNotInstalled }, "receiver", doctor.Failed, "herdsman daemon install", "LaunchAgent"},
-		"an older daemon":        {func(m *machine) { m.gone = checks.ErrOtherVersion }, "receiver", doctor.Failed, "herdsman daemon restart", "another version"},
+		"macOS, no daemon":       {func(m *machine) { m.gone = checks.ErrDown }, "receiver", doctor.Failed, "herdsman daemon start", "the daemon is not running. It replaces the file"},
+		"Linux, no daemon":       {linux(func(m *machine) { m.gone = checks.ErrDown }), "receiver", doctor.Failed, "herdsman daemon start", "the daemon is not running. It replaces the file"},
+		"macOS, not installed":   {func(m *machine) { m.gone = checks.ErrNotInstalled }, "receiver", doctor.Failed, "herdsman daemon start", "the daemon is not installed. It replaces the file"},
+		"an older daemon":        {func(m *machine) { m.gone = checks.ErrOtherVersion }, "receiver", doctor.Failed, "herdsman daemon status", "another version"},
 		"a daemon with an error": {func(m *machine) { m.gone = errors.New("PRIVATE") }, "receiver", doctor.Failed, "herdsman usage status", "the command shows why"},
-		"a daemon that hangs":    {func(m *machine) { m.gone = checks.ErrStuck }, "receiver", doctor.Failed, "herdsman daemon restart", "does not answer"},
+		"a daemon that hangs":    {func(m *machine) { m.gone = checks.ErrStuck }, "receiver", doctor.Failed, "herdsman daemon status", "does not answer"},
 		"the port is taken":      {func(m *machine) { m.daemon.PortTaken, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman config set usage.receiver_port 14319 -c " + home, "port 14318"},
 		"and none is free":       {func(m *machine) { m.noPort, m.daemon.PortTaken = true, true }, "receiver", doctor.Failed, `"${EDITOR:-vi}" ` + home, "port 14318"},
 		"another problem": {func(m *machine) {
 			m.daemon.Problem = "the receiver cannot open its port, so nothing is reported: listen tcp"
-		}, "receiver", doctor.Failed, "herdsman daemon restart", "the receiver cannot open its port, so nothing is reported"},
-		"other settings":       {func(m *machine) { m.daemon.SettingsDigest = "e" }, "receiver", doctor.Failed, "herdsman daemon restart", "other usage settings"},
+		}, "receiver", doctor.Failed, "herdsman daemon status", "the receiver cannot open its port, so nothing is reported"},
+		"other settings":       {func(m *machine) { m.daemon.SettingsDigest = "e" }, "receiver", doctor.Failed, "herdsman daemon status", "it reads them when it is restarted"},
 		"a file of its own":    {func(m *machine) { m.daemon.SettingsDigest, m.settings.Named = "e", true }, "receiver", doctor.Failed, "unset HERDSMAN_CONFIG", "other usage settings"},
-		"it only inspects":     {func(m *machine) { m.daemon.Inspecting, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman daemon restart", "only inspects"},
+		"it only inspects":     {func(m *machine) { m.daemon.Inspecting, m.daemon.ReceiverPort = true, 0 }, "receiver", doctor.Failed, "herdsman daemon status", "only inspects"},
 		"it moved just now":    {func(m *machine) { m.daemon.ReceiverPort = 14320 }, "receiver", doctor.Failed, "herdsman usage doctor", "port 14320"},
-		"so no sign-in":        {func(m *machine) { m.daemon.SettingsDigest = "e" }, "sign-in", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
-		"and no queue":         {func(m *machine) { m.daemon.SettingsDigest = "e" }, "queue", doctor.Skipped, "herdsman daemon restart", "other usage settings"},
+		"so no sign-in":        {func(m *machine) { m.daemon.SettingsDigest = "e" }, "sign-in", doctor.Skipped, "herdsman daemon status", "other usage settings"},
+		"and no queue":         {func(m *machine) { m.daemon.SettingsDigest = "e" }, "queue", doctor.Skipped, "herdsman daemon status", "other usage settings"},
 		"closed, nobody there": {func(m *machine) { m.daemon.ReceiverPort = 0 }, "receiver", doctor.Skipped, "herdsman auth login --org acme", "signed in"},
 
 		"no provider":      {func(m *machine) { m.provider = map[string]error{issuer: errors.New("it does not answer")} }, "provider", doctor.Failed, "curl -sSv https://id.example.org", "does not answer"},
@@ -171,9 +172,9 @@ func TestEachFailureHasItsOwnNextStep(t *testing.T) {
 		"nobody signed in": {func(m *machine) { m.org().SignIn = "signed_out" }, "sign-in", doctor.Failed, "herdsman auth login --org acme", "nobody"},
 		"it ended":         {func(m *machine) { m.org().SignIn = "ended" }, "sign-in", doctor.Failed, "herdsman auth login --org acme", "ended"},
 		"the wrong domain": {func(m *machine) { m.org().SignIn, m.org().OtherSettings = "ended", true }, "sign-in", doctor.Failed, "herdsman auth login --org acme", "the sign-in does not match the provider, client or required claims, such as the domain, in the settings; sign in with an account of example.org"},
-		"not compared":     {func(m *machine) { m.org().Unchecked = true }, "sign-in", doctor.Failed, "herdsman daemon restart", "keychain"},
+		"not compared":     {func(m *machine) { m.org().Unchecked = true }, "sign-in", doctor.Failed, "herdsman daemon status", "keychain"},
 		"it left the file": {func(m *machine) { m.org().SignIn = "not_set_up" }, "sign-in", doctor.Skipped, "herdsman auth logout --org acme", "any more"},
-		"it does not know": {func(m *machine) { m.gone = checks.ErrDown }, "sign-in", doctor.Skipped, "herdsman daemon start", "only the daemon"},
+		"it does not know": {func(m *machine) { m.gone = checks.ErrDown }, "sign-in", doctor.Skipped, "herdsman daemon start", "it gave no answer. It replaces the file"},
 		"not reachable":    {func(m *machine) { m.away = errors.New("the address did not answer in time") }, "collector", doctor.Failed, "curl -sSv https://collector.example.org", "the address did not answer in time"},
 		"a certificate":    {func(m *machine) { m.away = checks.ErrCertificate }, "collector", doctor.Failed, "openssl s_client -connect collector.example.org:443 -servername collector.example.org </dev/null", "shows it"},
 		"identity refused": {func(m *machine) { m.address().Fix = "access" }, "collector", doctor.Failed, "herdsman usage status --org acme", "did not accept your sign-in"},
@@ -313,7 +314,7 @@ func TestAnAnswerIsNotYetAnAcceptance(t *testing.T) {
 		"the sign-in ended":   {func(m *machine) { m.org().SignIn = "ended" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
 		"refused, then ended": {func(m *machine) { m.org().SignIn, m.address().Fix = "ended", "access" }, doctor.Failed, signIn, "it answers, but the sign-in has ended"},
 		"no new token":        {func(m *machine) { m.address().Fix = "sign_in" }, doctor.Failed, wait, "the last try found no sign-in"},
-		"not compared yet":    {func(m *machine) { m.org().Unchecked = true }, doctor.Skipped, "herdsman daemon restart", "keychain"},
+		"not compared yet":    {func(m *machine) { m.org().Unchecked = true }, doctor.Skipped, "herdsman daemon status", "keychain"},
 		"no access any more":  {func(m *machine) { m.address().Fix = "access" }, doctor.Failed, wait, "did not accept your sign-in. It last took a report at " + took + ". herdsman tries again by itself, normally in about an hour"},
 		"never had access":    {func(m *machine) { m.address().Fix, m.address().LastSuccess = "access", 0 }, doctor.Failed, wait, "it answers, but it did not accept your sign-in. herdsman tries again by itself, normally in about an hour"},
 		"all refused": {func(m *machine) {
@@ -407,7 +408,7 @@ func TestAClosedPortWaitsForTheKeychain(t *testing.T) {
 			}
 			next, detail := "herdsman auth login --org acme", "somebody is signed in"
 			if unchecked {
-				next, detail = "herdsman daemon restart", "keychain"
+				next, detail = "herdsman daemon status", "keychain"
 			}
 			if f.State != doctor.Skipped || f.Next != next || !strings.Contains(f.Detail, detail) || unchecked == strings.Contains(f.Detail, "deletes") {
 				t.Errorf("unchecked %v: %+v", unchecked, f)

@@ -484,7 +484,7 @@ func TestPlanIDCoversAnUnreadablePlan(t *testing.T) {
 }
 
 func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
-	if got := withoutDaemon("herdsman: " + (&rpc.NotRunningError{Socket: "/x/run/daemon.sock"}).Error()); !strings.Contains(got, "There is no plan") || !strings.Contains(got, "Enter starts the daemon") {
+	if got := withoutDaemon("herdsman: " + (&rpc.NotRunningError{Socket: "/x/run/daemon.sock"}).Error()); !strings.Contains(got, "There is no plan") || !strings.Contains(got, "Enter starts the daemon") || strings.Contains(got, "herdsman daemon") {
 		t.Errorf("got %q", got)
 	}
 	if got := withoutDaemon("start route r1"); got != "start route r1" {

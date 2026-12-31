@@ -155,25 +155,41 @@ func (s *Supervisor) replaces() string {
 	return fmt.Sprintf("It replaces the service file %s, also your own changes in it", s.UnitPath())
 }
 
-// serviceAdvice is what a person can do about a service that this herdsman did not start, by the
+// way is one command for a person: why it is this one, the words before it, and what it takes.
+type way struct{ why, lead, command, warning string }
+
+func (p way) String() string {
+	text := p.lead + ": " + p.command
+	if p.why != "" {
+		text = p.why + ". " + text
+	}
+	if p.warning != "" {
+		text += ". " + p.warning
+	}
+	return text
+}
+
+func (s *Supervisor) serviceAdvice(verb string) string { return s.serviceWay(verb).String() }
+
+// serviceWay is what a person can do about a service that this herdsman did not start, by the
 // service file that is there. verb is for a file that is surely for this program and folder: it
 // keeps what a person changed in it. An install puts the service into this folder and writes the
 // file anew, so it is named only when there is none, or when it is surely another program's here.
-func (s *Supervisor) serviceAdvice(verb string) string {
+func (s *Supervisor) serviceWay(verb string) way {
 	if _, err := os.Lstat(s.UnitPath()); errors.Is(err, os.ErrNotExist) {
-		return "To install and start it: " + s.command("install")
+		return way{lead: "To install and start it", command: s.command("install")}
 	}
 	u := s.installedUnit()
 	this, another := u.runs(s.Binary, s.PrivateHome)
 	switch {
 	case this:
-		return "To " + verb + " it with the service file that is there: " + s.command(verb)
+		return way{lead: "To " + verb + " it with the service file that is there", command: s.command(verb)}
 	case another:
-		return fmt.Sprintf("The service file is for another program, %s. To have a service for this one: %s. %s, and restarts the daemon", u.program, s.command("install"), s.replaces())
+		return way{"The service file is for another program, " + u.program, "To have a service for this one", s.command("install"), s.replaces() + ", and restarts the daemon"}
 	case u.folder != "" && !sameFolder(u.folder, s.PrivateHome):
-		return fmt.Sprintf("The service file %s is for the private home %s. Look at that daemon with: %s", s.UnitPath(), u.folder, s.commandFor(u.folder, "status"))
+		return way{why: fmt.Sprintf("The service file %s is for the private home %s", s.UnitPath(), u.folder), lead: "Look at that daemon with", command: s.commandFor(u.folder, "status")}
 	}
-	return fmt.Sprintf("It is not known what the service file %s is for, so look at it before you change anything. %s", s.UnitPath(), s.lookHere())
+	return way{why: fmt.Sprintf("It is not known what the service file %s is for, so look at it before you change anything", s.UnitPath()), lead: "Look at the daemon with", command: s.command("status")}
 }
 
 // otherFolder is an error when the installed unit surely runs the daemon in another private home

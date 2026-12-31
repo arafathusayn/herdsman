@@ -282,7 +282,7 @@ func (r *Route) do(ctx context.Context, fn func() *APIError) *APIError {
 // any due rotation is done.
 func (r *Route) runOp(fn func() *APIError) *APIError {
 	if r.degraded.Load() {
-		return Errf("busy", "route %s is degraded after repeated failures; run herdsman daemon restart", r.name)
+		return Errf("busy", "route %s is degraded after repeated failures; restart the daemon", r.name)
 	}
 	if r.removed {
 		return Errf("unknown_route", "route %s was removed", r.name)
@@ -316,7 +316,7 @@ func (r *Route) waitingWork() *APIError {
 		// An intake whose journal tail is unknown, or whose files failed,
 		// holds every later operation.
 		if r.degraded.Load() {
-			return Errf("busy", "route %s is degraded after repeated failures; run herdsman daemon restart", r.name)
+			return Errf("busy", "route %s is degraded after repeated failures; restart the daemon", r.name)
 		}
 		if e := r.finishUnfinished(); e != nil {
 			return e

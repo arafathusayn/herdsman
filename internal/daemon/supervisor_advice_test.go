@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
 // A bare herdsman is only for the one that a shell finds first.
@@ -116,6 +118,17 @@ func TestEveryAdviceIsFollowed(t *testing.T) {
 			return c.ensureSays()
 		},
 		"cloud login": func(_ *testing.T, c *ensureCase, _ func(...string) string) string { return c.ensureSays() },
+		"another command, no daemon": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
+			return c.advice().Explain(&DownError{Err: &rpc.NotRunningError{Socket: SocketPath(c.ph)}})
+		},
+		"another command, an older daemon": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
+			asService(c)
+			return c.advice().Explain(ClientCheck(testVersion, Hello{DaemonVersion: older}))
+		},
+		"another command, a daemon by hand that does not answer": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
+			c.start()
+			return c.advice().Explain(&DownError{Err: context.DeadlineExceeded})
+		},
 		"a restart outside the service manager": func(_ *testing.T, c *ensureCase, _ func(...string) string) string {
 			return c.s.backToTheService(true)
 		},
@@ -129,17 +142,20 @@ func TestEveryAdviceIsFollowed(t *testing.T) {
 	files := []string{"none", "own", "own, changed", "another program", "another folder", "no folder"}
 	// The commands that each place names, in the order of files.
 	verbs := map[string][]string{
-		"start, an older daemon answers":        {"status", "restart", "restart", "install", "start install", "status"},
-		"status, an older daemon answers":       {"", "restart", "restart", "install", "", ""},
-		"status, an older daemon by hand":       {"restart", "restart", "restart", "restart", "", ""},
-		"start, nothing runs":                   {"install", "", "", "", "start install", ""},
-		"start, a daemon by hand":               {"stop", "stop", "stop", "stop", "status", "status"},
-		"cloud login, older data":               {"install", "start", "start", "install", "status", "status"},
-		"cloud login, data that cannot be read": {"install", "start", "start", "install", "status", "status"},
-		"cloud login":                           {"", "", "start", "install", "status", "status"},
-		"a restart outside the service manager": {"status", "stop start", "stop start", "stop install", "status", "status"},
-		"such a restart that failed":            {"status", "status", "status", "status", "status", "status"},
-		"a restart of the service that failed":  {"status", "", "status", "status", "status", "status"},
+		"start, an older daemon answers":                         {"status", "restart", "restart", "install", "start install", "status"},
+		"status, an older daemon answers":                        {"", "restart", "restart", "install", "", ""},
+		"status, an older daemon by hand":                        {"restart", "restart", "restart", "restart", "", ""},
+		"start, nothing runs":                                    {"install", "", "", "", "start install", ""},
+		"start, a daemon by hand":                                {"stop", "stop", "stop", "stop", "status", "status"},
+		"cloud login, older data":                                {"install", "start", "start", "install", "status", "status"},
+		"cloud login, data that cannot be read":                  {"install", "start", "start", "install", "status", "status"},
+		"cloud login":                                            {"", "", "start", "install", "status", "status"},
+		"another command, no daemon":                             {"run", "start", "start", "install", "status", "status"},
+		"another command, an older daemon":                       {"status", "status", "status", "status", "status", "status"},
+		"another command, a daemon by hand that does not answer": {"status", "status", "status", "status", "status", "status"},
+		"a restart outside the service manager":                  {"status", "stop start", "stop start", "stop install", "status", "status"},
+		"such a restart that failed":                             {"status", "status", "status", "status", "status", "status"},
+		"a restart of the service that failed":                   {"status", "", "status", "status", "status", "status"},
 	}
 	if len(verbs) != len(places) {
 		t.Fatal("a place without its commands")
@@ -190,6 +206,14 @@ func TestTheAdviceForAnUnclearServiceFile(t *testing.T) {
 			}
 		}
 	}
+}
+
+// advice is that of a command which is about the folder of this test.
+func (c *ensureCase) advice() Advice {
+	a := &AdminEnv{Getenv: func(name string) string {
+		return map[string]string{"HOME": c.s.Home, "HERDSMAN_PRIVATE_HOME": c.s.Plain}[name]
+	}, Version: testVersion, Supervisor: c.s}
+	return a.Advice(c.ph)
 }
 
 func (c *ensureCase) ensureSays() string {
