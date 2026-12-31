@@ -607,7 +607,7 @@ func TestStatusHasTheLastPercentages(t *testing.T) {
 	s.d.cfg.HoldUsage = true
 	s.mustLogIn(p, "acme")
 	limit := func(id, name string, percent float64, reset time.Duration) usage.Event {
-		return usage.Event{ID: id, Name: usage.EventLimit, Attributes: map[string]any{"service": "claude", "plan": "team", "limit.name": name, "limit.window_seconds": 18000,
+		return usage.Event{ID: id, Name: usage.EventLimit, Service: "claude", Attributes: map[string]any{"service": "claude", "plan": "team", "limit.name": name, "limit.window_seconds": 18000,
 			"limit.used_percent": percent, "limit.resets_at": s.d.now().Add(reset).Format(time.RFC3339Nano)}}
 	}
 	s.report("acme", limit("1", "five_hour", 40, time.Hour), limit("2", "five_hour", 41.5, time.Hour), limit("3", "seven_day", 90, -time.Hour))
