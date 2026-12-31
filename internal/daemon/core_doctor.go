@@ -54,7 +54,7 @@ func (c *coreRuntime) doctor(ctx context.Context, endpoint string, app *herdrapp
 	} else {
 		check("core-version", "warn", fmt.Sprintf("herdr-core %s at protocol generation %d is not the tested version; %s", hello.Version, hello.Generation, compatibleVersions()))
 	}
-	if r, _ := c.reconciler(endpoint); r != nil {
+	if r := c.followed(endpoint); r != nil {
 		if frozen, why := r.Frozen(); frozen {
 			check("core-identity", "fail", why)
 		}
