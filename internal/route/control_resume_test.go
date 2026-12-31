@@ -470,6 +470,23 @@ func TestUpAgainAfterARestartOfHerdrKeepsTheServiceID(t *testing.T) {
 	}
 }
 
+// A shell that stays busy ends the resume. The next one starts the agent in the same pane.
+func TestAResumeAfterABusyShell(t *testing.T) {
+	s := newStoppedRoute(t)
+	s.fix.Fail("agent.start", "agent_pane_busy")
+	op := s.resume()
+	pane := s.world.PaneByLabel("adjutant")
+	if op.State != ops.OpFailed || pane == "" || !strings.Contains(op.Reason, "run the same command again when the pane "+pane+" shows a prompt") {
+		t.Fatalf("%s: %s", op.State, op.Reason)
+	}
+	s.fix.Fail("agent.start", "")
+	s.ends(s.resume(), ops.OpDone)
+	s.wantLabels(1, routeLabels...)
+	if got := s.world.PaneByLabel("adjutant"); got != pane {
+		t.Errorf("the adjutant is in the pane %s, and was refused in %s", got, pane)
+	}
+}
+
 // The pane that has the id and the label can be in another workspace. No advice names it then.
 func TestUpAgainNamesNoPaneOfAnotherWorkspace(t *testing.T) {
 	r := newRig(t)

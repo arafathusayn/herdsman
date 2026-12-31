@@ -8,6 +8,7 @@ package legacytui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -156,7 +157,7 @@ func (p *Provider) EnsureExecution(ctx context.Context, in runtime.Intent) (runt
 	if p.report != nil {
 		args, started = p.report.Prepare(ctx, runtime.AgentStart{Endpoint: p.socket, Pane: pane, Name: in.Name, Kind: in.Kind, Cwd: in.Cwd, Args: args})
 	}
-	a, err := p.c.AgentStart(ctx, in.Name, in.Kind, pane, args, int(in.Timeout.Milliseconds()))
+	a, err := p.start(ctx, in, pane, args)
 	started(ctx, err)
 	if err != nil {
 		if conflict != "" {
@@ -172,6 +173,38 @@ func (p *Provider) EnsureExecution(ctx context.Context, in runtime.Intent) (runt
 		got.Kind = in.Kind
 	}
 	return runtime.Ensured{Outcome: runtime.OutcomeCreated, Execution: got}, nil
+}
+
+// The shell of a new pane is not ready at once.
+const (
+	shellWait  = 10 * time.Second
+	shellPause = 100 * time.Millisecond
+)
+
+// start starts the agent, and asks again for a while when herdr says that the pane's shell is
+// not ready. With this answer herdr has started nothing. No other answer says that so surely,
+// so none of them is asked again.
+func (p *Provider) start(ctx context.Context, in runtime.Intent, pane string, args []string) (herdr.Agent, error) {
+	wait := shellWait
+	if in.Timeout > 0 {
+		wait = min(wait, in.Timeout)
+	}
+	end := time.NewTimer(wait)
+	defer end.Stop()
+	for {
+		a, err := p.c.AgentStart(ctx, in.Name, in.Kind, pane, args, int(in.Timeout.Milliseconds()))
+		var he *herdr.Error
+		if !errors.As(err, &he) || he.Code != "agent_pane_busy" {
+			return a, err
+		}
+		select {
+		case <-ctx.Done():
+			return a, fmt.Errorf("%w; %w", err, ctx.Err())
+		case <-end.C:
+			return a, fmt.Errorf("%w; run the same command again when the pane %s shows a prompt", err, pane)
+		case <-time.After(shellPause):
+		}
+	}
 }
 
 // Observe implements runtime.Provider. The TUI keeps no change log for this
