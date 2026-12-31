@@ -129,21 +129,24 @@ func (o *opening) close() {
 // stopUsage ends all that can change a queue or a session: first what is inside the gate, and
 // then the port, the agents in the app, the senders and the sessions. What hangs is left
 // behind, and none of the others waits for it. It finds its tracker or the database closed when
-// it comes back, and changes nothing. clean says that nothing was left behind.
+// it comes back, and changes nothing. clean says that nothing was left behind. Only then the
+// next daemon gets the sessions.
 func (d *Daemon) stopUsage() (clean bool) {
 	u := &d.usage
 	u.gate.close()
 	inside := endsWithin(u.gate.left()-u.gate.closing(), func() { <-u.gate.empty })
+	var file publication
 	ended := endsWithin(max(u.gate.left(), u.gate.closing()), func() {
 		var all sync.WaitGroup
 		all.Go(u.opening.close)
 		all.Go(d.usageApp.close)
 		all.Go(d.stopReports)
 		all.Wait()
-		u.stop(d.logf)
+		d.leaveUsage(inside, &file)
 	})
+	file.drop()
 	if !inside || !ended {
-		d.logf("usage: something does not end, so the daemon ends without it")
+		d.logf("usage: something does not end, so the daemon ends without it, and its sessions do not go on after the next start")
 	}
 	return inside && ended
 }

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -26,7 +25,6 @@ import (
 	"github.com/arafathusayn/herdsman/internal/usage/outbox"
 	"github.com/arafathusayn/herdsman/internal/usage/receiver"
 	"github.com/arafathusayn/herdsman/internal/usage/send"
-	"github.com/arafathusayn/herdsman/internal/usage/tools"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	configv1 "github.com/arafathusayn/herdsman/sdk/config/v1"
 )
@@ -77,6 +75,14 @@ type usageReceiver struct {
 	// could not be read while they counted.
 	passed map[string]usage.Rules
 	lost   map[string]time.Time // the losses that the log has already
+	// held are those with sessions of the last daemon, until their sign-in is checked.
+	held map[string]bool
+	// stale says why the sessions of the last daemon can still count at the next start. Then
+	// this one reports nothing, or that would be reported twice. run is the name of this
+	// daemon in daemon.json, once it has one. Nothing of one that is nameless goes on.
+	stale    error
+	run      string
+	nameless bool
 	// applied are the settings that all of this fits, or nil. read is the number of
 	// the read that they came from.
 	applied  *configv1.Usage
@@ -101,6 +107,8 @@ type counted struct {
 	key            usage.SessionKey
 	service, agent string
 	begun          bool
+	url            string   // where its tool sends to
+	asks           []string // the organisations where one of the last daemon is not taken up yet
 	// secret is only there for a launch on core that is not registered yet, because
 	// its tool gets it with the registration.
 	secret string
@@ -192,21 +200,24 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		if _, there := now[name]; !there && settings != nil {
 			u.drop(name)
 		} else if !settings.GetEnabled() {
+			delete(u.held, name)
 			d.pauseUsage(u, name)
 		}
 	}
 	u.containers = settings.GetSandboxPrograms()
-	d.mu.Lock()
-	db = d.acctDB
-	d.mu.Unlock()
-	if db == nil {
+	if db = d.usageDB(); db == nil {
 		return ""
+	}
+	if u.stale != nil {
+		u.close()
+		return u.stale.Error()
 	}
 	people := map[string]usage.Person{} // those that get reports now
 	for name, rules := range now {
 		if !d.signInChecked(name) {
 			continue // checkUsage runs again after the comparison.
 		}
+		delete(u.held, name)
 		held, found, err := store.ReadUsagePerson(db, name)
 		if err != nil {
 			u.close()
@@ -223,7 +234,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		}
 	}
 	for name := range u.orgs {
-		if _, there := people[name]; !there {
+		if _, there := people[name]; !there && !u.held[name] {
 			d.pauseUsage(u, name)
 		}
 	}
@@ -243,6 +254,9 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		u.close()
 		return "the reports that wait cannot be checked: " + err.Error()
 	}
+	if len(people) > 0 {
+		d.nameRun()
+	}
 	for name, who := range people {
 		if u.group.Open(name) {
 			continue
@@ -251,7 +265,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 			u.orgs = map[string]usage.Person{}
 		}
 		u.orgs[name] = who
-		u.group.Put(name, usage.New(u.changes.Outbox(db, name), usage.InRAM(), tools.All(), now[name], d.now))
+		u.group.Put(name, d.newTracker(db, name, usage.InRAM(), now[name]))
 	}
 	u.applied = proto.CloneOf(settings)
 	u.sending = map[send.Name]usage.Person{}
@@ -260,7 +274,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 			u.sending[send.Name{Org: name, Endpoint: endpoint}] = who
 		}
 	}
-	if len(people) == 0 {
+	if len(people)+len(u.held) == 0 {
 		u.close()
 		clear(u.sessions)
 		return ""
@@ -270,6 +284,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		port = int(settings.GetReceiverPort())
 	}
 	if u.server != nil && u.port == port {
+		d.resumeUsage(u, db, people)
 		return ""
 	}
 	u.close()
@@ -281,6 +296,7 @@ func (d *Daemon) applyUsage(u *usageReceiver, settings *configv1.Usage, err erro
 		return "the receiver cannot open its port, so nothing is reported: " + err.Error()
 	}
 	u.server, u.port = server, port
+	d.resumeUsage(u, db, people)
 	return ""
 }
 
@@ -347,6 +363,7 @@ func (d *Daemon) retryUsage() {
 // deletes what waits. The others go on.
 func (u *usageReceiver) drop(name string) {
 	delete(u.orgs, name)
+	delete(u.held, name)
 	_ = u.group.Purge(name) // Its memory ends with it.
 	u.group.Remove(name)
 	u.senders.Interrupt(name) // Not before: it reads the queue again, which still has everything.
@@ -541,7 +558,7 @@ func (u *usageReceiver) confirmIn(id, url string, at time.Time) error {
 	if err := u.group.Confirm(one.key, at); err != nil {
 		return err
 	}
-	one.begun, one.secret = true, ""
+	one.begun, one.secret, one.url = true, "", url
 	u.sessions[id] = one
 	return nil
 }
@@ -571,20 +588,4 @@ func (u *usageReceiver) endIn(execution string) {
 		delete(u.sessions, execution)
 		u.group.End(one.key)
 	}
-}
-
-// stop gives up the sessions, and says what is lost with them.
-func (u *usageReceiver) stop(logf func(format string, args ...any)) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.close()
-	if waiting := u.group.Waiting(); len(waiting) > 0 {
-		logf("usage: the daemon stops with reports that still wait, and they are lost: %s", strings.Join(waiting, ", "))
-	}
-	for name := range u.orgs {
-		u.group.Remove(name)
-		u.senders.Interrupt(name)
-	}
-	clear(u.orgs)
-	clear(u.sessions)
 }

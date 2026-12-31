@@ -78,6 +78,7 @@ func (s usageRPC) Status(_ context.Context, req *daemonv1.UsageServiceStatusRequ
 		going[state.Name] = state
 	}
 	d.usage.mu.Lock()
+	res.CountsMissingSince = d.info.UsageLostSince
 	if res.Enabled {
 		res.Problem, res.PortTaken = d.usage.problem, d.usage.taken
 		var services []string

@@ -41,6 +41,9 @@ message UsageServiceStatusResponse {
   // The sessions that are counted, but whose tool has sent no numbers yet. That is
   // usual at the beginning. When it lasts, the tool cannot send them.
   repeated UsageSilent no_numbers_yet = 9;
+  // Counts may be missing since then, in Unix seconds: a daemon did not end properly, and
+  // this was the last contact with it. 0 when none is known to be missing.
+  int64 counts_missing_since = 10;
 }
 
 // UsageSilent is a session whose tool has sent no numbers yet.

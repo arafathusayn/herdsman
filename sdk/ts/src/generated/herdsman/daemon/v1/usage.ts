@@ -45,6 +45,11 @@ export interface UsageServiceStatusResponse {
    * usual at the beginning. When it lasts, the tool cannot send them.
    */
   noNumbersYet?: UsageSilent[];
+  /**
+   * Counts may be missing since then, in Unix seconds: a daemon did not end properly, and
+   * this was the last contact with it. 0 when none is known to be missing.
+   */
+  countsMissingSince?: string;
 }
 
 /**

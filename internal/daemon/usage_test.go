@@ -480,7 +480,7 @@ func TestUsageStopsWithTheSignIn(t *testing.T) {
 	}
 	u.clock.Add(48 * time.Hour) // another day, on which a session would be news
 	for _, s := range []string{secret, idle} {
-		if err := u.limit(s, "org"); err != nil {
+		if err := u.limit(s, "org"); err != nil && !errors.Is(err, usage.ErrUnknown) { // It can be over already.
 			t.Fatal(err)
 		}
 	}

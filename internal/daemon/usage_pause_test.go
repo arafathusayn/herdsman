@@ -169,8 +169,8 @@ func TestTheDayOfAPauseIsNotComplete(t *testing.T) {
 	}
 }
 
-// Without a file, what waits when the daemon stops is gone. The log says so, also when it
-// was only paused.
+// What waits when the daemon stops goes on after the next start, unless the stop could not
+// finish. The log says which, also when it was only paused.
 func TestAStopSaysWhatIsLost(t *testing.T) {
 	for name, c := range map[string]struct {
 		before func(u *usageHarness)
@@ -186,23 +186,25 @@ func TestAStopSaysWhatIsLost(t *testing.T) {
 			u.d.checkUsage()
 		}, true, 1},
 	} {
-		t.Run(name, func(t *testing.T) {
-			u := newUsageHarness(t)
-			u.signIn("ada")
-			secret := u.begin("claude")
-			if c.waits {
-				allow := u.refuse("INSERT")
-				if u.limit(secret, "org") == nil {
-					t.Fatal("no error")
+		for say, ended := range map[string]bool{"they are lost": false, "they are tried again after the next start": true} {
+			t.Run(name+", "+say, func(t *testing.T) {
+				u := newUsageHarness(t)
+				u.signIn("ada")
+				secret := u.begin("claude")
+				if c.waits {
+					allow := u.refuse("INSERT")
+					if u.limit(secret, "org") == nil {
+						t.Fatal("no error")
+					}
+					allow()
 				}
-				allow()
-			}
-			c.before(u)
-			u.d.usage.stop(u.d.logf)
-			if n := strings.Count(u.logged(), "they are lost: acme"); n != c.lines {
-				t.Errorf("%d lines in the log:\n%s", n, u.logged())
-			}
-		})
+				c.before(u)
+				u.d.leaveUsage(ended, &publication{})
+				if n := strings.Count(u.logged(), say+": acme"); n != c.lines {
+					t.Errorf("%d lines in the log:\n%s", n, u.logged())
+				}
+			})
+		}
 	}
 }
 

@@ -285,6 +285,7 @@ func (d *Daemon) tidySignIns() {
 					d.checkUsage()
 				} else if ctx.Err() == nil {
 					failed.Store(true)
+					d.usage.group.Proceed(org) // The others do not wait for this one.
 					d.logf("usage: the keychain could not be compared with the sign-in for %s: %v", org, err)
 				}
 			})

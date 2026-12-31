@@ -117,6 +117,7 @@ type Daemon struct {
 	sem       chan struct{}
 	upgrading bool
 	started   time.Time
+	info      DaemonInfo // as it is on the disk; Start has it, and then usage.mu
 	acct      *os.File
 	ln        net.Listener
 	srv       *http.Server
@@ -420,6 +421,11 @@ type DaemonInfo struct {
 	PID      int    `json:"pid"`
 	Start    int64  `json:"start"`
 	Socket   string `json:"socket"`
+	// UsageRun names the last daemon that counted usage, so that a start sees whether what is
+	// left of its sessions is really of the last one. UsageLostSince is since when counts may be
+	// missing. A daemon that knows neither leaves both out, and the next one sees that too.
+	UsageRun       string `json:"usage_run,omitempty"`
+	UsageLostSince int64  `json:"usage_lost_since,omitempty"`
 }
 
 // validName checks a route or repository name: a path segment, by the
@@ -472,8 +478,10 @@ func (d *Daemon) Start() (err error) {
 		_ = os.Chmod(dir, 0o700)
 	}
 	d.started = d.now()
-	b, _ := encode(DaemonInfo{Version: d.cfg.Version, Protocol: Protocol, PID: os.Getpid(), Start: d.started.Unix(), Socket: SocketPath(d.cfg.PrivateHome)})
-	if err := writeDurable(filepath.Join(d.daemonDir(), "daemon.json"), append(b, '\n'), 0o600); err != nil {
+	d.info = d.readInfo()
+	if err := d.writeInfo(func(i *DaemonInfo) {
+		i.Version, i.Protocol, i.PID, i.Start, i.Socket = d.cfg.Version, Protocol, os.Getpid(), d.started.Unix(), SocketPath(d.cfg.PrivateHome)
+	}); err != nil {
 		return err
 	}
 	if err := d.openOps(); err != nil {
@@ -489,7 +497,6 @@ func (d *Daemon) Start() (err error) {
 		}
 		return d.listen()
 	}
-	d.touchHeartbeat()
 	coreCtx, coreCancel := context.WithCancel(context.Background())
 	d.coreCancel = coreCancel
 	if err := d.startCore(coreCtx); err != nil {
@@ -516,6 +523,8 @@ func (d *Daemon) Start() (err error) {
 	if err := d.listenWorker(); err != nil {
 		return err
 	}
+	d.takeUsage()
+	d.touchHeartbeat() // Not before: takeUsage wants to know when the last daemon was there.
 	d.sweepUsageFiles()
 	d.usageApp.unlinkSecrets()
 	d.tidySignIns()
