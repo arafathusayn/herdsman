@@ -78,9 +78,9 @@ type usageReceiver struct {
 	// held are those with sessions of the last daemon, until their sign-in is checked.
 	held   map[string]bool
 	answer *time.Timer // ends the wait for their checks
-	// stale says why the sessions of the last daemon can still count at the next start. Then
-	// this one reports nothing, or that would be reported twice, and leaves nothing. run is the
-	// name of this daemon. unused says that it counted nothing yet, and that its snapshot says so.
+	// stale says why the next start would take the sessions of the last daemon again, or would not
+	// notice a loss of this one. Then this one reports nothing and leaves nothing. run is the name
+	// of this daemon. unused says that it counted nothing yet, and that its snapshot says so.
 	stale  error
 	run    string
 	unused bool

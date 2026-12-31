@@ -220,6 +220,12 @@ func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 	if files, err := os.ReadDir(dir); err != nil || len(files) != len(theirs) {
 		t.Errorf("%v, %v", files, err)
 	}
+	if err := Remove(dir, "", now); err != nil { // Nobody was there before.
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "usage-.db")); err != nil {
+		t.Error(err)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, one, "of somebody"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +237,7 @@ func TestARemovedSnapshotLeavesNothing(t *testing.T) {
 	}
 	defer func(before func(*os.File) error) { fsync = before }(fsync)
 	fsync = func(*os.File) error { return errors.New("the disk does not answer") }
-	if Remove(dir, "00000000-0000-4000-8000-000000000000", now) == nil {
+	if Remove(dir, "00000000-0000-4000-8000-000000000000", now) == nil || Remove(dir, "", now) == nil {
 		t.Error("nobody knows whether it is gone, and it says so to nobody")
 	}
 }

@@ -513,6 +513,64 @@ func TestNothingCountsBeforeTheDiskSaysSo(t *testing.T) {
 	}
 }
 
+// The first daemon with a name cannot write it. Nobody would look for what it counts after a kill.
+func TestNothingCountsWithoutAnyName(t *testing.T) {
+	l := newLasting(t)
+	l.inner.stop()
+	l.d.info = l.d.readInfo()
+	err := l.d.writeInfo(func(i *DaemonInfo) { i.UsageRun = "" }) // As an older version leaves it.
+	for _, name := range l.snapshots() {
+		err = errors.Join(err, os.Remove(name))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := func(m os.FileMode) {
+		if err := os.Chmod(l.d.daemonDir(), m); err != nil {
+			t.Error(err)
+		}
+	}
+	l.inner.cfg.Crash = func(point string) {
+		switch point {
+		case "usage.read":
+			mode(0o500)
+		case "usage.void":
+			mode(0o700)
+		}
+	}
+	l.start()
+	l.inner.cfg.Crash = nil
+	res, err := usageRPC{l.d}.Status(t.Context(), &daemonv1.UsageServiceStatusRequest{})
+	if err != nil || l.open() || !strings.Contains(res.GetProblem(), "lost without a note") {
+		t.Errorf("open %v, %q, %v", l.open(), res.GetProblem(), err)
+	}
+	count := func() {
+		if l.secret, err = l.d.usage.reserve("another", "claude", "writer"); err == nil {
+			err = l.d.usage.confirm("another", l.d.usage.url(), l.d.now())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.uses(5)
+	}
+	if l.open() {
+		count()
+	}
+	killed := l.disk()
+	l.inner.stop()
+	l.inner.cfg.PrivateHome, l.inner.ph = killed, killed
+	l.start()
+	if n, _ := l.tokens("acme"); n != 0 && l.lostSince() == 0 {
+		t.Errorf("%v tokens were counted, and nobody says that the rest is lost", n)
+	}
+	if count(); l.lostSince() != 0 {
+		t.Errorf("lost since %d", l.lostSince())
+	}
+	if n, _ := l.tokens("acme"); n != 5 {
+		t.Errorf("%v tokens", n)
+	}
+}
+
 // disk copies the private home as it is now. A daemon that is killed leaves just that.
 func (l *lasting) disk() string {
 	l.t.Helper()
@@ -684,10 +742,16 @@ func (l *lasting) hangs(point string) (release func()) {
 			<-on
 		}
 	}
-	late.usage.gate.limit = 200 * time.Millisecond
+	late.usage.gate.limit = 3 * time.Second // It has to get to the point in that time.
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); l.inner.stop() }()
-	<-reached
+	select {
+	case <-reached:
+	case <-stopped:
+		l.t.Fatalf("the stop ended before %s", point)
+	case <-time.After(10 * time.Second):
+		l.t.Fatalf("the stop does not get to %s", point)
+	}
 	select {
 	case <-stopped:
 	case <-time.After(10 * time.Second):

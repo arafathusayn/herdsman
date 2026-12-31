@@ -381,8 +381,11 @@ func Remove(dir, before, now string) error {
 
 // Clear deletes the snapshot of one run, and says so only when that outlives a power cut.
 func Clear(dir, run string) error {
-	path := Path(dir, run)
-	return errors.Join(removeFiles(append(beside(path), path)), syncPath(dir))
+	var err error
+	if path := Path(dir, run); run != "" {
+		err = removeFiles(append(beside(path), path))
+	}
+	return errors.Join(err, syncPath(dir))
 }
 
 // own says whether a folder has a name that os.MkdirTemp made for this package.

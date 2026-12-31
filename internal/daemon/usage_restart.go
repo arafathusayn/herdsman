@@ -125,8 +125,10 @@ func (d *Daemon) takeUsage() {
 		d.logf("usage: the sessions of this daemon will probably not go on after it, because it cannot write its name: %v", written)
 		d.info.UsageLostSince = since
 	}
-	if gone != nil && written != nil {
-		u.run, u.stale = "", fmt.Errorf("the sessions of the last daemon cannot be put away: %w", gone)
+	// Without a name before, the next start would not look for anything that is missing.
+	if written != nil && (gone != nil || before.UsageRun == "") {
+		u.run, u.stale = "", fmt.Errorf("what is counted now could be lost without a note or count twice: %w", errors.Join(gone, written))
+		_ = localfile.Clear(dir, run) // Else the next start takes it for a loss.
 		d.info.UsageLostSince = cmp.Or(since, d.lastContact().Unix())
 		return
 	}
