@@ -40,6 +40,7 @@ type cloudDesk struct {
 	socket   string
 	secret   string
 	server   *httptest.Server // where the Cloud listens
+	log      chan string      // what the daemon says about the Cloud
 }
 
 func newCloudDesk(t *testing.T) *cloudDesk {
@@ -53,12 +54,17 @@ func newCloudDesk(t *testing.T) *cloudDesk {
 	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	k := &cloudDesk{t: t, keychain: &oidctest.Keychain{}, google: oidctest.Start(t, "ann@example.org", time.Now), socket: daemon.SocketPath(private)}
+	k := &cloudDesk{t: t, keychain: &oidctest.Keychain{}, google: oidctest.Start(t, "ann@example.org", time.Now), socket: daemon.SocketPath(private), log: make(chan string, 100)}
 	k.cloud = &cloudlinktest.Cloud{Now: time.Now, SignInSettings: cloudlinktest.SignInSettings{Issuer: k.google.URL, ClientID: "herdsman", Domain: "example.org"}}
 	server := httptest.NewServer(k.cloud)
 	t.Cleanup(server.Close)
 	k.server, k.cloud.Address = server, server.URL
 	d := daemon.New(daemon.Config{Home: home, PrivateHome: private, Version: daemonVersion(), Secrets: k.keychain, CloudIssuer: k.google.URL,
+		Log: func(line string) {
+			if strings.Contains(line, "cloud: ") {
+				k.log <- line
+			}
+		},
 		HerdrSocket: filepath.Join(base, "no-herdr.sock"), Procs: func() ([]daemon.Proc, error) { return nil, nil },
 		Core: daemon.CoreConfig{Socket: filepath.Join(base, "no-core.sock"), App: noApp{}, AppHome: filepath.Join(base, "app"),
 			Environ: []string{"PATH=/usr/bin:/bin", "HOME=" + home}, NoReconcile: true}})
@@ -225,6 +231,16 @@ func TestCloudLogoutWithoutTheCloud(t *testing.T) {
 	k.want(1, []string{"Nobody is signed in to a Cloud.", "At " + at + ": the sign-out is not finished"}, "whoami")
 	k.google.Be("bob@example.org", "example.org")
 	k.want(1, []string{"a sign-out at " + at + " is not finished", "herdsman cloud logout"}, "login", "--url", at)
+	// The end of a login also has the daemon try the sign-out again. It has to have given up,
+	// or it can be done with it before the next command.
+	select {
+	case line := <-k.log:
+		if !strings.Contains(line, "the Cloud does not work at the moment") {
+			t.Errorf("the daemon says %q", line)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the daemon did not try the sign-out again")
+	}
 	k.cloud.Forget("")
 	k.want(0, []string{"Signed out of " + at}, "logout")
 	if open := k.cloud.Open(); len(open) != 0 || k.keychain.Len() != 0 {
