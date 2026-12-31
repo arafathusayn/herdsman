@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arafathusayn/herdsman/internal/cloud/graph"
 	"github.com/arafathusayn/herdsman/internal/cloud/receipt"
 	"github.com/arafathusayn/herdsman/internal/cloud/sqlite/storetest"
 	"github.com/arafathusayn/herdsman/internal/sqlitefile"
@@ -196,4 +197,115 @@ func TestAPurgeLeavesNoTextAndLetsNoneBackIn(t *testing.T) {
 			t.Errorf("%s still holds the text", filepath.Base(f))
 		}
 	}
+}
+
+// behind is a disk whose error comes when the transaction is in the file already.
+type behind struct{ sqlitefile.Conn }
+
+func (b behind) Tx(fn func(sqlitefile.Conn) error) error { return errors.Join(b.Conn.Tx(fn), errDisk) }
+
+// The purge says that it failed, but the change is there.
+func TestAPurgeWithAnErrorBehindItLeavesNoTextInTheLog(t *testing.T) {
+	for name, beside := range map[string]bool{"alone": false, "beside a reader": true} {
+		t.Run(name, func(t *testing.T) {
+			s := team(t)
+			end := func() {}
+			if beside {
+				end = stay(t, s, readR)
+			}
+			real := s.w
+			s.w = behind{real}
+			_, err := try(t, s, changeOf("person.purge", 5, "person", "ada"))
+			s.w = real
+			if !errors.Is(err, errDisk) || strings.Contains(dump(t, s.w), secretText) {
+				t.Fatalf("this shows nothing: %v", err)
+			}
+			if beside && !logHolds(t, string(s.folder)) {
+				t.Error("the reader did not keep the log, so this shows nothing")
+			}
+			end()
+			noText(t, s)
+		})
+	}
+}
+
+// deaf is a writer that cannot empty the log.
+type deaf struct{ sqlitefile.Conn }
+
+func (d deaf) Query(query string, args []any, fn func(sqlitefile.Row) error) error {
+	if strings.Contains(query, "wal_checkpoint") {
+		return errDisk
+	}
+	return d.Conn.Query(query, args, fn)
+}
+
+// Only an emptied log takes the note of purged text away. What changes nothing makes none.
+func TestTheNoteOfPurgedTextStaysUntilTheLogIsEmpty(t *testing.T) {
+	wrong := errors.New("wrong")
+	add := func(tx changeTx) error { return tx.AddNode(graph.Node{ID: "new", Kind: "person"}) }
+	for name, c := range map[string]struct {
+		restricts bool
+		do        func(changeTx) error
+	}{
+		"a refused purge":            {true, func(changeTx) error { return wrong }},
+		"a repeated purge":           {true, func(changeTx) error { return nil }},
+		"a purge that is taken back": {true, func(tx changeTx) error { return errors.Join(add(tx), wrong) }},
+		"a refused write":            {false, func(changeTx) error { return wrong }},
+		"a write":                    {false, add},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := team(t)
+			tries := watchLog(t, s, nil, nil)
+			run := func() {
+				if err := s.write(t.Context(), c.restricts, c.do); err != nil && !errors.Is(err, wrong) {
+					t.Error(err)
+				}
+			}
+			if run(); *tries != 0 {
+				t.Errorf("%d tries to empty a log without purged text", *tries)
+			}
+			must(t, s.write(t.Context(), true, func(tx changeTx) error { _, err := tx.c.Exec("DELETE FROM node WHERE id = 'new'"); return err }))
+			real := s.w
+			s.w = deaf{real}
+			purgeAda(t, s)
+			if !s.oldLog.Load() {
+				t.Error("the purge left no note")
+			}
+			if run(); !s.oldLog.Load() {
+				t.Error("the note is gone, and the text is still in the log")
+			}
+			s.w = real
+			must(t, s.Write(t.Context(), func(Tx) error { return nil }))
+			noText(t, s)
+		})
+	}
+}
+
+// fullAtOnce is a full disk that lets no transaction begin while the reserve is there.
+type fullAtOnce struct {
+	sqlitefile.Conn
+	reserve string
+	err     error
+}
+
+func (f fullAtOnce) Tx(fn func(sqlitefile.Conn) error) error {
+	if _, err := os.Lstat(f.reserve); err == nil {
+		return f.err
+	}
+	return f.Conn.Tx(fn)
+}
+
+// The second run, with the reserve, leaves the note too.
+func TestAPurgeOnAFullDiskLeavesNoTextInTheLog(t *testing.T) {
+	full := realFull(t)
+	s := team(t)
+	end, real := stay(t, s, readR), s.w
+	s.w = fullAtOnce{real, s.folder.reserve(), full}
+	purgeAda(t, s)
+	s.w = real
+	if !logHolds(t, string(s.folder)) {
+		t.Error("the reader did not keep the log, so this shows nothing")
+	}
+	end()
+	noText(t, s)
 }

@@ -177,13 +177,19 @@ func (s *Store) transact(ctx context.Context, j job) error {
 					return err
 				}
 			}
-			if j.reserve() {
-				return nil
+			if !j.reserve() {
+				if noReserve != nil {
+					return fmt.Errorf("%w: the reserve: %w", ErrFull, noReserve)
+				}
+				if err := s.leavesReserve(c); err != nil {
+					return err
+				}
 			}
-			if noReserve != nil {
-				return fmt.Errorf("%w: the reserve: %w", ErrFull, noReserve)
+			if j.restricts {
+				// Not behind the end: an error can come when the change is there already.
+				s.oldLog.Store(true)
 			}
-			return s.leavesReserve(c)
+			return nil
 		})
 	}
 	err := run()
@@ -193,9 +199,6 @@ func (s *Store) transact(ctx context.Context, j job) error {
 			return err
 		}
 		err = run()
-	}
-	if err == nil && j.restricts {
-		s.oldLog.Store(true)
 	}
 	return refused(err)
 }
