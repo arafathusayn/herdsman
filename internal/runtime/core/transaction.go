@@ -270,16 +270,16 @@ func (p *Provider) CloseEnded(ctx context.Context, l Launch, rec runtime.Executi
 	if found.Verdict != Finished || rec.EndpointID == "" {
 		return false, nil
 	}
-	if rec.TerminalAddress != "" && rec.TerminalAddress != found.Terminal.Address {
-		return false, refuse(CodeConflict, "launch %s is recorded in terminal %s, and core has it in terminal %s", l.Intent, rec.TerminalAddress, found.Terminal.Address)
-	}
 	// Another start of the same launch may have changed the record meanwhile.
 	rec, known, err := p.Records.ByIntent(ctx, l.Intent)
 	if err != nil {
 		return false, err
 	}
-	if !known || registered(rec) || !running(rec) {
+	if !known || registered(rec) || !running(rec) || rec.EndpointID != c.Core().ID {
 		return false, refuse(CodeConflict, "the record of launch %s changed while its terminal was looked up; start it again", l.Intent)
+	}
+	if rec.TerminalAddress != "" && rec.TerminalAddress != found.Terminal.Address {
+		return false, refuse(CodeConflict, "launch %s is recorded in terminal %s, and core has it in terminal %s", l.Intent, rec.TerminalAddress, found.Terminal.Address)
 	}
 	rec.TerminalAddress = found.Terminal.Address
 	if rec.InitialCreatedMS == 0 {

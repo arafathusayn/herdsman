@@ -372,15 +372,21 @@ func TestCoreTaskStartsAgainOnlyAfterTheOldRecordIsStopped(t *testing.T) {
 	}
 }
 
-// A record that another start registered or stopped meanwhile is not closed.
+// A record that another start changed meanwhile is not closed.
 func TestCoreTaskDoesNotCloseARecordThatChanged(t *testing.T) {
 	for name, change := range map[string]func(*runtime.Execution){
-		"registered": func(e *runtime.Execution) { e.Evidence = runtime.ProcessEvidence{PID: 4242, Start: "then"} },
-		"stopped":    func(e *runtime.Execution) { e.Desired = runtime.DesiredStopped },
+		"registered":      func(e *runtime.Execution) { e.Evidence = runtime.ProcessEvidence{PID: 4242, Start: "then"} },
+		"stopped":         func(e *runtime.Execution) { e.Desired = runtime.DesiredStopped },
+		"another address": func(e *runtime.Execution) { e.TerminalAddress = "t99" },
+		"another core":    func(e *runtime.Execution) { e.EndpointID = "another-core" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newTaskAgain(t)
 			a.end()
+			// The first look finds no address, so only the second can see a new one.
+			a.change(func(e *runtime.Execution) { e.TerminalAddress = "" })
+			want := a.rows()[0]
+			change(&want)
 			first := true
 			a.cp.Records = &hookRecords{MemRecords: a.w.Records, read: func() {
 				if first {
@@ -392,7 +398,10 @@ func TestCoreTaskDoesNotCloseARecordThatChanged(t *testing.T) {
 				t.Errorf("err = %v", err)
 			}
 			rows := a.rows()
-			if len(rows) != 1 || rows[0].Observation.Process == runtime.ProcessFinished || a.w.Core.Calls("terminal.run") != 1 {
+			if len(rows) == 1 {
+				want.Updated = rows[0].Updated
+			}
+			if len(rows) != 1 || !reflect.DeepEqual(rows[0], want) || a.w.Core.Calls("terminal.run") != 1 {
 				t.Errorf("%d terminals, the records: %+v", a.w.Core.Calls("terminal.run"), rows)
 			}
 		})
