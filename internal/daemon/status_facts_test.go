@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// status is `herdsman daemon status` for this folder, which the variable env names.
+// status is `herdsman daemon status` for this folder, which the variable env names, or none.
 func (c *ensureCase) status(env string, args ...string) (string, string, int) {
 	var out, errs bytes.Buffer
 	a := &AdminEnv{Getenv: func(name string) string {
@@ -116,7 +116,7 @@ func TestAServiceFileWithAVersionedFolder(t *testing.T) {
 		}
 		c.s.Binary, c.s.Version = now, testVersion
 		install := []string{"herdsman daemon install", "It replaces the service file " + c.s.UnitPath(), "not", "daemon restart", "daemon start"}
-		_, errs, code := c.status("HERDSMAN_PRIVATE_HOME")
+		_, errs, code := c.status("no variable")
 		if says(t, errs, append([]string{"(" + older + ") is older", "make an export"}, install...)...); code != 2 {
 			t.Errorf("exit %d", code)
 		}
@@ -138,9 +138,7 @@ func TestAServiceFileWithAVersionedFolder(t *testing.T) {
 // daemon is `herdsman daemon` for this folder.
 func (c *ensureCase) daemon(args ...string) (string, string, int) {
 	var out, errs bytes.Buffer
-	a := &AdminEnv{Getenv: func(name string) string {
-		return map[string]string{"HOME": c.s.Home, "HERDSMAN_PRIVATE_HOME": c.ph}[name]
-	}, Stdout: &out, Stderr: &errs, Version: testVersion, Supervisor: c.s, statusLimit: c.limit}
+	a := &AdminEnv{Getenv: c.environ, Stdout: &out, Stderr: &errs, Version: testVersion, Supervisor: c.s, statusLimit: c.limit}
 	code := RunDaemon(a, args)
 	return out.String(), errs.String(), code
 }

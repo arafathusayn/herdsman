@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/statedir"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
 )
 
@@ -214,10 +215,15 @@ func TestTheAdviceForAnUnclearServiceFile(t *testing.T) {
 
 // advice is that of a command which is about the folder of this test.
 func (c *ensureCase) advice() Advice {
-	a := &AdminEnv{Getenv: func(name string) string {
-		return map[string]string{"HOME": c.s.Home, "HERDSMAN_PRIVATE_HOME": c.s.Plain}[name]
-	}, Version: testVersion, Supervisor: c.s}
-	return a.Advice(c.ph)
+	return (&AdminEnv{Getenv: c.environ, Version: testVersion, Supervisor: c.s}).Advice("")
+}
+
+// environ has the folder of this test, when it is not the usual one, which needs no variable.
+func (c *ensureCase) environ(name string) string {
+	if name == statedir.PrivateHomeEnv && c.ph != filepath.Join(c.home, ".herdsman-private") {
+		return c.ph
+	}
+	return ""
 }
 
 func (c *ensureCase) ensureSays() string {
@@ -253,14 +259,18 @@ func followAdvice(t *testing.T, c *ensureCase, file string, plain bool, verbs st
 	}
 	own, before := put("new bin"), put("old bin")
 	path := filepath.Dir(own) + ":" + filepath.Dir(before)
+	vars, bare := map[string]string{}, c.ph // The variables of the shell, and the folder of a command that names none.
 	if !plain {
 		path = filepath.Dir(before) + ":" + filepath.Dir(own)
 		folder := filepath.Join(c.dir, "a folder")
 		if err := os.Mkdir(folder, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		c.ph, c.cfg.PrivateHome, c.s.PrivateHome, c.s.Plain = folder, folder, folder, filepath.Join(c.dir, "usual")
+		c.ph, c.cfg.PrivateHome, c.s.PrivateHome, c.s.Plain = folder, folder, folder, ""
+		bare = filepath.Join(c.dir, "usual")
+		vars[statedir.PrivateHomeEnv] = bare
 	}
+	vars["PATH"] = path
 	c.s.Binary, c.s.OnPath, c.s.Wait = own, firstOnPath(path), 500*time.Millisecond
 	text, err := c.s.UnitText()
 	if err != nil {
@@ -291,17 +301,20 @@ func followAdvice(t *testing.T, c *ensureCase, file string, plain bool, verbs st
 				sup.Wait = 200 * time.Millisecond // No daemon of this test answers there.
 			}
 		} else {
-			sup.PrivateHome = c.s.Plain
+			sup.PrivateHome = bare
 		}
 		var errs bytes.Buffer
 		a := &AdminEnv{Getenv: func(k string) string {
-			return map[string]string{"PATH": path, "HERDSMAN_PRIVATE_HOME": c.s.Plain}[k]
+			return vars[k]
 		}, Stdout: &bytes.Buffer{}, Stderr: &errs, Version: testVersion, Supervisor: &sup}
 		code := RunDaemon(a, args)
 		return errs.String(), code
 	}
 	said := ask(t, c, func(args ...string) string {
-		said, _ := run(own, append([]string{"--private-home", c.ph}, args...)...)
+		if !plain {
+			args = append([]string{"--private-home", c.ph}, args...)
+		}
+		said, _ := run(own, args...)
 		return said
 	})
 	had, _ := os.ReadFile(c.s.UnitPath())

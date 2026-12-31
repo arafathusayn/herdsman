@@ -556,7 +556,7 @@ func TestTheAdviceKeepsTheFolder(t *testing.T) {
 	}
 }
 
-// Every advised command is written by daemonCommand, which names the folder. This finds one that
+// Every advised command is written by commandFor, which names the folder. This finds one that
 // a text writes by itself.
 func TestNoTextWritesACommandByItself(t *testing.T) {
 	command := regexp.MustCompile("(herdsman |`)daemon (--private-home \\S+ )?(run|install|uninstall|start|stop|restart|status)\\b")

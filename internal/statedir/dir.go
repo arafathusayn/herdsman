@@ -12,7 +12,7 @@ import (
 // example a copy made for a rehearsal.
 const Env = "HERDSMAN_STATE_DIR"
 
-const envPrivateHome = "HERDSMAN_PRIVATE_HOME"
+const PrivateHomeEnv = "HERDSMAN_PRIVATE_HOME"
 
 // Dir is a resolved state directory.
 type Dir struct {
@@ -38,7 +38,7 @@ func Resolve(option string, getenv func(string) string) (Dir, error) {
 	case option != "":
 		return Dir{Root: option}, nil
 	}
-	if v := getenv(envPrivateHome); v != "" {
+	if v := getenv(PrivateHomeEnv); v != "" {
 		return Dir{Root: v}, nil
 	}
 	home, err := os.UserHomeDir()

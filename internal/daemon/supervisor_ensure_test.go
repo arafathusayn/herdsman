@@ -1108,5 +1108,5 @@ func TestEnsureRunningSaysWhatItDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	newVersion(t, h)
-	says(map[string]string{"HERDSMAN_PRIVATE_HOME": h.ph + "/"}, "if this command starts it, stop it again with: herdsman daemon stop", true)
+	says(map[string]string{"HERDSMAN_PRIVATE_HOME": h.ph + "/"}, "if this command starts it, stop it again with: herdsman daemon --private-home "+h.ph+" stop", true)
 }

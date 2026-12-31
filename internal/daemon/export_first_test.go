@@ -129,7 +129,7 @@ func TestTheExportComesBeforeTheCommand(t *testing.T) {
 // comes before it. The functions that are named here say what comes first themselves.
 func TestOnlyTheAdviceNamesAStart(t *testing.T) {
 	allowed := []string{`checkIdentity "restart"`, `staleUnit "install"`, `ownFile "install"`}
-	command := regexp.MustCompile(`(^|\.)(command|commandFor|daemonCommand)$`)
+	command := regexp.MustCompile(`(^|\.)(command|commandFor)$`)
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatal(files, err)

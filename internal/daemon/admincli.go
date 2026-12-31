@@ -29,7 +29,10 @@ import (
 
 // AdminEnv is one run of `herdsman daemon ...`.
 type AdminEnv struct {
-	Getenv     func(string) string
+	Getenv func(string) string
+	// LookupEnv tells an empty variable from one that is not there, for the
+	// advice (nil: by Getenv, to which they are the same).
+	LookupEnv  func(string) (string, bool)
 	Stdin      io.Reader
 	Stdout     io.Writer
 	Stderr     io.Writer
@@ -106,6 +109,14 @@ func (a *AdminEnv) env(k string) string {
 	return a.Getenv(k)
 }
 
+func (a *AdminEnv) hasEnv(k string) bool {
+	if a.LookupEnv == nil {
+		return a.env(k) != ""
+	}
+	_, there := a.LookupEnv(k)
+	return there
+}
+
 func (a *AdminEnv) out(v any, text string) {
 	if a.JSON {
 		b, _ := encode(v)
@@ -152,18 +163,15 @@ func (a *AdminEnv) usage(msg string) int {
 	return 2
 }
 
-func (a *AdminEnv) supervisor(home, privateHome string) *Supervisor {
+// supervisor is for the folder privateHome. option is --private-home, or "".
+func (a *AdminEnv) supervisor(home, privateHome, option string) *Supervisor {
 	s := a.Supervisor
 	if s == nil {
 		s = &Supervisor{Home: home, PrivateHome: privateHome, Binary: cmp.Or(a.Called, a.Executable), Version: a.Version}
 	}
-	if dir, err := statedir.Resolve("", a.env); err == nil {
-		s.Plain, s.State = "", ""
-		if dir.Overridden {
-			s.State = dir.Root
-		} else if filepath.Clean(dir.Root) == filepath.Join(s.Home, ".herdsman-private") {
-			s.Plain = dir.Root
-		}
+	s.Plain, s.State, s.StateSet = "", a.env(statedir.Env), a.hasEnv(statedir.Env)
+	if option == "" && !s.StateSet && !a.hasEnv(statedir.PrivateHomeEnv) {
+		s.Plain = filepath.Join(s.Home, ".herdsman-private")
 	}
 	if path := a.env("PATH"); path != "" || a.Supervisor == nil {
 		s.OnPath = firstOnPath(path)
@@ -213,7 +221,7 @@ func RunDaemon(a *AdminEnv, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	sup := a.supervisor(home, ph)
+	sup := a.supervisor(home, ph, option)
 	c := NewClient(SocketPath(ph), a.Version)
 	defer c.Close()
 	ctx := context.Background()

@@ -19,6 +19,7 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 	const what = "the daemon is not running"
 	for _, goos := range []string{"darwin", "linux"} {
 		home := t.TempDir()
+		t.Setenv("HOME", home)
 		usual := filepath.Join(home, ".herdsman-private")
 		advise := func(option string, env map[string]string) Advice {
 			s := &Supervisor{Home: home, Binary: "/opt/herdsman", OnPath: "/opt/herdsman", GOOS: goos}
@@ -38,8 +39,9 @@ func TestTheAdviceForADaemonThatIsNotThere(t *testing.T) {
 			t.Log(goos, name)
 			says(t, a.Missing(what, SocketPath(folder), false), texts...)
 		}
-		check("the usual folder", advise(usual, nil), usual, what+". To install and start it: herdsman daemon", " install", "not", "daemon run")
-		check("the usual folder, by name", advise("", private(usual+"/")), usual, "herdsman daemon install")
+		check("the usual folder", advise("", nil), usual, what+". To install and start it: herdsman daemon install", "not", "daemon run")
+		check("the usual folder, by option", advise(usual, nil), usual, "herdsman daemon --private-home "+usual+" install")
+		check("the usual folder, by name", advise("", private(usual+"/")), usual, "herdsman daemon --private-home "+usual+"/ install")
 		check("another folder", advise("", private("/srv/own")), "/srv/own", "To start it there: herdsman daemon --private-home /srv/own run", "with the same environment", "not", "install")
 		check("another folder, by option", advise("/srv/own", private(usual)), "/srv/own", "herdsman daemon --private-home /srv/own run", "not", "install")
 		check("another socket", advise("", private("/srv/own")), "/srv/other", what, "not", "herdsman")
@@ -80,7 +82,7 @@ func TestTheAdviceWhileAnotherFolderHasTheDaemon(t *testing.T) {
 		}
 		uses := "But the running daemon uses " + c.ph + ". Look at it with: herdsman daemon "
 		says(t, said("/srv/own", ""), uses+"--private-home "+shellWord(c.ph)+" status", "not", "install", "daemon start", "daemon run")
-		says(t, said(c.ph, "/srv/own"), uses+"status", "not", "/srv/own", "install")
+		says(t, said(c.ph, "/srv/own"), uses+"--private-home "+shellWord(c.ph)+" status", "not", "/srv/own", "install")
 		c.stop()
 		holdLock(t, AccountLockPath(c.home), "half a record")
 		says(t, said("/srv/own", ""), "its record is refused", "inspect "+AccountLockPath(c.home), "not", "herdsman daemon ", ": .")
@@ -191,7 +193,7 @@ func TestTheMessageCommandsExplainADaemonThatDoesNotAnswer(t *testing.T) {
 	} {
 		var errs bytes.Buffer
 		e := &MessageEnv{Getenv: func(name string) string {
-			return map[string]string{"HOME": home, "HERDSMAN_PRIVATE_HOME": filepath.Join(home, ".herdsman-private")}[name]
+			return map[string]string{"HOME": home}[name]
 		}, Stdout: io.Discard, Stderr: &errs, Executable: "/opt/herdsman"}
 		t.Setenv("HOME", home)
 		t.Log(name)

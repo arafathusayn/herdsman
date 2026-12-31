@@ -15,21 +15,6 @@ import (
 // The rule for advice: a command names the program and the folder that it acts on, and is advised
 // only when it surely acts on those that are meant. Otherwise the advice is to look.
 
-// daemonCommand is `herdsman daemon <verb>` for the private home folder, as a person types it.
-// program is from programWord. A person can copy it to a shell that has none of the variables of
-// this one, and it must reach the same folder there. So it names the folder, except for plain,
-// which is Supervisor.Plain. state is Supervisor.State: a daemon of that folder has its lock in
-// it, which only the variable says.
-func daemonCommand(program, folder, plain, state, verb string) string {
-	switch at := filepath.Clean(folder); {
-	case state != "" && at == filepath.Clean(state):
-		return statedir.Env + "=" + shellWord(folder) + " " + program + " daemon " + verb
-	case plain != "" && at == filepath.Clean(plain):
-		return program + " daemon " + verb
-	}
-	return program + " daemon --private-home " + shellWord(folder) + " " + verb
-}
-
 // programWord is the word that starts executable in a shell: herdsman only when that is the file
 // onPath, which a shell finds first, because another one can be of another version.
 func programWord(executable, onPath string) string {
@@ -55,8 +40,28 @@ func firstOnPath(path string) string {
 	return ""
 }
 
+// commandFor is `herdsman daemon <verb>` for the private home folder, as a person types it. A
+// copy of it must reach that folder in the shell of this process, which can have other values
+// than an assignment before this one command, and in a shell without the variables. So it names
+// the folder, and clears what wins over that.
 func (s *Supervisor) commandFor(folder, verb string) string {
-	return daemonCommand(programWord(s.Binary, s.OnPath), folder, s.Plain, s.State, verb)
+	program := programWord(s.Binary, s.OnPath) + " daemon "
+	switch at := filepath.Clean(folder); {
+	case s.State != "" && at == filepath.Clean(s.State):
+		return statedir.Env + "=" + shellWord(folder) + " " + program + verb
+	case s.Plain != "" && at == filepath.Clean(s.Plain):
+		return program + verb
+	}
+	return s.noState() + program + "--private-home " + shellWord(folder) + " " + verb
+}
+
+// noState goes before a command for a folder that is no state folder. A state folder would win
+// over it, or, when it is the same, change the place of the lock.
+func (s *Supervisor) noState() string {
+	if s.StateSet {
+		return statedir.Env + "= "
+	}
+	return ""
 }
 
 func (s *Supervisor) command(verb string) string { return s.commandFor(s.PrivateHome, verb) }

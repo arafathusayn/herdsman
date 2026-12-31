@@ -49,7 +49,7 @@ func runDaemon(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // daemonEnv is what the daemon's commands need of this process.
 func daemonEnv(stdin io.Reader, stdout, stderr io.Writer) *daemon.AdminEnv {
-	return &daemon.AdminEnv{Getenv: os.Getenv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
+	return &daemon.AdminEnv{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdin: stdin, Stdout: stdout, Stderr: stderr,
 		Version: daemonVersion(), Executable: executable(), Called: calledPath(os.Args[0])}
 }
 

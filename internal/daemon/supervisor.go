@@ -91,12 +91,14 @@ type Supervisor struct {
 	Binary      string
 	Version     string
 	GOOS        string
-	// Plain is the usual private home, for the advice, when a command without
-	// --private-home reaches it with and without the variables of this process
-	// ("": each command that is advised names its folder).
+	// Plain is the usual private home, for the advice, when neither a variable
+	// nor --private-home named a folder ("": each command that is advised
+	// names its folder).
 	Plain string
-	// State is the folder of HERDSMAN_STATE_DIR, for the advice ("": not set).
-	State string
+	// State is the folder of HERDSMAN_STATE_DIR, for the advice, and StateSet
+	// that the variable is there, also when it is empty.
+	State    string
+	StateSet bool
 	// OnPath is the herdsman that a shell finds first, for the advice ("": none,
 	// so each command that is advised names the program by its path).
 	OnPath string

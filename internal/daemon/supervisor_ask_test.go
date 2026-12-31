@@ -431,12 +431,7 @@ func TestStatusOfAnOlderDaemonOnlyReads(t *testing.T) {
 	status := func() string {
 		t.Helper()
 		var out, errb strings.Builder
-		a := &AdminEnv{Getenv: func(k string) string {
-			if k == "HERDSMAN_PRIVATE_HOME" {
-				return h.ph
-			}
-			return ""
-		}, Stdout: &out, Stderr: &errb, Version: "9.9.9", Supervisor: s}
+		a := &AdminEnv{Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errb, Version: "9.9.9", Supervisor: s}
 		if code := RunDaemon(a, []string{"status"}); code == 0 {
 			t.Fatalf("status of another version: %d %s", code, out.String())
 		}

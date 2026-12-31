@@ -25,10 +25,12 @@ import (
 // MessageEnv is one run of a `herdsman message` command on the daemon
 // path (6.2): its environment, output and clock.
 type MessageEnv struct {
-	Getenv  func(string) string
-	Stdout  io.Writer
-	Stderr  io.Writer
-	Version string
+	Getenv func(string) string
+	// LookupEnv is that of AdminEnv.
+	LookupEnv func(string) (string, bool)
+	Stdout    io.Writer
+	Stderr    io.Writer
+	Version   string
 	// Executable is this herdsman, for the commands that a text names.
 	Executable string
 	JSON       bool
@@ -85,7 +87,7 @@ exit codes:
 `
 
 func (e *MessageEnv) advice() Advice {
-	return (&AdminEnv{Getenv: e.env, Executable: e.Executable, Version: e.Version}).Advice("")
+	return (&AdminEnv{Getenv: e.env, LookupEnv: e.LookupEnv, Executable: e.Executable, Version: e.Version}).Advice("")
 }
 
 func (e *MessageEnv) env(k string) string {

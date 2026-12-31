@@ -500,7 +500,7 @@ func (a *AdminEnv) EnsureRunning(ctx context.Context) error {
 		return err
 	}
 	home, homeErr := os.UserHomeDir()
-	s := a.supervisor(home, usual.Root)
+	s := a.supervisor(home, usual.Root, "")
 	if dir.Overridden || filepath.Clean(dir.Root) != usual.Root {
 		why := fmt.Sprintf("no daemon runs for the folder %s, and only the one for %s is started by itself", dir.Root, usual.Root)
 		return errors.New(s.byHand(dir.Root, why, "To start this one in another terminal, with the same environment").String())

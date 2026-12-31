@@ -15,7 +15,7 @@ import (
 func adminRun(h *harness, sup *Supervisor, stdin io.Reader, env map[string]string, attended bool, args ...string) (string, string, int) {
 	var out, errb bytes.Buffer
 	a := &AdminEnv{Getenv: func(k string) string {
-		if k == "HERDSMAN_PRIVATE_HOME" {
+		if k == "HERDSMAN_PRIVATE_HOME" && h.ph != filepath.Join(h.home, ".herdsman-private") { // The usual one needs no variable.
 			return h.ph
 		}
 		return env[k]

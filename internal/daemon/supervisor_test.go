@@ -108,6 +108,7 @@ func newSup(t *testing.T, goos string) (*harness, *fakeSupervisor, *Supervisor) 
 		cfg.Home, cfg.PrivateHome = dir, filepath.Join(dir, ".herdsman-private")
 	})
 	h.home, h.ph = h.cfg.Home, h.cfg.PrivateHome
+	t.Setenv("HOME", h.home)
 	h.setDefaultBackend("herdr-tui")
 	f := &fakeSupervisor{h: h}
 	home := filepath.Join(h.dir, "uhome")
@@ -808,12 +809,7 @@ func TestStatusNamesInstallForAUnitOfAnotherHerdsman(t *testing.T) {
 			}
 			status := func() string {
 				var out, errb bytes.Buffer
-				a := &AdminEnv{Getenv: func(k string) string {
-					if k == "HERDSMAN_PRIVATE_HOME" {
-						return h.ph
-					}
-					return ""
-				}, Stdout: &out, Stderr: &errb, Version: "1.0.1", Supervisor: s}
+				a := &AdminEnv{Getenv: func(string) string { return "" }, Stdout: &out, Stderr: &errb, Version: "1.0.1", Supervisor: s}
 				if code := RunDaemon(a, []string{"status"}); code == 0 {
 					t.Fatalf("status of an older daemon: %q", out.String())
 				}

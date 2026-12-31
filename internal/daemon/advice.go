@@ -26,7 +26,7 @@ func (a *AdminEnv) Advice(option string) Advice {
 	if err != nil || homeErr != nil {
 		return Advice{}
 	}
-	return Advice{a.supervisor(home, dir.Root), dir}
+	return Advice{a.supervisor(home, dir.Root, option), dir}
 }
 
 // Usual reports whether this is the usual folder, the only one whose daemon a sign-in starts.
@@ -47,12 +47,12 @@ func (a Advice) Program() string {
 func (a Advice) SignIn() string {
 	command := a.Program() + " cloud login --url <url>"
 	switch {
-	case a.s == nil || a.Usual():
+	case a.s == nil || a.s.Plain != "" && a.Usual():
 		return command
 	case a.dir.Overridden:
 		return statedir.Env + "=" + shellWord(a.dir.Root) + " " + command
 	}
-	return "HERDSMAN_PRIVATE_HOME=" + shellWord(a.dir.Root) + " " + command
+	return a.s.noState() + statedir.PrivateHomeEnv + "=" + shellWord(a.dir.Root) + " " + command
 }
 
 // Look is what, and how to look at the daemon.
