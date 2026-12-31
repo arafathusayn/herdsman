@@ -1,6 +1,7 @@
 package route
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,7 +71,7 @@ func LaunchTask(ctx context.Context, cp *core.Provider, q TaskLaunch) (TaskStart
 	if err := a.CheckArgs(q.Command[1:]); err != nil {
 		return out, err
 	}
-	intent, exec, err := taskAttempt(ctx, cp, q)
+	cp, intent, exec, err := taskAttempt(ctx, cp, q)
 	if err != nil {
 		return out, err
 	}
@@ -98,16 +99,12 @@ func LaunchTask(ctx context.Context, cp *core.Provider, q TaskLaunch) (TaskStart
 		}
 	}
 
-	scope := "task-" + q.Task
-	l := core.Launch{
-		CoreSocket: q.Core.Socket, CoreBinary: q.Core.Endpoint.Binary,
-		Chosen: &runtime.AppChoice{Binary: q.Core.App.Binary, Home: q.Core.App.Home},
-		Intent: intent, Execution: exec, Owner: q.Core.Owner, RouteID: core.UUIDOf(q.Core.Owner, q.Repo, scope), AgentID: core.UUIDOf(q.Core.Owner, q.Repo, scope, q.Task),
-		Repo: q.Repo, AgentName: q.Task, Role: "task-agent", Kind: kind,
-		Placement: herdrapp.PlacementIDs{Space: core.OpaqueID(q.Core.Owner, q.Repo, "tasks", "space"), Tab: core.OpaqueID("tab", exec)},
-		Name:      core.CoreName(scope, "task", exec),
-		Wrapper:   []string{q.Core.Wrapper, "launch", "--socket", q.Core.LaunchSocket, "--intent", intent}, Cwd: q.Path, Descriptor: d,
-	}
+	l := taskLaunch(q, intent, exec)
+	l.CoreSocket, l.CoreBinary = q.Core.Socket, q.Core.Endpoint.Binary
+	l.Chosen = &runtime.AppChoice{Binary: q.Core.App.Binary, Home: q.Core.App.Home}
+	l.Kind, l.Name = kind, core.CoreName("task-"+q.Task, "task", exec)
+	l.Wrapper = []string{q.Core.Wrapper, "launch", "--socket", q.Core.LaunchSocket, "--intent", intent}
+	l.Cwd, l.Descriptor = q.Path, d
 	c, err := cp.Dial(ctx)
 	if err != nil {
 		return out, err
@@ -198,13 +195,26 @@ func TaskNoticeKey(repo, task string) string { return "task:" + repo + ":" + tas
 // (task:task:<repo>:<task>). It is read, never written.
 func LegacyTaskNoticeKey(repo, task string) string { return "task:" + TaskNoticeKey(repo, task) }
 
-// taskAttempt keeps retries on their reserved execution, but a stopped task
-// starts a new generation with its own notice and prelude markers.
-func taskAttempt(ctx context.Context, cp *core.Provider, q TaskLaunch) (string, string, error) {
+// taskLaunch is who a task's launch is: all that its terminal's labels are made
+// of. A later start finds the terminal by them.
+func taskLaunch(q TaskLaunch, intent, exec string) core.Launch {
+	owner, scope := q.Core.Owner, "task-"+q.Task
+	return core.Launch{
+		Intent: intent, Execution: exec, Owner: owner, RouteID: core.UUIDOf(owner, q.Repo, scope), AgentID: core.UUIDOf(owner, q.Repo, scope, q.Task),
+		Repo: q.Repo, AgentName: q.Task, Role: "task-agent",
+		Placement: herdrapp.PlacementIDs{Space: core.OpaqueID(owner, q.Repo, "tasks", "space"), Tab: core.OpaqueID("tab", exec)},
+	}
+}
+
+// taskAttempt keeps retries on their reserved execution, and on the core that it
+// was reserved on: the provider it returns accepts no other. A stopped task, or
+// one whose terminal ended before it registered, starts a new generation with its
+// own notice and prelude markers.
+func taskAttempt(ctx context.Context, cp *core.Provider, q TaskLaunch) (*core.Provider, string, string, error) {
 	base := TaskNoticeKey(q.Repo, q.Task)
 	rows, err := cp.Records.List(ctx, q.Repo, "")
 	if err != nil {
-		return "", "", err
+		return cp, "", "", err
 	}
 	var latest *runtime.Execution
 	for i := range rows {
@@ -215,10 +225,18 @@ func taskAttempt(ctx context.Context, cp *core.Provider, q TaskLaunch) (string, 
 		}
 	}
 	if latest == nil {
-		return base, runtime.NewExecutionID(), nil
+		return cp, base, runtime.NewExecutionID(), nil
 	}
 	if latest.Desired == runtime.DesiredRunning {
-		return latest.LaunchIntent, latest.ID, nil
+		closed, err := cp.CloseEnded(ctx, taskLaunch(q, latest.LaunchIntent, latest.ID), *latest)
+		if err != nil {
+			return cp, "", "", err
+		}
+		if !closed {
+			same := *cp
+			same.ExpectCore = cmp.Or(latest.EndpointID, cp.ExpectCore)
+			return &same, latest.LaunchIntent, latest.ID, nil
+		}
 	}
 	procs := cp.Procs
 	if procs == nil {
@@ -226,10 +244,10 @@ func taskAttempt(ctx context.Context, cp *core.Provider, q TaskLaunch) (string, 
 	}
 	alive, err := core.Alive(procs, latest.Evidence)
 	if err != nil {
-		return "", "", err
+		return cp, "", "", err
 	}
 	if alive {
-		return "", "", errors.New("the task's previous execution is still alive; finish stopping it before starting another")
+		return cp, "", "", errors.New("the task's previous execution is still alive; finish stopping it before starting another")
 	}
-	return base + ":attempt:" + strconv.FormatInt(latest.Generation+1, 10), runtime.NewExecutionID(), nil
+	return cp, base + ":attempt:" + strconv.FormatInt(latest.Generation+1, 10), runtime.NewExecutionID(), nil
 }

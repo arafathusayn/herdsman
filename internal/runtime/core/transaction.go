@@ -244,6 +244,54 @@ func (p *Provider) findTerminal(ctx context.Context, c *hc.Client, l Launch, rec
 	return rec, nil
 }
 
+// CloseEnded stops the execution of a launch that can never register, and reports
+// whether it did: core says that the launch's only terminal has ended, and nothing
+// registered in it, so no harness ran. Every other launch stays as it is. A launch
+// recorded on another core is refused, because its terminal may still run there.
+func (p *Provider) CloseEnded(ctx context.Context, l Launch, rec runtime.Execution) (bool, error) {
+	c, err := p.Dial(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	if core := c.Core().ID; rec.EndpointID != "" && rec.EndpointID != core {
+		return false, refuse(CodeConflict, "launch %s was reserved on core %s, and this is core %s", l.Intent, rec.EndpointID, core)
+	}
+	if registered(rec) {
+		return false, nil
+	}
+	found, err := Reconcile(ctx, c, p.procs(), l, rec.Evidence)
+	if err != nil {
+		return false, err
+	}
+	if found.Verdict == Conflict {
+		return false, refuse(CodeConflict, "%s", found.Detail)
+	}
+	if found.Verdict != Finished || rec.EndpointID == "" {
+		return false, nil
+	}
+	// Another start of the same launch may have changed the record meanwhile.
+	rec, known, err := p.Records.ByIntent(ctx, l.Intent)
+	if err != nil {
+		return false, err
+	}
+	if !known || registered(rec) || !running(rec) || rec.EndpointID != c.Core().ID {
+		return false, refuse(CodeConflict, "the record of launch %s changed while its terminal was looked up; start it again", l.Intent)
+	}
+	if rec.TerminalAddress != "" && rec.TerminalAddress != found.Terminal.Address {
+		return false, refuse(CodeConflict, "launch %s is recorded in terminal %s, and core has it in terminal %s", l.Intent, rec.TerminalAddress, found.Terminal.Address)
+	}
+	rec.TerminalAddress = found.Terminal.Address
+	if rec.InitialCreatedMS == 0 {
+		rec.InitialCreatedMS = int64(found.Terminal.CreatedMS)
+	}
+	obs := &rec.Observation
+	obs.Process, obs.Readiness, obs.Orchestration, obs.ObservedAt = runtime.ProcessFinished, runtime.ReadinessIdentityUnknown, runtime.OrchestrationStopped, p.now()
+	rec.Desired = runtime.DesiredStopped
+	_, err = p.Records.Put(ctx, rec)
+	return err == nil, err
+}
+
 // ProbeRegister is Matches for a registered launch whose terminal still runs
 // the registered process. Anything else is Absent: nothing was registered, so
 // nothing needs undoing, and a new attempt is a new execution.
