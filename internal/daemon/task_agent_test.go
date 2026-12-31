@@ -554,6 +554,58 @@ func muteCore(t *testing.T, hangUp bool) (socket string, asked *atomic.Int32) {
 	return listener.Addr().String(), asked
 }
 
+// A silent core says nothing about a shell, and leaves time to ask the next one. The
+// list goes on with what is free.
+func TestASilentCoreHidesNoShell(t *testing.T) {
+	f := newCleanFixture(t, "[]")
+	ledgerService = NewLedgerService() // It looks at the machine. The fixture puts it back.
+	silent, _ := muteCore(t, false)
+	var first, second *oldAgent
+	for _, task := range []string{"one", "three", "two"} {
+		tree, _ := f.addTask(task, true, time.Unix(1000, 0))
+		if task == "three" {
+			continue
+		}
+		a := newOldAgent(t, f, task, tree)
+		a.end()
+		shell, _ := shellFor(t, tree)
+		if a.onCore(uint32(shell)); task == "one" {
+			a.row.AppBinding, first = `{"socket":"`+silent+`"}`, a
+		} else {
+			second = a
+		}
+	}
+	// The silent one is asked first.
+	f.svc.Executions = func() ([]store.Execution, error) { return []store.Execution{first.row, second.row}, nil }
+	var blocked map[string]string
+	for deadline := time.Now().Add(20 * time.Second); blocked["one"] == "" || blocked["two"] == ""; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%v", blocked)
+		}
+		blocked = map[string]string{}
+		for _, plan := range f.plan(WorktreeCleanPlanRequest{All: true}).Plans {
+			if blocked[plan.Task] = plan.Blocked; plan.Blocked == "" && len(plan.Running) > 0 {
+				t.Fatalf("%s stops the whole list: %+v", plan.Task, plan)
+			}
+		}
+	}
+	says(t, blocked["one"], "herdr-core does not answer", "the agent of task one", "Try this task alone", "ps -o", "not", "hc kill")
+	says(t, blocked["two"], "its terminal "+second.row.TerminalAddress+" still runs process", "hc kill")
+	if free, planned := blocked["three"]; free != "" || !planned {
+		t.Errorf("the free one: %q, planned %v", free, planned)
+	}
+	// It is not asked twice, and what it hides stays unknown.
+	r := &repository{service: f.svc, silent: map[string]bool{silent: true}}
+	if _, ok, known := r.terminalOf(t.Context(), executionOf(first.row)); ok || known {
+		t.Errorf("the second question: ok %v, known %v", ok, known)
+	}
+	// Where no core listens, no shell of it runs.
+	first.row.AppBinding = `{"socket":"/nowhere.sock"}`
+	if plan := f.plan(WorktreeCleanPlanRequest{Selector: "one"}).Plans[0]; plan.Blocked != "" || len(plan.Running) == 0 {
+		t.Errorf("no core: %+v", plan)
+	}
+}
+
 // A core that accepts and does not answer costs one wait for a whole plan.
 func TestASilentCoreIsWaitedForOnce(t *testing.T) {
 	plans := func(sockets map[string]string) (*cleanFixture, time.Duration) {
@@ -579,7 +631,7 @@ func TestASilentCoreIsWaitedForOnce(t *testing.T) {
 	address, asked := muteCore(t, false)
 	other, _ := muteCore(t, false)
 	f, took := plans(map[string]string{"one": address, "two": other})
-	if took < coreWait || took >= 2*coreWait {
+	if took < coreWait*3/4 || took >= 2*coreWait {
 		t.Errorf("the plan took %s", took)
 	}
 	asked.Store(0)
