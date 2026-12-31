@@ -22,12 +22,13 @@ func NewPlanViewer(text string, height int) PlanViewer {
 }
 
 // Within wraps the lines that are longer than cols cells, so that a reason or a warning can be
-// read to its end. An indented line can be a command to copy, so it stays one line.
+// read to its end. An indented line can be a command to copy, so its rows lose nothing and have a
+// mark.
 func (v PlanViewer) Within(cols int) PlanViewer {
 	v.lines = nil
 	for line := range strings.SplitSeq(v.text, "\n") {
 		if strings.HasPrefix(line, " ") {
-			v.lines = append(v.lines, line)
+			v.lines = append(v.lines, tui.Cut(line, cols)...)
 			continue
 		}
 		v.lines = append(v.lines, tui.Wrap(line, cols)...)

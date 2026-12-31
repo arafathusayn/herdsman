@@ -110,7 +110,7 @@ func TestThePlanOfUpWithOlderData(t *testing.T) {
 	if planned || *starts != 0 || strings.Contains(said, rpc.NotRunning) || strings.Count(said, "make an export with it: herdsman export <new folder>") != 1 {
 		t.Errorf("a plan is %v, %d starts: %s", planned, *starts, said)
 	}
-	if got := upPlan(dry); !strings.Contains(got, "the route cannot start yet:\nthe daemon is not running (socket ") || strings.Count(got, "make an export") != 1 || strings.Contains(got, "tries to start") {
+	if got := upPlan(dry); !strings.Contains(got, "the route cannot start yet:\nthe daemon is not running (socket ") || strings.Count(got, "make an export with it:\n  herdsman export <new folder>\nTo start it there:\n  ") != 1 || !strings.Contains(got, " run\nOnce that") || strings.Contains(got, "tries to start") {
 		t.Errorf("got %q", got)
 	}
 	// With data of this version the plan needs a daemon, and the form tries to start it.

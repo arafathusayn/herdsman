@@ -147,12 +147,13 @@ func Truncate(s string, cols int) string {
 }
 
 // Wrap splits a line without styles into rows of at most cols cells, at a space where a row has
-// one. Only that space is lost. With no width yet, the line stays whole.
+// one. Only that space is lost. With no width yet, the line stays whole. A character that is wider
+// than cols has a row of its own.
 func Wrap(line string, cols int) []string {
 	var rows []string
-	for Width(line) > cols {
-		n := len(Truncate(line, cols))
-		if n == 0 {
+	for cols > 0 && Width(line) > cols {
+		n := fitting(line, cols)
+		if n == len(line) {
 			break
 		}
 		next := n
@@ -162,6 +163,33 @@ func Wrap(line string, cols int) []string {
 		rows, line = append(rows, line[:n]), line[next:]
 	}
 	return append(rows, line)
+}
+
+// moreOf marks a row that goes on with the one before it.
+const moreOf = "... "
+
+// Cut splits a line without styles into rows of at most cols cells and loses nothing. Each row
+// after the first begins with a mark, so that a command is not taken for more than one.
+func Cut(line string, cols int) []string {
+	var rows []string
+	mark := ""
+	for cols > 0 && Width(mark+line) > cols {
+		n := fitting(line, cols-len(mark))
+		if n == len(line) {
+			break
+		}
+		rows, line = append(rows, mark+line[:n]), line[n:]
+		if cols > 2*len(moreOf) {
+			mark = moreOf
+		}
+	}
+	return append(rows, mark+line)
+}
+
+// fitting is how many bytes of line fit into cols cells, and at least its first character.
+func fitting(line string, cols int) int {
+	_, first := utf8.DecodeRuneInString(line)
+	return max(len(Truncate(line, cols)), first)
 }
 
 // renderer paints frames in the normal screen, so that a form scrolls with the

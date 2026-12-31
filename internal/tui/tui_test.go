@@ -233,10 +233,30 @@ func TestWrap(t *testing.T) {
 		{"abcdefgh", 3, []string{"abc", "def", "gh"}},
 		{"\u4e16\u754c\u4e16", 5, []string{"\u4e16\u754c", "\u4e16"}},
 		{"\u4e16", 1, []string{"\u4e16"}},
+		{"\u4e16ab", 1, []string{"\u4e16", "a", "b"}},
 		{"no width yet", 0, []string{"no width yet"}},
 	} {
 		if got := Wrap(c.line, c.cols); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Wrap(%q, %d) = %q, want %q", c.line, c.cols, got, c.want)
+		}
+	}
+}
+
+func TestCut(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		cols int
+		want []string
+	}{
+		{"  fits", 6, []string{"  fits"}},
+		{"  one two three four", 12, []string{"  one two th", "... ree four"}},
+		{"  /a/very/long/path/here", 12, []string{"  /a/very/lo", "... ng/path/", "... here"}},
+		{"  one two", 5, []string{"  one", " two"}},
+		{"\u4e16ab", 1, []string{"\u4e16", "a", "b"}},
+		{"  no width yet", 0, []string{"  no width yet"}},
+	} {
+		if got := Cut(c.line, c.cols); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("Cut(%q, %d) = %q, want %q", c.line, c.cols, got, c.want)
 		}
 	}
 }

@@ -266,12 +266,12 @@ func TestThePlanScreenHidesNothing(t *testing.T) {
 	f, _ := send(t, form, tui.Resize{Cols: 80, Rows: 24}, key(tui.KeyEnter))
 	view := f.View()
 	for _, row := range strings.Split(view, "\n") {
-		if tui.Width(row) > 80 && row != command {
+		if tui.Width(row) > 80 {
 			t.Errorf("%d cells are cut: %q", tui.Width(row), row)
 		}
 	}
 	joined := strings.ReplaceAll(view, "\n", " ")
-	if !strings.Contains(joined, strings.ReplaceAll(strings.Split(reason, "\n")[0], "\n", " ")) || !strings.Contains(view, "\n"+command+"\n") || !strings.Contains(view, "xEND") {
+	if !strings.Contains(joined, strings.ReplaceAll(strings.Split(reason, "\n")[0], "\n", " ")) || !strings.Contains(strings.ReplaceAll(view, "\n... ", ""), "\n"+command+"\n") || strings.Contains(view, "\n"+command) || !strings.Contains(view, "xEND") {
 		t.Errorf("got:\n%s", view)
 	}
 	f, _ = send(t, f, tui.Resize{Cols: 20, Rows: 7}, key(tui.KeyEnd))
