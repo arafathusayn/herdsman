@@ -72,7 +72,9 @@ func (s *Supervisor) noState() string {
 
 func (s *Supervisor) command(verb string) string { return s.commandFor(s.PrivateHome, verb) }
 
-func (s *Supervisor) lookHere() string { return "Look at the daemon with: " + s.command("status") }
+func (s *Supervisor) lookHere() string {
+	return sentences("Look at the daemon with:" + s.toCopy(s.command("status")))
+}
 
 // lookAt is the sentence with the command that looks at the daemon of l, in the folder that its
 // record names. Without a folder there is none.
@@ -80,7 +82,7 @@ func (s *Supervisor) lookAt(l AccountLock) string {
 	if l.PrivateHome == "" {
 		return ""
 	}
-	return ". See what it is: " + s.commandFor(l.PrivateHome, "status")
+	return ". " + sentences("See what it is:"+s.toCopy(s.commandFor(l.PrivateHome, "status")))
 }
 
 // installedUnit is what the installed service file names, as far as it has the form in which
@@ -177,6 +179,8 @@ func (s *Supervisor) replaces() string {
 // that does not run. Another path does not say which of the two is older.
 const exportFirst = "If an earlier herdsman ran here last, first start that one again and make an export with it, because this one can convert its data for good"
 
+const exportCommand = "herdsman export <new folder>"
+
 // exportFrom is that sentence, or a sure one when the data is surely older, or "" when no daemon
 // has left anything in folder.
 func exportFrom(folder string) string {
@@ -184,7 +188,7 @@ func exportFrom(folder string) string {
 		return ""
 	}
 	if errors.Is(convertsNothing(folder), store.ErrSchemaOlder) {
-		return "The data in " + folder + " is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it: herdsman export <new folder>"
+		return "The data in " + folder + " is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it: " + exportCommand
 	}
 	return exportFirst
 }
@@ -202,11 +206,23 @@ func exportBefore(folder string) string {
 // lead to it, and what it takes. Without a command it is only the reason.
 type way struct{ why, before, lead, command, warning string }
 
-func (p way) String() string {
+// say is p as a text.
+func (s *Supervisor) say(p way) string {
+	if before, ok := strings.CutSuffix(p.before, " "+exportCommand); ok {
+		p.before = before + s.toCopy(exportCommand)
+	}
 	if p.command != "" {
-		p.command = p.lead + ": " + p.command
+		p.command = p.lead + ":" + s.toCopy(p.command)
 	}
 	return sentences(p.why, p.before, p.command, p.warning)
+}
+
+// toCopy is a command behind a colon: in the same line, or whole in one of its own.
+func (s *Supervisor) toCopy(command string) string {
+	if s.rows {
+		return "\n  " + command + "\n"
+	}
+	return " " + command
 }
 
 // byHand is the way to run the daemon of folder without a service.
@@ -220,9 +236,16 @@ func (p way) warned() way {
 	return p
 }
 
-// sentences joins those that are there.
+// sentences joins those that are there. One that ends with its line has no full stop.
 func sentences(texts ...string) string {
-	return strings.Join(slices.DeleteFunc(texts, func(text string) bool { return text == "" }), ". ")
+	all := ""
+	for _, text := range texts {
+		if all != "" && text != "" && !strings.HasSuffix(all, "\n") {
+			all += ". "
+		}
+		all += text
+	}
+	return strings.TrimSuffix(all, "\n")
 }
 
 // serviceAdvice is what a person can do about a service that this herdsman did not start, by the
@@ -258,9 +281,8 @@ func (s *Supervisor) otherFolder(verb string) error {
 	if this, _ := u.runs(s.Binary, u.folder); this && s.decided() {
 		that.before, that.command = exportBefore(u.folder), s.commandFor(u.folder, verb)
 	}
-	return fmt.Errorf("the service file %s is for the private home %s and not for %s, so nothing was changed. %s. %s",
-		s.UnitPath(), u.folder, s.PrivateHome, that,
-		way{before: exportFrom(s.PrivateHome), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})
+	return errors.New(sentences(fmt.Sprintf("the service file %s is for the private home %s and not for %s, so nothing was changed", s.UnitPath(), u.folder, s.PrivateHome),
+		s.say(that), s.say(way{before: exportFrom(s.PrivateHome), lead: "To have a service for this folder in its place", command: s.command("install"), warning: s.replaces() + ", and ends what that service does now"})))
 }
 
 // beforeChange goes before each command that puts this herdsman in the place of an older one.
@@ -339,5 +361,5 @@ func (s *Supervisor) olderDaemon(e *APIError, overridden bool) string {
 // notInstalled is what start says when there is no service to start. The manager's own error,
 // such as "Input/output error", says nothing about it.
 func (s *Supervisor) notInstalled() error {
-	return errors.New(sentences("the daemon is not installed", s.serviceAdvice("start").String()))
+	return errors.New(sentences("the daemon is not installed", s.say(s.serviceAdvice("start"))))
 }

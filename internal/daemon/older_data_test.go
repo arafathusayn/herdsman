@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -146,7 +147,7 @@ func TestOnlySurelyHarmlessDataIsStartedUnasked(t *testing.T) {
 					says(t, err.Error(), "install", "not", "export", "herdsman daemon")
 					return
 				}
-				before, command, found := strings.Cut(err.Error(), "To start it with the service file that is there: ")
+				before, command, found := strings.Cut(err.Error(), "To start it with the service file that is there:\n  ")
 				if !found || command != "herdsman daemon start" || strings.Count(before, "make an export") != 1 || k.says == unsure && !strings.Contains(before, exportFirst) {
 					t.Errorf("got %v", err)
 				}
@@ -157,17 +158,17 @@ func TestOnlySurelyHarmlessDataIsStartedUnasked(t *testing.T) {
 
 // The command is the one for the folder that is meant. A command that only looks needs no export.
 func TestTheWayToStartOlderDataIsForItsFolder(t *testing.T) {
-	const export = "is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it: herdsman export <new folder>"
+	const export = "is from an earlier herdsman, and starting this version would convert it for good. For a way back, first start that one again and make an export with it:\n  herdsman export <new folder>\n"
 	for name, k := range map[string]struct {
 		before func(*ensureCase)
 		env    string
 		ends   string
 		export bool
 	}{
-		"no service":     {func(*ensureCase) {}, "", "To install and start it: herdsman daemon --private-home FOLDER install", true},
-		"a state folder": {(*ensureCase).stopped, statedir.Env, "To start it there: HERDSMAN_STATE_DIR=FOLDER herdsman daemon run", true},
+		"no service":     {func(*ensureCase) {}, "", "To install and start it:\n  herdsman daemon --private-home FOLDER install", true},
+		"a state folder": {(*ensureCase).stopped, statedir.Env, "To start it there:\n  HERDSMAN_STATE_DIR=FOLDER herdsman daemon run", true},
 		"the service of another folder": {func(c *ensureCase) { c.stopped(); c.elsewhere() }, statedir.PrivateHomeEnv,
-			"is for the private home " + "FIRST. Look at that daemon with: herdsman daemon --private-home FIRST status", false},
+			"is for the private home " + "FIRST. Look at that daemon with:\n  herdsman daemon --private-home FIRST status", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			onBoth(t, func(t *testing.T, c *ensureCase) {
@@ -249,7 +250,7 @@ func (c *ensureCase) admin() *AdminEnv {
 // A command starts by itself only a service that surely runs this program in this folder. The data
 // of another folder was not looked at, and the start could convert it.
 func TestOnlyTheServiceOfThisFolderIsStartedUnasked(t *testing.T) {
-	const lookAtIt = "Look at the daemon with: "
+	const lookAtIt = "Look at the daemon with:\n  "
 	// Without these words the folder of a service file cannot be read.
 	unclear := func(c *ensureCase, folder string) {
 		text := strings.Replace(c.unit(), `"`+folder+`"`, folder, 1)
@@ -281,7 +282,7 @@ func TestOnlyTheServiceOfThisFolderIsStartedUnasked(t *testing.T) {
 		"the same, seen after a reload": {func(c *ensureCase) {
 			c.systemdSays(aDropIn(c.t.(*testing.T), c.dir, "herdsman-daemon.service.d", "[Service]\nExecStart=\nExecStart=\"/usr/local/bin/herdsman\" daemon run --private-home \"/srv/a\"\n"), true)
 		}, lookAtIt, true},
-		"another program": {func(c *ensureCase) { c.s.Binary = "/opt/another/herdsman" }, "To have a service for this one: ", false},
+		"another program": {func(c *ensureCase) { c.s.Binary = "/opt/another/herdsman" }, "To have a service for this one:\n  ", false},
 		"no service": {func(c *ensureCase) {
 			if err := os.Remove(c.s.UnitPath()); err != nil {
 				c.t.Fatal(err)
@@ -330,6 +331,70 @@ func TestOnlyTheServiceOfThisFolderIsStartedUnasked(t *testing.T) {
 	}
 }
 
+// A person copies each command of a refusal from a line of its own. It arrives there as it was
+// built, whatever is in the paths, and a shell reads those paths in it.
+func TestEachCommandOfARefusalArrivesWhole(t *testing.T) {
+	for _, k := range []struct{ folder, inShell, program, programInShell string }{
+		{"work", "DIR/work", "herdsman", "DIR/herdsman"},
+		{"work.", "DIR/work.", "hs", "DIR/hs"},
+		{"O'Brien", `'DIR/O'\''Brien'`, "O'Brien. Smith's/herdsman", `'DIR/O'\''Brien. Smith'\''s/herdsman'`},
+		{"O'Brien. Smith", `'DIR/O'\''Brien. Smith'`, "a run b/hs", `'DIR/a run b/hs'`},
+	} {
+		t.Run(k.folder, func(t *testing.T) {
+			onBoth(t, func(t *testing.T, c *ensureCase) {
+				c.ph = filepath.Join(c.dir, k.folder)
+				c.s.PrivateHome, c.s.Binary = c.ph, filepath.Join(c.dir, k.program)
+				olderData(c)
+				in := func(word string) string { return strings.ReplaceAll(word, "DIR", c.dir) }
+				program := in(k.programInShell) + " daemon --private-home "
+				const export = "herdsman export <new folder>"
+				check := func(what string, err error, want ...string) {
+					t.Helper()
+					if err == nil {
+						t.Fatalf("%s: no refusal", what)
+					}
+					var got []string
+					for line := range strings.SplitSeq(err.Error(), "\n") {
+						if command, ok := strings.CutPrefix(line, "  "); ok {
+							got = append(got, command)
+						} else if strings.Contains(line, " daemon --private-home ") || strings.Contains(line, "herdsman export") || line == "" {
+							t.Errorf("%s: a command in the text: %q", what, line)
+						}
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("%s: got %q, want %q", what, got, want)
+					}
+				}
+				own := program + in(k.inShell)
+				words, err := exec.Command("sh", "-c", `printf '%s\n' `+own).Output()
+				if want := c.s.Binary + "\ndaemon\n--private-home\n" + c.ph + "\n"; err != nil || string(words) != want {
+					t.Errorf("a shell reads %q, %v", words, err)
+				}
+				check("older data", c.advice().Unasked(), export, own+" run")
+				check("the preview", c.advice().Preview(), export, own+" run")
+				check("the start", c.admin().StartUnasked(context.Background()), export, own+" run")
+				if strings.Contains(c.advice().Missing("x", SocketPath(c.ph), false), "\n") {
+					t.Error("another caller gets more than one line")
+				}
+				// The service of another program, with data of this version.
+				c.clear()
+				binary := c.s.Binary
+				c.s.Binary = "/opt/old/herdsman"
+				text, err := c.s.UnitText()
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeUnit(t, c.s, text)
+				c.s.Binary = binary
+				check("the service of another program", c.advice().Preview(), own+" install")
+				if err := c.s.Start(); err != nil && strings.Contains(err.Error(), "\n") {
+					t.Errorf("a start by name has more than one line: %v", err)
+				}
+			})
+		})
+	}
+}
+
 // The service never runs in the folder of HERDSMAN_STATE_DIR, so no start is tried, whatever the
 // data is.
 func TestAStateFolderIsNotStartedUnasked(t *testing.T) {
@@ -338,7 +403,7 @@ func TestAStateFolderIsNotStartedUnasked(t *testing.T) {
 		folder := filepath.Join(c.dir, "state")
 		c.s.PrivateHome = folder // As without a supervisor of a test.
 		a := &AdminEnv{Getenv: func(name string) string { return map[string]string{statedir.Env: folder}[name] }, Supervisor: c.s}
-		if err := a.Advice("").Unasked(); err == nil || !strings.HasSuffix(err.Error(), "To start it there: HERDSMAN_STATE_DIR="+folder+" herdsman daemon run") || strings.Contains(err.Error(), "export") {
+		if err := a.Advice("").Unasked(); err == nil || !strings.HasSuffix(err.Error(), "To start it there:\n  HERDSMAN_STATE_DIR="+folder+" herdsman daemon run") || strings.Contains(err.Error(), "export") {
 			t.Errorf("got %v", err)
 		}
 		onlyRefuses(t, a.Advice("").Unasked(), a.Advice("").Preview())

@@ -182,13 +182,13 @@ func TestNoExportFromAnEmptyFolder(t *testing.T) {
 	}
 	writeUnit(t, c.s, text)
 	c.s.Binary = now
-	anothers := c.s.serviceAdvice("start").String()
+	anothers := c.s.say(c.s.serviceAdvice("start"))
 	says(t, anothers, "The service file is for another program", " install")
 	if err := os.Remove(c.s.UnitPath()); err != nil {
 		t.Fatal(err)
 	}
 	for name, said := range map[string]string{
-		"no service":         c.s.serviceAdvice("start").String(),
+		"no service":         c.s.say(c.s.serviceAdvice("start")),
 		"no service manager": c.s.runItYourself(errors.New("there is none")).Error(),
 		"another program":    anothers,
 	} {

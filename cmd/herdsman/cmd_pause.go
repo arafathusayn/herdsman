@@ -227,7 +227,7 @@ func runControl(v controlVerb, args []string, stdout, stderr io.Writer) int {
 	case "done":
 		fmt.Fprintf(stdout, "route %s is %s\n", id.GetValue(), res.GetControl())
 		if res.GetSnapshot() != "" {
-			fmt.Fprintf(stdout, "snapshot: %s\nto restore it: herdsman undo %s\nrun that before you start the route again, because undo overwrites no changed folder\n", res.GetSnapshot(), res.GetOperation())
+			fmt.Fprintf(stdout, "snapshot: %s\nto restore it: herdsman undo %s\nuse that before you start again: undo needs the snapshot and overwrites no changed folder. The restored route stays stopped.\n", res.GetSnapshot(), res.GetOperation())
 		}
 		return 0
 	case "unchanged":

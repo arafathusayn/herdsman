@@ -713,7 +713,7 @@ func TestThePlanOfADeleteNamesWhatItRemoves(t *testing.T) {
 	const (
 		head = "\nremoves, with all that is in it:\n  "
 		kept = "\nkeeps the route folder, also the old task in 00-route.md and the results of its setup, which a new start can take over"
-		back = "\nto take the delete back, run the herdsman undo command that it prints before you start the route again: undo overwrites no changed folder, and it needs the snapshot\n"
+		back = "\nto restore the removed folders, use the herdsman undo command that the delete prints, before you start again. Undo needs the snapshot and overwrites no changed folder. The restored route stays stopped.\n"
 	)
 	for _, force := range []bool{false, true} {
 		for keep, says := range map[bool]string{false: head + p.Folder + "\n  " + p.Inbox, true: head + p.Inbox + kept} {
@@ -740,7 +740,7 @@ func TestThePlanOfADeleteThatRemovesNoPath(t *testing.T) {
 	defer done()
 	start := drive(t, e, p.Spec)
 	got := control(t, start, route.VerbDelete, 1, func(q *route.ControlRequest) { q.Force, q.KeepFolder = true, true }).Text
-	if strings.Contains(got, "removes, with") || !strings.Contains(got, "\nkeeps the route folder, ") || !strings.Contains(got, "\nto take the delete back, ") {
+	if strings.Contains(got, "removes, with") || !strings.Contains(got, "\nkeeps the route folder, ") || !strings.Contains(got, "\nto restore the removed folders, ") {
 		t.Errorf("got:\n%s", got)
 	}
 }
@@ -748,7 +748,7 @@ func TestThePlanOfADeleteThatRemovesNoPath(t *testing.T) {
 func TestBeginAgainSaysWhatGoes(t *testing.T) {
 	const want = "begin again with this command, and then up:\n  herdsman delete r1 --force\n" +
 		"Unless the route still has tasks, it ends the agents and removes the inbox, if any, and the route folder with its contracts, reports and reviews. " +
-		"It asks first, and prints the command that brings them back, which works only before you start again. " +
+		"It asks first, and prints the command that restores them; use that before you start again, because undo overwrites no changed folder. " +
 		"With --keep-folder the folder stays, but a new start can then take over the old task and setup"
 	if got := route.BeginAgain("r1"); got != want {
 		t.Errorf("got %q", got)

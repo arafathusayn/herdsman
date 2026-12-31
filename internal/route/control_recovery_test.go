@@ -85,7 +85,7 @@ func startedAgain(t *testing.T, r *rig, e *ops.Engine, n int) (*route.UpPlan, *o
 	return p, op
 }
 
-// The way back is only before the next start. After it undo refuses, and neither the new route nor
+// The way back is before the next start. After it undo refuses the changed folders, and neither the new route nor
 // the snapshot loses anything.
 func TestUndoAfterTheNextStartLosesNothing(t *testing.T) {
 	for _, keep := range []bool{false, true} {

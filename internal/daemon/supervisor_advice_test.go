@@ -204,7 +204,7 @@ func TestTheAdviceForAnUnclearServiceFile(t *testing.T) {
 		} {
 			writeUnit(t, s, text)
 			t.Log(goos, name)
-			says(t, s.serviceAdvice("start").String(), "look at it before you change anything", "herdsman daemon status", "not", "install", "daemon start")
+			says(t, s.say(s.serviceAdvice("start")), "look at it before you change anything", "herdsman daemon status", "not", "install", "daemon start")
 			says(t, s.backToTheService(true), "herdsman daemon status", "not", "install", "daemon start")
 			if u := s.installedUnit(); u.program != "" && u.folder != "" {
 				t.Errorf("it is not clear, and reads %q", u)

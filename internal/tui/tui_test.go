@@ -242,6 +242,17 @@ func TestWrap(t *testing.T) {
 	}
 }
 
+// Both are for lines without styles. One with styles still ends, at every width.
+func TestWrapAndCutBearStyles(t *testing.T) {
+	for _, line := range []string{"\x1b[1mab", "\x1b[1m\u4e16b", "  \x1b[1mone two\x1b[0m three"} {
+		for cols := range 12 {
+			if len(Wrap(line, cols)) == 0 || len(Cut(line, cols)) == 0 {
+				t.Errorf("%q in %d cells has no row", line, cols)
+			}
+		}
+	}
+}
+
 func TestCut(t *testing.T) {
 	for _, c := range []struct {
 		line string

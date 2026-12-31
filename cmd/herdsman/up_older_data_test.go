@@ -107,7 +107,7 @@ func TestThePlanOfUpWithOlderData(t *testing.T) {
 	dry := append(append([]string{}, upArgs...), "--dry-run")
 	_, starts := upWithoutADaemon(t, 1)
 	said, planned := planProgram(dry)
-	if planned || *starts != 0 || strings.Contains(said, rpc.NotRunning) || strings.Count(said, "make an export with it: herdsman export <new folder>") != 1 {
+	if planned || *starts != 0 || strings.Contains(said, rpc.NotRunning) || strings.Count(said, "make an export with it:\n  herdsman export <new folder>\n") != 1 {
 		t.Errorf("a plan is %v, %d starts: %s", planned, *starts, said)
 	}
 	if got := upPlan(dry); !strings.Contains(got, "the route cannot start yet:\nthe daemon is not running (socket ") || strings.Count(got, "make an export with it:\n  herdsman export <new folder>\nTo start it there:\n  ") != 1 || !strings.Contains(got, " run\nOnce that") || strings.Contains(got, "tries to start") {
@@ -127,15 +127,16 @@ func TestThePlanOfUpWithOlderData(t *testing.T) {
 // and the command asks again.
 func TestThePlanOfUpWithAServiceThatIsNotSure(t *testing.T) {
 	dryRunHere(t)
-	_, starts := upWithoutADaemon(t, 0)
+	home, starts := upWithoutADaemon(t, 0)
 	real, asked := upPreview, 0
 	t.Cleanup(func() { upPreview = real })
+	reason := "the daemon is not running (socket " + filepath.Join(home, "run", "daemon.sock") + "), " + notStarted + ": a stand-in"
 	upPreview = func() error {
 		asked++
-		return errors.New("the daemon is not running (socket x), " + notStarted + ": a stand-in")
+		return errors.New(reason)
 	}
 	got := upPlan(append(append([]string{}, upArgs...), "--dry-run"))
-	if asked != 1 || *starts != 0 || !strings.Contains(got, "the route cannot start yet:\nthe daemon is not running (socket x), "+notStarted+": a stand-in\n") {
+	if asked != 1 || *starts != 0 || !strings.Contains(got, "the route cannot start yet:\n"+reason+"\n") {
 		t.Errorf("%d questions, %d starts: %s", asked, *starts, got)
 	}
 	var out, errs bytes.Buffer

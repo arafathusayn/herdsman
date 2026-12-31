@@ -45,8 +45,8 @@ func snapshotDest(ctx context.Context, q ControlRequest, first stepData) (string
 var ErrNoRecovery = errors.New("delete needs the recovery pipeline's snapshot and undo, which this build does not have")
 
 // wayBack is how a person gets back what a delete removed. Undo refuses a path that
-// is there again with other contents, which is so after the next start.
-const wayBack = "to take the delete back, run the herdsman undo command that it prints before you start the route again: undo overwrites no changed folder, and it needs the snapshot"
+// is there again with other contents, which is usual after the next start.
+const wayBack = "to restore the removed folders, use the herdsman undo command that the delete prints, before you start again. Undo needs the snapshot and overwrites no changed folder. The restored route stays stopped."
 
 // kept is what stays with a kept folder and is not only the route's work.
 const kept = "keeps the route folder, also the old task in 00-route.md and the results of its setup, which a new start can take over"
@@ -57,7 +57,7 @@ const kept = "keeps the route folder, also the old task in 00-route.md and the r
 func BeginAgain(name string) string {
 	return "begin again with this command, and then up:\n  herdsman delete " + name + " --force\n" +
 		"Unless the route still has tasks, it ends the agents and removes the inbox, if any, and the route folder with its contracts, reports and reviews. " +
-		"It asks first, and prints the command that brings them back, which works only before you start again. " +
+		"It asks first, and prints the command that restores them; use that before you start again, because undo overwrites no changed folder. " +
 		"With --keep-folder the folder stays, but a new start can then take over the old task and setup"
 }
 

@@ -186,10 +186,11 @@ func Cut(line string, cols int) []string {
 	return append(rows, mark+line)
 }
 
-// fitting is how many bytes of line fit into cols cells, and at least its first character.
+// fitting is how many bytes of line fit into cols cells, and at least its first character. For a
+// line with styles it is only a bound.
 func fitting(line string, cols int) int {
 	_, first := utf8.DecodeRuneInString(line)
-	return max(len(Truncate(line, cols)), first)
+	return min(max(len(Truncate(line, cols)), first), len(line))
 }
 
 // renderer paints frames in the normal screen, so that a form scrolls with the

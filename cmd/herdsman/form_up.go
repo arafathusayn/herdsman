@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/arafathusayn/herdsman/internal/secrets"
 	"github.com/arafathusayn/herdsman/internal/tui"
 	"github.com/arafathusayn/herdsman/internal/tui/forms"
+	"github.com/arafathusayn/herdsman/sdk/client"
 	"github.com/arafathusayn/herdsman/sdk/config"
 	daemonv1 "github.com/arafathusayn/herdsman/sdk/daemon/v1"
 	"github.com/arafathusayn/herdsman/sdk/rpc"
@@ -174,10 +174,6 @@ func foundHarnesses() []string {
 	return found
 }
 
-// namedCommand is a command to copy in the daemon's advice, up to the end of its sentence. In the
-// form it stands on a line of its own, which is not wrapped at a space.
-var namedCommand = regexp.MustCompile(`(:|\brun) ((?:[A-Z_]+=(?:'[^']*'|\S)* )*(?:'[^']*herdsman[^']*'|[^\s']*herdsman[^\s']*|systemctl) (?:daemon|export|--user) (?:'[^']*'|[^'])*?)(?:\. |$)`)
-
 // upPlan is the plan of a dry run of up. When there is none because the daemon,
 // which makes it, is not running, it says what the form does then. The dry run
 // asked whether the daemon could be started, and its text has the answer.
@@ -191,12 +187,13 @@ func upPlan(argv []string) string {
 	}
 	// Warnings can stand before it.
 	before, why := text[:at], text[at+len(said):]
-	refusal, _, refused := strings.Cut(why, "), "+notStarted)
+	socket, err := client.SocketPath(os.Getenv)
 	switch {
-	case refused && strings.HasPrefix(refusal, "the daemon is not running (socket ") && !strings.Contains(refusal, "\n"):
-		return before + "There is no plan to show, and the route cannot start yet:\n" + strings.TrimRight(namedCommand.ReplaceAllString(why, "$1\n  $2\n"), "\n") + "\n" +
+	case err != nil:
+	case strings.HasPrefix(why, "the daemon is not running (socket "+socket+"), "+notStarted):
+		return before + "There is no plan to show, and the route cannot start yet:\n" + why + "\n" +
 			"Once that is fixed, confirm to try again. The command looks again before it starts anything."
-	case strings.HasPrefix(why, rpc.NotRunning+" (socket ") && strings.HasSuffix(why, ")") && !strings.Contains(why, "\n"):
+	case why == (&rpc.NotRunningError{Socket: socket}).Error():
 		return before + "There is no plan to show, because the daemon is not running.\n" +
 			"If you confirm, herdsman tries to start the installed service and then the route, without showing a plan.\n" +
 			"To see the plan first, cancel, and try again when the daemon runs."

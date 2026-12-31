@@ -487,6 +487,8 @@ func TestPlanIDCoversAnUnreadablePlan(t *testing.T) {
 }
 
 func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
+	inUsualFolder(t)
+	t.Setenv("HERDSMAN_PRIVATE_HOME", "/x")
 	old := planProgram
 	t.Cleanup(func() { planProgram = old })
 	down := "herdsman up: " + (&rpc.NotRunningError{Socket: "/x/run/daemon.sock"}).Error() + "\n"
@@ -512,8 +514,8 @@ func TestTheUpFormSaysWhenThereIsNoPlan(t *testing.T) {
 		"no daemon, and more behind it":   {strings.TrimSuffix(down, "\n") + ", so x\n", false, "herdsman up: " + rpc.NotRunning, "so x"},
 		"a refusal over more lines": {strings.TrimSuffix(refused, "\n") + ":\n  herdsman daemon run\nAnd more\n", false,
 			"There is no plan to show, and the route cannot start yet:\n" + reason + ":\n  herdsman daemon run\nAnd more\nOnce", "before it starts anything."},
-		"a refusal that names commands": {"herdsman up: " + reason + ". Make an export with it: herdsman export <new folder>. To have a service: HERDSMAN_STATE_DIR= '/a b/herdsman' daemon --private-home '/x. y' install. It replaces the file. Look at it with: systemctl --user cat x.service\n", false,
-			"There is no plan to show, and the route cannot start yet:\n" + reason + ". Make an export with it:\n  herdsman export <new folder>\nTo have a service:\n  HERDSMAN_STATE_DIR= '/a b/herdsman' daemon --private-home '/x. y' install\nIt replaces the file. Look at it with:\n  systemctl --user cat x.service\nOnce", "before it starts anything."},
+		"no daemon, and a detail in brackets":     {strings.TrimSuffix(down, "\n") + " (more detail)\n", false, "herdsman up: " + rpc.NotRunning, "(more detail)"},
+		"no daemon at another socket":             {strings.ReplaceAll(down, "/x/", "/y/"), false, "herdsman up: " + rpc.NotRunning, "daemon.sock)"},
 		"the words of a refusal in another place": {"herdsman up: the daemon is not running (socket x)\nlater " + notStarted + "\n", false, "herdsman up: the daemon", notStarted},
 		"a warning that quotes no daemon":         {"warning: " + strings.TrimPrefix(down, "herdsman up: ") + "herdsman up: bad\n", false, "warning: the daemon", "herdsman up: bad"},
 	} {
