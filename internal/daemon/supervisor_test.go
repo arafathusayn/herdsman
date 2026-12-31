@@ -753,14 +753,17 @@ func TestLifecycleWithoutASystemdSession(t *testing.T) {
 	h, _, s := newSup(t, "linux")
 	s.Query = func(string, ...string) (string, error) { return "", none }
 	s.Run = func(string, ...string) error { return none }
-	if err := s.Start(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") {
-		t.Fatalf("start: %v", err)
+	if err := s.Start(); err == nil || !strings.Contains(err.Error(), "another daemon runs") {
+		t.Fatalf("start beside the daemon: %v", err)
 	}
 	if err := s.Uninstall(); err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
 	if lockHeld(h.home) {
 		t.Fatal("the daemon still runs")
+	}
+	if err := s.Start(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") {
+		t.Fatalf("start: %v", err)
 	}
 	if _, err := s.Install(); err == nil || !strings.Contains(err.Error(), "herdsman daemon run") || s.Installed() {
 		t.Fatalf("install: %v, unit written: %v", err, s.Installed())

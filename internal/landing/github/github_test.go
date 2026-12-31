@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/landing"
 	"github.com/arafathusayn/herdsman/internal/landing/ghtest"
 )
 
 func TestMain(m *testing.M) {
 	ghtest.Main()
-	os.Exit(m.Run())
+	os.Exit(agenttest.Main(m))
 }
 
 const repo = "acme/widgets"

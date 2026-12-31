@@ -417,7 +417,7 @@ func (s *Supervisor) unitProgram(text string) (string, bool) {
 		err := xml.Unmarshal([]byte("<string>"+text+"</string>"), &program)
 		return program, err == nil
 	}
-	return strings.NewReplacer(`\\`, `\`, `\"`, `"`, "%%", "%", "$$", "$").Replace(text), true
+	return systemdPlain.Replace(text), true
 }
 
 // checkData goes on only when a start surely converts nothing and can read what is there. The

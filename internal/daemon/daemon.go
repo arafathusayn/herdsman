@@ -239,9 +239,16 @@ type AccountLock struct {
 }
 
 // ErrRunning is a second daemon of this account (3.6).
-type ErrRunning struct{ Holder AccountLock }
+type ErrRunning struct {
+	Holder AccountLock
+	// words replace the usual ones, which advise a stop, where a stop does not surely work.
+	words string
+}
 
 func (e *ErrRunning) Error() string {
+	if e.words != "" {
+		return e.words
+	}
 	return fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s); stop it with herdsman daemon stop, or use it",
 		e.Holder.PID, e.Holder.Version, e.Holder.Socket)
 }

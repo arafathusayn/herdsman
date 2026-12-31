@@ -22,6 +22,7 @@ import (
 
 	"github.com/arafathusayn/herdsman/acceptance/internal/account"
 	"github.com/arafathusayn/herdsman/acceptance/internal/pty"
+	"github.com/arafathusayn/herdsman/internal/agenttest"
 	"github.com/arafathusayn/herdsman/internal/herdr/herdrtest"
 	"github.com/arafathusayn/herdsman/internal/update"
 )
@@ -311,7 +312,7 @@ func (m *machine) command(env []string, args ...string) *exec.Cmd {
 	cmd.Args[0] = "herdsman"
 	cmd.Dir = m.repo
 	cmd.Env = append([]string{"HOME=" + m.acct.Home, "PATH=" + m.path, "TMPDIR=" + os.TempDir(),
-		"XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR")}, env...)
+		"XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR")}, append(agenttest.GitSettings(), env...)...)
 	return cmd
 }
 

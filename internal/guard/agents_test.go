@@ -13,6 +13,9 @@ import (
 // agentRunners start agent programs by name, or ask one for its version.
 var agentRunners = []string{"internal/catalog", "internal/commitmsg", "internal/profile", "internal/runtime/core"}
 
+// networkReachers start gh, or let Git ask a remote.
+var networkReachers = []string{"internal/daemon", "internal/doctor", "internal/landing/github", "internal/suggest", "internal/watch"}
+
 // keychainReaders are the packages that ask the system's keychain for the secrets of
 // HERDSMAN_SECRETS. Only agenttest puts another tool in its place outside a test file.
 func keychainReaders(t *testing.T) (packages []string) {
@@ -55,6 +58,17 @@ func keychainReaders(t *testing.T) (packages []string) {
 // their own, without those of the caller.
 var ownEnvironment = []string{"acceptance/up", "sdk/conformance/daemon"}
 
+// What agenttest.Main sets for Git does not reach a herdsman with an environment of its
+// own, so these packages put it in there.
+func TestAHerdsmanWithItsOwnEnvironmentKeepsGitLocal(t *testing.T) {
+	for _, dir := range append([]string{"acceptance/service"}, ownEnvironment...) {
+		full := filepath.Join(repoRoot, dir)
+		if !inTests(t, full, "agenttest.GitSettings()") && !inTests(t, full, `"GIT_ALLOW_PROTOCOL=file"`) {
+			t.Errorf("%s: Git in a herdsman that it starts can reach the network", dir)
+		}
+	}
+}
+
 // A herdsman that a test builds is a program of its own: no stand-in reaches it, and on
 // macOS it asks the real keychain for what the caller's HERDSMAN_SECRETS lists. So each
 // package that builds one, in every module and behind every build tag, takes it out.
@@ -96,11 +110,11 @@ func TestABuiltHerdsmanGetsNoSecretReferences(t *testing.T) {
 	}
 }
 
-// Every package whose tests can reach code that starts an agent or reads the
-// keychain runs them through agenttest.Main, which fails when a test runs an
+// Every package whose tests can reach code that starts an agent or gh, lets Git ask a
+// remote or reads the keychain runs them through agenttest.Main, which fails when a test runs an
 // installed agent or asks for a stored secret.
 func TestPackagesThatReachAgentsGuardTheirTests(t *testing.T) {
-	guarded := append(keychainReaders(t), agentRunners...)
+	guarded := slices.Concat(keychainReaders(t), agentRunners, networkReachers)
 	cmd := exec.Command("go", "list", "-test", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Deps \" \"}}", "./...")
 	cmd.Dir = repoRoot
 	var stderr strings.Builder
