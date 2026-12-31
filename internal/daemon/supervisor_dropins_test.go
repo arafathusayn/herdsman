@@ -241,9 +241,12 @@ func TestEnsureJudgesTheDropIns(t *testing.T) {
 						}
 						return
 					}
-					next := "To install and start it with these settings: herdsman daemon install"
+					next := "To install and start it: herdsman daemon install"
 					if installed || late {
-						next = "To start it with these settings: herdsman daemon start"
+						next = "To start it with the service file that is there: herdsman daemon start"
+					}
+					if k.text != abort { // It can name another program or folder.
+						next = "Look at the daemon with: herdsman daemon status"
 					}
 					if err == nil || !strings.Contains(err.Error(), path) || !strings.HasSuffix(err.Error(), "look at it with: systemctl --user cat herdsman-daemon.service. "+next) {
 						t.Errorf("got %v", err)
@@ -309,7 +312,7 @@ func TestEnsureSaysWhatHelpsWithAFileThatIsNoFile(t *testing.T) {
 			}
 		}
 	})
-	// A mask for this session alone is in another folder.
+	// A mask for this session alone is in another folder, and an older systemd does not say so.
 	c := newEnsureCase(t, "linux")
 	c.s.Query = func(name string, args ...string) (string, error) {
 		if slices.Contains(args, "LoadState") {
@@ -317,7 +320,7 @@ func TestEnsureSaysWhatHelpsWithAFileThatIsNoFile(t *testing.T) {
 		}
 		return c.f.query(name, args...)
 	}
-	if err := c.ensure(); err == nil || !strings.HasSuffix(err.Error(), "systemctl --user unmask herdsman-daemon.service") || strings.Contains(err.Error(), "herdsman daemon") {
+	if err := c.ensure(); err == nil || !strings.Contains(err.Error(), "systemctl --user unmask --runtime herdsman-daemon.service") || strings.Contains(err.Error(), "herdsman daemon") {
 		t.Errorf("got %v", err)
 	}
 }

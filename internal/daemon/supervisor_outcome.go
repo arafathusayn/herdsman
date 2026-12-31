@@ -20,7 +20,7 @@ type Fact int
 
 const (
 	FactNo      Fact = iota // it surely did not do it
-	FactYes                 // it did it
+	FactYes                 // it did it, or the service manager accepted the order for it
 	FactUnknown             // it asked for it, and got no answer that tells
 )
 
@@ -57,9 +57,9 @@ func (o *EnsureOutcome) tidy(name string) {
 
 // Words are the outcome for a person, beside the announcement and err, which Ensure returned
 // with it: what this command did, unless that is just what it announced, and what it left.
-func (o *EnsureOutcome) Words(err error) (lines []string) {
+func (o *EnsureOutcome) Words(err error, command func(verb string) string) (lines []string) {
 	if err != nil || !o.asAnnounced() {
-		lines = append(lines, o.deeds(err))
+		lines = append(lines, o.deeds(err, command))
 	}
 	for _, left := range o.Leftovers {
 		lines = append(lines, fmt.Sprintf("a temporary file was not removed: %v", left))
@@ -67,11 +67,11 @@ func (o *EnsureOutcome) Words(err error) (lines []string) {
 	return lines
 }
 
-func (o *EnsureOutcome) deeds(err error) string {
+func (o *EnsureOutcome) deeds(err error, command func(verb string) string) string {
 	var text string
 	switch {
 	case o.Made:
-		text = fmt.Sprintf("this command made the service file %s, which stays. It %s", o.File, o.service(err))
+		text = fmt.Sprintf("this command made the service file %s, which stays. %s", o.File, o.service("It", err))
 		if o.Another {
 			text += ". Somebody else started the daemon"
 		}
@@ -81,21 +81,29 @@ func (o *EnsureOutcome) deeds(err error) string {
 		text = "this command installed and started nothing"
 	case o.Announced == Installs:
 		// What was announced as the way back would take away somebody else's file.
-		text = fmt.Sprintf("somebody else made the service file %s meanwhile. This command %s", o.File, o.service(err))
+		text = fmt.Sprintf("somebody else made the service file %s meanwhile. %s", o.File, o.service("This command", err))
 		if o.Started != FactNo {
-			text += ". To stop it again: herdsman daemon stop"
+			text += ". To stop it, run " + command("stop")
 		}
 	default:
-		text = "this command " + o.service(err)
+		text = o.service("this command", err)
 	}
 	if err != nil && (o.Enabled == FactUnknown || o.Started == FactUnknown) {
-		text += ". Look at it with: herdsman daemon status"
+		text += ". Look at it with: " + command("status")
 	}
 	return text
 }
 
-// service says what happened to the service.
-func (o *EnsureOutcome) service(err error) string {
+// service says what happened to the service, in a sentence about who, which is this command.
+func (o *EnsureOutcome) service(who string, err error) string {
+	if o.Enabled == FactYes && o.Started == FactYes {
+		// Another command can have asked for the same first.
+		return "The service manager accepted this command's request to enable and start the service"
+	}
+	return who + " " + o.did(err)
+}
+
+func (o *EnsureOutcome) did(err error) string {
 	switch {
 	case !o.asked():
 		return "did not enable or start the service"
@@ -105,8 +113,6 @@ func (o *EnsureOutcome) service(err error) string {
 		return "may have enabled and started the service"
 	case o.Started == FactUnknown:
 		return "enabled the service, and may have started it"
-	case o.Started == FactYes:
-		return "enabled and started the service"
 	case err == nil:
 		return "enabled the service, which somebody else had started"
 	}

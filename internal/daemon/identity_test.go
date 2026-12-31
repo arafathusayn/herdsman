@@ -77,7 +77,7 @@ func TestStopAfterUpgrade(t *testing.T) {
 	for _, exe := range []string{old, gone, gone + " (deleted)"} {
 		s, l = identityCase(t, link, ProcID{Executable: strings.TrimSuffix(exe, " (deleted)"), Start: at}, ProcID{Executable: exe, Args: run, Start: at})
 		err := s.checkIdentity(l)
-		for _, want := range []string{"not this herdsman", "nothing was signalled", "ps -o lstart=,command= -p 4242", "kill 4242", "herdsman daemon restart"} {
+		for _, want := range []string{"not this herdsman", "nothing was signalled", "ps -o lstart=,command= -p 4242", "kill 4242", "herdsman daemon --private-home ", " restart"} {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("%s: %v, want %q", exe, err, want)
 			}

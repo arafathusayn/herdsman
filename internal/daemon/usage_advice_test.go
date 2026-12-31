@@ -78,7 +78,7 @@ func TestTheAdviceKnowsWhetherTheSignInHasEnded(t *testing.T) {
 		"no sign-in found":     {"signed_in", false, send.FixSignIn, []string{wait, look, "PRICE", login}, []string{"who runs it"}},
 		"ended":                {"ended", false, send.FixSignIn, []string{"PRICE", login}, []string{wait}},
 		"refused, then ended":  {"ended", false, send.FixAccess, []string{"PRICE", login}, []string{wait}},
-		"other settings":       {"ended", true, send.FixSignIn, []string{"settings", "PRICE", login}, []string{wait}},
+		"other settings":       {"ended", true, send.FixSignIn, []string{"the sign-in does not match the provider, client or required claims, such as the domain, in the settings", "PRICE", login}, []string{wait}},
 		"a wrong address":      {"signed_in", false, send.FixAddress, []string{"usage.orgs.acme.endpoints"}, []string{login}},
 		"it is down for a bit": {"signed_in", false, "", []string{"nothing to do", wait}, []string{login}},
 	} {

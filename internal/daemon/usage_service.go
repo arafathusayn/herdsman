@@ -212,7 +212,7 @@ func signInAdvice(fix send.Fix, org *daemonv1.UsageOrgStatus) string {
 	wait := doctor.TriesAgain + "; after that, look at herdsman usage status --org " + org.GetOrg()
 	switch {
 	case org.GetOtherSettings():
-		return "the sign-in is for another provider, client or domain than the settings have; " + again
+		return "the sign-in does not match the provider, client or required claims, such as the domain, in the settings; " + again
 	case org.GetSignIn() == "ended":
 		return again
 	case fix == send.FixSignIn:

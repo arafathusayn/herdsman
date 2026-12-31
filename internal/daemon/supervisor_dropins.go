@@ -41,6 +41,20 @@ func (s *Supervisor) harmless(dropIns string) bool {
 	return true
 }
 
+// keepsProgram reports whether the drop-ins of the list surely leave the program and the folder
+// of the service as they are, wherever they come from.
+func keepsProgram(dropIns string) bool {
+	if strings.ContainsFunc(dropIns, misreadInList) {
+		return false
+	}
+	for _, path := range strings.Fields(dropIns) {
+		if text, err := readSmall(path, maxDropIn); err != nil || !setsOnlyTimeouts(string(text)) {
+			return false
+		}
+	}
+	return true
+}
+
 func misreadInList(r rune) bool {
 	return r < ' ' || r == 0x7f || r == '"' || r == '\'' || r == '\\'
 }

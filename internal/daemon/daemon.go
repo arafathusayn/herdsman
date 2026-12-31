@@ -241,7 +241,7 @@ type AccountLock struct {
 // ErrRunning is a second daemon of this account (3.6).
 type ErrRunning struct {
 	Holder AccountLock
-	// words replace the usual ones, which advise a stop, where a stop does not surely work.
+	// words replace the usual ones, where the command knows more about the way out.
 	words string
 }
 
@@ -249,8 +249,7 @@ func (e *ErrRunning) Error() string {
 	if e.words != "" {
 		return e.words
 	}
-	return fmt.Sprintf("another daemon runs for this user (pid %d, version %s, socket %s); stop it with herdsman daemon stop, or use it",
-		e.Holder.PID, e.Holder.Version, e.Holder.Socket)
+	return e.Holder.runs()
 }
 
 // ReadAccountLock reads the account lock's content (informative only), as
@@ -357,7 +356,12 @@ func (d *Daemon) takeLockFile(p string, holder func() AccountLock) (*os.File, er
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, &ErrRunning{Holder: holder()}
+		refused := &ErrRunning{Holder: holder()}
+		if home := refused.Holder.PrivateHome; home != "" {
+			program := programWord(d.cfg.Executable, firstOnPath(os.Getenv("PATH")))
+			refused.words = refused.Holder.runs() + ". Use it, or look at it with: " + daemonCommand(program, home, "", "status")
+		}
+		return nil, refused
 	}
 	return f, nil
 }

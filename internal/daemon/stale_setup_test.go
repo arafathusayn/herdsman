@@ -51,7 +51,7 @@ func TestLifecycleCommandsNameStaleSetups(t *testing.T) {
 				return "route " + route + ": setup proof stale or missing; its inbox stays stopped until a person runs: herdsman daemon setup " + route + " --rule <file> (" + setupNote + ")\n"
 			}
 			out := run(command)
-			if first, rest, _ := strings.Cut(out, "\n"); !strings.Contains(first, "ed herdsman "+testVersion) || rest != line("a")+line("b") {
+			if first, rest, _ := strings.Cut(out, "\n"); !strings.Contains(first, "herdsman "+testVersion) || rest != line("a")+line("b") {
 				t.Fatalf("%s says %q", command, out)
 			}
 			h.setup("b")
