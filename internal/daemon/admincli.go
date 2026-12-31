@@ -56,6 +56,8 @@ type AdminEnv struct {
 	Watch func(privateHome string, stderr io.Writer, stop func()) (w Watch, code int)
 	// advice goes with a failure; status has none, because it judges the daemon itself.
 	advice Advice
+	// statusLimit is for all that status asks the daemon; 0 is ten seconds.
+	statusLimit time.Duration
 }
 
 // Watch is a watchdog that runs beside the daemon.
@@ -307,9 +309,16 @@ func RunDaemon(a *AdminEnv, args []string) int {
 		}
 		return 0
 	case "status":
+		limit := cmp.Or(a.statusLimit, 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		var detail StatusDetail
 		h, err := c.Health(ctx)
+		if err == nil {
+			detail, err = c.DaemonStatus(ctx)
+		}
 		if err != nil {
-			if IsDown(err) {
+			if _, missing := notRunning(err); missing {
 				a.out(map[string]any{"status": "down"}, "daemon down")
 				return 1
 			}
@@ -317,14 +326,12 @@ func RunDaemon(a *AdminEnv, args []string) int {
 				e.Message = sup.olderDaemon(e, dir.Overridden)
 				return a.fail(e)
 			}
+			if IsDown(err) && ctx.Err() != nil {
+				err = &DownError{Err: fmt.Errorf("it took longer than %s. It can be busy, so try again later. If that does not help, restart it", limit)}
+			}
 			return a.fail(err)
 		}
-		hello, _ := c.Hello(ctx)
-		l := sup.answering(hello.DaemonVersion)
-		detail, err := c.DaemonStatus(ctx)
-		if err != nil {
-			return a.fail(err)
-		}
+		l := sup.answering(c.daemonVersion())
 		if a.JSON {
 			a.out(map[string]any{"status": h.Status, "routes": h.Routes, "herdr": h.Herdr, "daemon": l,
 				"state_dir": detail.StateDir, "supervisor_file": sup.UnitPath(), "inspect": detail.Inspect,

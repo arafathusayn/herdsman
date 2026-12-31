@@ -24,7 +24,8 @@ type ensureCase struct {
 	s         *Supervisor
 	announced []Ensured
 	did       *EnsureOutcome
-	said      string // the outcome in words
+	limit     time.Duration // of status
+	said      string        // the outcome in words
 }
 
 // didNothing is what a command says that ends without a trace.

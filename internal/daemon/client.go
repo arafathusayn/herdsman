@@ -30,10 +30,11 @@ type Client struct {
 	Credential string
 
 	sdk *client.Client
-	// mu guards checked and inflight: concurrent first requests share one
+	// mu guards checked, daemon and inflight: concurrent first requests share one
 	// hello, and none holds mu across the network.
 	mu       sync.Mutex
 	checked  bool
+	daemon   string // its version, once checked
 	inflight chan struct{}
 }
 
@@ -46,6 +47,14 @@ func (e *DownError) Error() string {
 		return down.Error()
 	}
 	return "the herdsman daemon does not answer: " + e.Err.Error()
+}
+
+// notRunning is the error for a socket that is missing or refuses, also inside a DownError.
+func notRunning(err error) (*rpc.NotRunningError, bool) {
+	if silent, ok := errors.AsType[*DownError](err); ok {
+		err = silent.Err
+	}
+	return errors.AsType[*rpc.NotRunningError](err)
 }
 
 // NewClient makes a client of the daemon at socket.
@@ -125,9 +134,9 @@ func (c *Client) Check(ctx context.Context) error {
 		ch := make(chan struct{})
 		c.inflight = ch
 		c.mu.Unlock()
-		err := c.hello(ctx)
+		version, err := c.hello(ctx)
 		c.mu.Lock()
-		c.inflight, c.checked = nil, err == nil
+		c.inflight, c.checked, c.daemon = nil, err == nil, version
 		c.mu.Unlock()
 		close(ch)
 		return err
@@ -135,15 +144,22 @@ func (c *Client) Check(ctx context.Context) error {
 }
 
 // hello asks the daemon's version and checks it against this client's.
-func (c *Client) hello(ctx context.Context) error {
+func (c *Client) hello(ctx context.Context) (version string, err error) {
 	h, err := c.Hello(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if e := ClientCheck(c.Version, h); e != nil {
-		return e
+		return "", e
 	}
-	return nil
+	return h.DaemonVersion, nil
+}
+
+// daemonVersion is the version that a call which succeeded found first.
+func (c *Client) daemonVersion() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.daemon
 }
 
 // callError sorts a failed call: a daemon refusal, a daemon that does not
